@@ -1,4 +1,8 @@
-"""Return the indices of one longest strictly increasing subsequence."""
+"""Return the indices of one longest strictly increasing subsequence.
+
+Usage: python3 increasing_subsequence.py 3 1 2 5 4
+       python3 increasing_subsequence.py --test
+"""
 from bisect import bisect_left
 import sys
 
@@ -29,11 +33,11 @@ def selftest():
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] == ["--selftest"]:
+    if sys.argv[1:] == ["--test"]:
         selftest()
     else:
         try:
             values = [int(arg) for arg in sys.argv[1:]]
         except ValueError:
-            sys.exit("Expected integers or --selftest")
+            sys.exit("Expected integers or --test")
         print(increasing_subsequence(values))
