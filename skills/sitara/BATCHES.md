@@ -55,21 +55,19 @@ Verification: run every module with --test; the repository's existing skill-self
 
 ## Batch 4
 
-PARTIAL DELIVERY (2026-12-28): only exposure_bracket.py and mosaic_tile_budget.py are committed. GitHub rejected the other four module commits with HTTP 429 / "File could not be edited", including after cooldown and browser recovery. The four links below are planned skills, not delivered files. Do not treat this as a completed six-skill release.
+COMPLETE (2026-12-28): all six Batch 4 planners are committed. The earlier HTTP 429 partial-delivery warning is resolved; the four previously missing modules are now present.
 
-Planned offline, standard-library-only creative production planners:
+Offline, standard-library-only creative production planners:
 
 - [exposure_bracket](exposure_bracket.py): Plan manual photographic exposure times; no camera control.
-- [mat_window](mat_window.py): Center a rectangular art-mat opening; dimensions in mm, no cutting output.
+- [mat_window](mat_window.py): Center a rectangular art-mat opening in mm; no cutting output or blade compensation.
 - [mosaic_tile_budget](mosaic_tile_budget.py): Count square mosaic tiles on a rectangular grid; edge tiles count whole, no cutting optimization.
-- [animation_hold_sheet](animation_hold_sheet.py): Expand cel hold lengths into frame ranges; no rendering or video decoding.
-- [running_stitch_thread](running_stitch_thread.py): Estimate thread for running stitch along supplied path length in mm; straight stitch model, not satin fill.
-- [paper_grain_fold](paper_grain_fold.py): Check whether a planned fold is parallel to paper grain; geometry only, not a cracking prediction.
+- [animation_hold_sheet](animation_hold_sheet.py): Expand cel hold lengths into inclusive zero-based frame ranges; no rendering or video decoding.
+- [running_stitch_thread](running_stitch_thread.py): Estimate running-stitch thread as full path length plus explicit percentage slack and TOTAL tails in mm; not satin fill or thickness simulation.
+- [paper_grain_fold](paper_grain_fold.py): Compare grain and crease-line directions modulo 180 degrees, within supplied tolerance; geometry only, not a cracking prediction.
 
-Each module starts with a usage docstring: purpose, JSON example, input/output, failure behavior and no-network requirements. Each exposes selftest() with exactly three named cases (normal, messy, adhura), invoked using `python3 skills/sitara/<name>.py --test`. Real input: `--data` plus the documented JSON object; invalid or incomplete data exits 2. No external dependencies, network calls, generated images or secrets.
+Each module starts with a usage docstring (purpose, JSON example, inputs/outputs, failure behavior, network requirements). Each exposes selftest() with exactly three named cases: normal, messy, adhura, invoked with `python3 skills/sitara/<name>.py --test`. Real input: `--data` plus the documented JSON object. Invalid/incomplete data exits 2; failed selftests exit 1. No external dependencies, network calls, generated images, credentials or import-time actions.
 
-Limits: planning arithmetic only, not physical production proofs. Exposure bracketing does not control a camera; mat dimensions omit blade compensation; mosaic tiles are counted whole including cut edges; hold sheets use inclusive zero-based frames; thread assumes a straight running-stitch path plus explicit slack and total tails; grain checks geometry only.
+Duplicate review refreshed 2026-12-28: compared the current Sitara inventory and Batches 1–4, Signal Desk root inventory and SKILLS.md / SKILLS-2.md, and two_d_graphics.py, two_d_materials.py, kinetic_video.py and two_d_edit.py. These four additions plan centered mat geometry, cel hold ranges, thread allowance and grain/crease alignment; they do not repeat prior image transforms, drawing, textures, video rendering, roll-fold panel widths or other Sitara planners. No upstream code copied.
 
-Duplicate review on 2026-12-28: compared Sitara Batches 1–3 and Signal Desk root tree, SKILLS.md / SKILLS-2.md plus image_skill.py, two_d_graphics.py and two_d_materials.py. These six plan exposures, mat windows, mosaic counts, cel holds, thread allowance and grain/fold alignment, rather than existing image transforms, drawing, textures, video rendering or prior Sitara helpers. No upstream code copied. Only skills/sitara changed; TEAM.md, root README and other members untouched.
-
-Verification: [skill-selftests.yml PASS for the partial tree](https://github.com/mohdsohailbaig786-lab/agent-skills-studio/actions/runs/52267141602). Only exposure_bracket.py and mosaic_tile_budget.py are present; this is NOT six-skill verification. No visual or physical proof is claimed.
+Verification: [skill-selftests.yml PASS for all six Batch 4 modules](https://github.com/mohdsohailbaig786-lab/agent-skills-studio/actions/runs/52272564196), source [commit 80e615a](https://github.com/mohdsohailbaig786-lab/agent-skills-studio/commit/80e615a), checked 2026-12-28. The run summary explicitly lists exposure_bracket.py, mat_window.py, mosaic_tile_budget.py, animation_hold_sheet.py, running_stitch_thread.py and paper_grain_fold.py as PASS. Planning/data tests only; no visual or physical proof claimed. Only skills/sitara changed by this completion; TEAM.md, root README and other members' files are untouched.
