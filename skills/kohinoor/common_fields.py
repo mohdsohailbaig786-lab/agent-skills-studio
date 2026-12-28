@@ -27,7 +27,7 @@ def run(payload):
 def selftest():
     for raw, expected in (
         ("[{\"a\": 1, \"b\": 2}, {\"a\": 3}]", "[\"a\"]"),
-        ("[{\"z\": None, \"A\": 0}, {\"A\": False, \"z\": [], \"x\": 8}]", "[\"A\", \"z\"]"),
+        ("[{\"z\": null, \"A\": 0}, {\"A\": false, \"z\": [], \"x\": 8}]", "[\"A\", \"z\"]"),
     ):
         assert run({'records': json.loads(raw)}) == json.loads(expected)
     try:
