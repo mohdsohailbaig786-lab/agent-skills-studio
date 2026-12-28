@@ -68,3 +68,22 @@ Limits: JSON duplicate names are reported in parser traversal order, not JSON pa
 Duplicate review: compared Toofan BATCHES.md batches 1–3 and folder inventory with Signal Desk root inventory and SKILLS.md/SKILLS-2.md. These inspect duplicate JSON members, namespace declarations, form controls, INI structure, TSV widths and caption timings; they do not reproduce earlier JSONL shape/JSON Pointer, sitemap extraction, HTML metadata, CSV formula auditing or Signal Desk retrieval/calendar/media generation tools. No Signal Desk code copied.
 
 Scope: only skills/toofan changed for this batch. This folder-local index is updated; shared README.md, TEAM.md and other members' files are intentionally untouched.
+
+## Batch 5 — Offline structural data audits
+
+- [url_query_keys](url_query_keys.py) — Inventory decoded query-key occurrences in a supplied absolute HTTP(S) URL; never output values.
+- [html_heading_outline](html_heading_outline.py) — Inventory heading start tags and levels from saved HTML without returning heading text.
+- [csv_header_duplicates](csv_header_duplicates.py) — Find repeated nonempty normalized header names in the first CSV record; ignore data rows.
+- [json_depth_profile](json_depth_profile.py) — Count JSON containers and scalar leaves and maximum nesting depth without emitting keys or values.
+- [email_mime_inventory](email_mime_inventory.py) — Inventory MIME tree media types from saved email text without headers, addresses, filenames or payloads.
+- [text_newline_audit](text_newline_audit.py) — Count CRLF, lone LF and lone CR line terminators in saved text and detect mixed line endings.
+
+All six are standard-library-only offline stdin-to-JSON modules with usage docstrings, side-effect-free imports, selftest() and --test. Each has three deterministic tests: normal, messy and incomplete/empty input. Run `python3 skills/toofan/<name>.py --test`.
+
+Validation: all six individually PASS in [Skill selftests run #196](https://github.com/mohdsohailbaig786-lab/agent-skills-studio/actions/runs/52282091824), workflow skill-selftests.yml, Status Success, total duration 16s; verified 2026-12-28. [Tested source commit bedb980](https://github.com/mohdsohailbaig786-lab/agent-skills-studio/commit/bedb980). Tests executed by GitHub Actions, not locally.
+
+Limits: query audit counts decoded key occurrences only, does not visit/clean/validate safety of URLs, and permissively decodes malformed percent escapes. HTML counts static heading start tags, not text, DOM hierarchy, accessibility or JavaScript. CSV examines only the first record, strips/casefolds names and ignores blank names; it does not audit formulas or row widths. JSON reports nested container/leaf counts (root depth zero); duplicate names follow stdlib last-value handling, nonfinite constants are rejected, and extreme nesting can fail. MIME uses the tolerant stdlib text email parser, returns media types/multipart flags and defect counts, not payloads, transfer decoding or attachment safety. Newline audit counts terminators, not visual lines or encoding; stdin universal-newline translation may normalize CRLF/CR on some systems, so use inspect(text) directly when exact terminators matter. All process trusted-size inputs in memory. Query keys, CSV names and MIME types may be sensitive: do not commit private inputs/outputs.
+
+Duplicate review: checked Toofan batches 1–4 and folder inventory, plus Signal Desk README, SKILLS.md and SKILLS-2.md. New outputs are query-key counts (not tracking cleanup), static heading levels (not metadata/forms), normalized duplicate CSV headers (not formulas/TSV width), nested JSON depth/counts (not JSONL shape/pointers/duplicate-key detection), MIME part structure (not HTTP headers), and newline styles (not Unicode controls). No Signal Desk code copied.
+
+Scope: this batch changes only skills/toofan. TEAM.md, shared README and other member files are untouched by this task. This folder-local BATCHES.md remains the batch index.
