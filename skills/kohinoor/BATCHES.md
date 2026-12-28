@@ -35,3 +35,25 @@ All six module selftests: **PASS**, verified in [Skill selftests run 52260949907
 Implementation commits: [retention_plan](https://github.com/mohdsohailbaig786-lab/agent-skills-studio/commit/43aa9118afa1520f0dc6e2ec47d7430b5802ec94), [alias_resolve](https://github.com/mohdsohailbaig786-lab/agent-skills-studio/commit/500d03cc43568ba2b617b6c8f688b9162e86186f), [record_diff](https://github.com/mohdsohailbaig786-lab/agent-skills-studio/commit/75d0cbdd21019fbe21134d0d2e1738558508229c), [markdown_sections](https://github.com/mohdsohailbaig786-lab/agent-skills-studio/commit/22fa3b94c348937a3fa46c7b06926ad885e2a827), [tag_rollup](https://github.com/mohdsohailbaig786-lab/agent-skills-studio/commit/877f4ce1db81f9e98f098ea6c10716cd77b1dd09), [checklist_audit](https://github.com/mohdsohailbaig786-lab/agent-skills-studio/commit/d1c8ecaa465c0f9651502471bb717675e9d5e80e).
 
 Duplicate review: checked Studio member inventories and the Signal Desk SKILLS.md / SKILLS-2.md linked by SKILL_FORMAT.md. These are explicit structured-data organization operations, separate from Batch 1 capture/recall/dedupe/commitment extraction/project indexing/handoff formatting and from Signal Desk reminder, calendar and status features. This batch changes only skills/kohinoor; shared README, TEAM.md, workflow and other members' files remain untouched.
+
+
+## Batch 3 — Explicit inventory and decision organization
+
+Six new offline standard-library Python modules (2026-12-28). JSON stdin to JSON stdout; invalid or incomplete inputs produce stderr and exit 2. No network, credentials, persistence, external dependencies or import-time operations. Each module has a usage docstring, `selftest()` and guarded `--test` entry point.
+
+| Skill | Purpose | Limits |
+|---|---|---|
+| [reference_integrity](reference_integrity.py) | Audit explicit links against an ID inventory. | No transitive resolution; trimmed case-sensitive IDs. |
+| [field_coverage](field_coverage.py) | Count supplied non-null fields across records. | Empty strings count as present; not schema or truth verification. |
+| [dependency_layers](dependency_layers.py) | Layer explicit prerequisites without executing tasks. | Rejects unknown nodes and cycles; no inferred prerequisites. |
+| [vocabulary_audit](vocabulary_audit.py) | Flag explicit labels outside a controlled vocabulary. | Exact trimmed casefold matching; no fuzzy aliases or tag rollups. |
+| [sequence_gaps](sequence_gaps.py) | Report absent integer ranges within explicit inclusive bounds. | Numeric inventory only; missing numbers do not prove missing events. |
+| [decision_register](decision_register.py) | Number explicit decision and rationale pairs. | No prose extraction, approval, evidence verification or persistence. |
+
+### Validation and release evidence
+
+Every module tests normal, messy and incomplete input deterministically offline; dependency_layers additionally rejects cycles and unknown prerequisites; decision_register rejects a missing rationale. Run `python3 skills/kohinoor/<name>.py --test`. All six modules passed the full [Skill selftests run 52264117093](https://github.com/mohdsohailbaig786-lab/agent-skills-studio/actions/runs/52264117093) at [implementation commit 6b8709b](https://github.com/mohdsohailbaig786-lab/agent-skills-studio/commit/6b8709b). This documentation-only commit triggers a fresh workflow.
+
+Duplicate review: compared Batch 1-2 entries above against Signal Desk SKILLS.md, SKILLS-2.md and root implementation inventory. These explicit reference checks, field-presence counts, dependency layers, vocabulary membership checks, integer gaps and decision/rationale registration differ from capture/recall/deduplication, commitment extraction, source indexing, handoff formatting, retention planning, alias traversal, snapshot differences, Markdown parsers and tag rollups, and Signal Desk reminders/calendar/status/research/media/provider helpers. No semantic extraction or generated decisions.
+
+Only skills/kohinoor files changed; TEAM.md, shared README, workflows and other members files remain untouched. This BATCHES document is the local index as shared README edits are outside this batch scope.
