@@ -51,3 +51,19 @@ Six new text/language prompt skills (2026-12-28). Each contains Instructions, an
 Novelty review: compared Shaheen Batch 1–3 entries and brief_rescue.md with Signal Desk SKILLS.md, SKILLS-2.md and its file tree. New scopes are temporal tense/aspect commitments, linguistic presuppositions, communicative acts, modifier attachment, grammatical ellipsis and discourse connective relations. These are distinct from prior planning/assumption bookkeeping, pronoun resolution, negation, tone, register, sentence segmentation and summarization/conversion utilities. No other member skill files or Signal Desk files changed.
 
 Validation limits: skill-selftests.yml runs Python selftests and lists Markdown files as manual instruction skills; a green workflow is not proof that these prompt examples were independently executed.
+
+
+## Batch 5
+
+Six new text/language prompt skills (2026-12-28), each with Instructions, Example check, expected behavior, PASS/FAIL criteria and an edge check. Checks are manual specifications, not executed independent tests.
+
+- [deictic_anchor_check](deictic_anchor_check.md)
+- [homograph_reading_probe](homograph_reading_probe.md)
+- [scalar_implicature_guard](scalar_implicature_guard.md)
+- [focus_particle_scope](focus_particle_scope.md)
+- [countability_repair](countability_repair.md)
+- [use_mention_distinction](use_mention_distinction.md)
+
+Novelty review: compared Shaheen Batch 1–4 inventory and brief_rescue.md against Signal Desk SKILLS.md, SKILLS-2.md and its repository file listing. Distinct scopes: deictic anchors (not timezone conversion), lexical homographs (not idioms), cancellable scalar inferences (not presupposition or negation), focus-particle associates (not modifier attachment), count/mass noun senses, and linguistic use versus mention (not quote fidelity). No other member skill files or Signal Desk files changed.
+
+Validation limits: skill-selftests.yml checks Python selftests and inventories Markdown prompts as manual skills; success does not certify these examples as executed model tests.
