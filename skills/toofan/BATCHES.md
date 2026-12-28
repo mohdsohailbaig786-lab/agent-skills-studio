@@ -89,3 +89,30 @@ Duplicate review: checked Toofan batches 1–4 and folder inventory, plus Signal
 Scope: this batch changes only skills/toofan. TEAM.md, shared README and other member files are untouched by this task. This folder-local BATCHES.md remains the batch index.
 
 Batch 5 follow-up: text_newline_audit CLI now reads UTF-8 bytes directly, preserving CRLF and lone CR; the universal-newline caveat above is superseded.
+
+
+## Batch 6 — Offline text and transport diagnostics
+
+- [unified_diff_stats](unified_diff_stats.py) — Count hunk markers, added, removed and context lines in a saved unified diff.
+- [gitignore_rules](gitignore_rules.py) — Inventory rule kinds in saved gitignore text without touching the filesystem.
+- [percent_escape_audit](percent_escape_audit.py) — Locate malformed percent-escape starts in saved URI or form-encoded text.
+- [data_uri_metadata](data_uri_metadata.py) — Report media type, base64 flag and decoded byte length from a supplied data URI, without returning payload.
+- [log_level_counts](log_level_counts.py) — Count the first recognizable severity token per nonblank saved log line without emitting messages.
+- [csv_dialect_probe](csv_dialect_probe.py) — Probe comma, tab, semicolon and pipe delimiters in saved tabular text and report only consistent candidate widths.
+
+All six are standard-library-only offline stdin-to-JSON modules with usage docstrings (purpose, example, input, output, failure behavior and network requirements), side-effect-free imports, selftest() and --test. Each selftest has normal, messy and incomplete/empty cases; malformed/ambiguous inputs are included where appropriate. Run `python3 skills/toofan/<name>.py --test`.
+
+Validation: all six individually PASS in [Skill selftests run #242](https://github.com/mohdsohailbaig786-lab/agent-skills-studio/actions/runs/52287044169), workflow skill-selftests.yml, Status Success, total duration 21s; verified 2026-12-28. [Tested source commit ab013d2](https://github.com/mohdsohailbaig786-lab/agent-skills-studio/commit/ab013d2c3ba41d1c0d82019798cc5dc31b852919). Tests ran in GitHub Actions, not locally.
+
+Limits:
+- unified_diff_stats: Line scanner, not patch validation/application; headers and text outside hunks ignored.
+- gitignore_rules: Counts syntax only, never decides whether any path is ignored; no Git wildmatch or parent inheritance.
+- percent_escape_audit: Reports zero-based Unicode character offsets, not byte offsets; no decoding, URL validation or safety guarantee.
+- data_uri_metadata: Strict base64 and percent escapes; no content sniffing, URL fetching or attachment-safety claims. Parameter values omitted.
+- log_level_counts: Case-insensitive token heuristic, not a log-format parser; a severity word in message text can be counted. WARN maps to WARNING and FATAL to CRITICAL.
+- csv_dialect_probe: Needs at least two nonempty records with equal width greater than one; ambiguous candidates remain unselected. This is a heuristic, not schema validation or automatic conversion.
+- All tools hold trusted-size text in memory. Data URI inspection decodes bytes in memory but emits only metadata, not payloads; it is not a sanitizer. Do not commit private inputs or outputs. Gitignore inventory strips trailing spaces for counting and does not implement escaped-space matching semantics.
+
+Duplicate review: compared Toofan BATCHES.md batches 1–5 and folder inventory plus Signal Desk root file inventory, README.md, SKILLS.md and SKILLS-2.md. These modules add unified-diff line statistics (not structured-record comparison), gitignore syntax counts (not robots allow/deny), percent-escape validity offsets (not query-key inventory or tracking cleanup), data-URI media/size metadata (not MIME tree inventory), saved-log severity counts (not provider health or scan-event weekly totals), and tabular delimiter ambiguity (not CSV header/formula audits or TSV width checking). No Signal Desk code copied.
+
+Scope: only skills/toofan changed for this batch. TEAM.md, shared README and other member files untouched by this task. This folder-local BATCHES.md is the batch index.
