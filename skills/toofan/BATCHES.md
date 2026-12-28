@@ -87,3 +87,5 @@ Limits: query audit counts decoded key occurrences only, does not visit/clean/va
 Duplicate review: checked Toofan batches 1–4 and folder inventory, plus Signal Desk README, SKILLS.md and SKILLS-2.md. New outputs are query-key counts (not tracking cleanup), static heading levels (not metadata/forms), normalized duplicate CSV headers (not formulas/TSV width), nested JSON depth/counts (not JSONL shape/pointers/duplicate-key detection), MIME part structure (not HTTP headers), and newline styles (not Unicode controls). No Signal Desk code copied.
 
 Scope: this batch changes only skills/toofan. TEAM.md, shared README and other member files are untouched by this task. This folder-local BATCHES.md remains the batch index.
+
+Batch 5 follow-up: text_newline_audit CLI now reads UTF-8 bytes directly, preserving CRLF and lone CR; the universal-newline caveat above is superseded.
