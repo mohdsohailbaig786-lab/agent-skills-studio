@@ -84,3 +84,16 @@ These are sample-domain transforms/analysis, not Batch 1 WAV inspection, silence
 ### Release evidence
 
 [Code commit 9601b31](https://github.com/mohdsohailbaig786-lab/agent-skills-studio/commit/9601b31) contains all six modules. The repository skill-selftests.yml workflow runs all modules with --test; final index-commit workflow result and link are reported in the release handoff, not assumed here. Changes restricted to skills/bijli/; root README and TEAM.md intentionally untouched.
+
+## Batch 4 (partial release)
+
+Four new offline standard-library audio skills committed on 28 December 2026:
+
+- [polarity_invert](polarity_invert.py): invert mono sample polarity.
+- [sample_reverse](sample_reverse.py): reverse mono sample order.
+- [moving_average](moving_average.py): causal boxcar smoother with available-sample startup.
+- [pre_emphasis](pre_emphasis.py): first-order FIR pre-emphasis.
+
+Each has a usage docstring, JSON CLI and deterministic `selftest()` via `--test`, covering normal, messy and adhura/invalid inputs. No network, packages, secrets or file writes. Inputs capped at 100000 finite samples with absolute value <=1000000. No anti-aliasing or production mastering guarantee.
+
+The planned remaining skills, `slew_limiter` and `peak_decay_envelope`, are NOT released: GitHub rejected further commits with HTTP 429 even after cooldown. Batch 4 is not complete until those files and final Actions verification are added. Scope restricted to skills/bijli/; no TEAM.md or other-member edits.
