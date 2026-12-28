@@ -29,7 +29,7 @@ def run(payload):
 def selftest():
     for raw, expected in (
         ("[\"New Note\"]", "{\"slugs\": [\"new-note\"], \"collisions\": {}}"),
-        ("[\" A/B \", \"a-b\", \"東京\"]", "{\"slugs\": [\"a-b\", \"a-b\", None], \"collisions\": {\"a-b\": [0, 1]}}"),
+        ("[\" A/B \", \"a-b\", \"東京\"]", "{\"slugs\": [\"a-b\", \"a-b\", null], \"collisions\": {\"a-b\": [0, 1]}}"),
     ):
         assert run({'labels': json.loads(raw)}) == json.loads(expected)
     try:
