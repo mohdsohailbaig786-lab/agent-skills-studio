@@ -116,3 +116,17 @@ Limits:
 Duplicate review: compared Toofan BATCHES.md batches 1–5 and folder inventory plus Signal Desk root file inventory, README.md, SKILLS.md and SKILLS-2.md. These modules add unified-diff line statistics (not structured-record comparison), gitignore syntax counts (not robots allow/deny), percent-escape validity offsets (not query-key inventory or tracking cleanup), data-URI media/size metadata (not MIME tree inventory), saved-log severity counts (not provider health or scan-event weekly totals), and tabular delimiter ambiguity (not CSV header/formula audits or TSV width checking). No Signal Desk code copied.
 
 Scope: only skills/toofan changed for this batch. TEAM.md, shared README and other member files untouched by this task. This folder-local BATCHES.md is the batch index.
+## Batch 7 — Offline web and data diagnostics
+
+- [http_status_counts](http_status_counts.py) — Count saved HTTP response status lines.
+- [csv_blank_cells](csv_blank_cells.py) — Count blank CSV cells per record without echoing data.
+- [json_array_lengths](json_array_lengths.py) — Count nested JSON arrays by length without echoing values.
+- [html_lang_inventory](html_lang_inventory.py) — Count explicit HTML lang attributes in saved markup.
+- [markdown_link_refs](markdown_link_refs.py) — Count Markdown link-reference definitions by normalized label.
+- [text_indent_profile](text_indent_profile.py) — Count nonblank lines by their leading spaces and tabs.
+
+All six use the Python standard library, accept UTF-8 stdin and emit JSON. Run `python3 skills/toofan/<name>.py --test` for the normal, messy and incomplete fixtures. These tools inspect saved input only. The Markdown scanner is line-based, not a CommonMark parser, and may count definitions inside fenced examples.
+
+Duplicate review: compared the Toofan batches 1–6 inventory and Signal Desk’s root, SKILLS.md and SKILLS-2.md.
+
+Validation: all six Toofan skills individually PASS in [Skill selftests #283](https://github.com/mohdsohailbaig786-lab/agent-skills-studio/actions/runs/52303823929) (source commit `7552b2c`). That repository-wide run was red because `skills/bijli/crest_factor.py` failed.
