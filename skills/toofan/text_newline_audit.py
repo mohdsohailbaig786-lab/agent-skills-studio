@@ -35,9 +35,9 @@ if __name__ == "__main__":
         try:
             if sys.argv[1:]:
                 raise ValueError('unexpected arguments')
-            result = inspect(sys.stdin.read())
+            result = inspect(sys.stdin.buffer.read().decode('utf-8'))
             print(json.dumps(result, ensure_ascii=True, allow_nan=False))
         except (ValueError, TypeError, RecursionError) as exc:
             print(json.dumps({'error': 'invalid or unsupported input'}))
             sys.exit(1)
-          
+            
