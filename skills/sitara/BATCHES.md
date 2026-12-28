@@ -114,3 +114,16 @@ Run: `python3 skills/sitara/<name>.py --test`. These are ideal geometric/product
 Duplicate review: compared Sitara Batches 1-5 and current filenames against Signal Desk root inventory, SKILLS.md, SKILLS-2.md, signal_combo_skills.py, two_d_graphics.py and two_d_materials.py. Fabric-count sizing is not running-stitch thread budgeting; book paper bulk is not roll-fold panels; panorama angular coverage is not contact sheets or stitching; macro bellows compensation is not exposure bracketing or pinhole projection; a pin-to-pin chord is not radial motif placement; elliptical area accounting is not rectangular mat positioning. No upstream code copied.
 
 Verification: [skill-selftests.yml PASS](https://github.com/mohdsohailbaig786-lab/agent-skills-studio/actions/runs/52288101774), source commit [388ac95](https://github.com/mohdsohailbaig786-lab/agent-skills-studio/commit/388ac95), checked 2026-12-28. The run explicitly lists all six Batch 6 modules as PASS. Only skills/sitara changed; TEAM.md, root README and other members files untouched.
+
+## Batch 7
+
+Six new offline, standard-library-only creative helpers.
+
+- [screen_mesh_budget](screen_mesh_budget.py): Estimate ink screen open-area fraction from mesh pitch and thread width.
+- [anamorphic_desqueeze](anamorphic_desqueeze.py): Calculate display width for anamorphic footage from stored width and squeeze factor.
+- [weaving_warp_length](weaving_warp_length.py): Budget warp length from finished length and a combined allowance in the same units.
+- [slit_scan_duration](slit_scan_duration.py): Estimate slit-scan capture duration from columns and scan speed in columns per second.
+- [photo_enlarger_scale](photo_enlarger_scale.py): Calculate linear enlargement factor from original and projected widths in matching units.
+- [print_registration_error](print_registration_error.py): Calculate registration offset magnitude from two measured axis offsets in matching units.
+
+Run `python3 skills/sitara/<name>.py --test` for the normal, messy and adhura cases. These helpers return numeric estimates only; they do not render images, control equipment or certify print output. See repository Actions for the result.
