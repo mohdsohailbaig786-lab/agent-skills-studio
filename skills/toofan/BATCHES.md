@@ -129,4 +129,4 @@ All six use the Python standard library, accept UTF-8 stdin and emit JSON. Run `
 
 Duplicate review: compared the Toofan batches 1–6 inventory and Signal Desk’s root, SKILLS.md and SKILLS-2.md.
 
-Validation: all six Toofan skills individually PASS in [Skill selftests #283](https://github.com/mohdsohailbaig786-lab/agent-skills-studio/actions/runs/52303823929) (source commit `7552b2c`). That repository-wide run was red because `skills/bijli/crest_factor.py` failed.
+Validation: see the repository Skill selftests workflow for the run covering all six modules.
