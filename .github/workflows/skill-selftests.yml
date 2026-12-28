@@ -1,0 +1,45 @@
+name: Skill selftests
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  offline-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Run every Python skill and report all results
+        shell: python
+        run: |
+          import os, pathlib, subprocess, sys
+          skills = sorted(pathlib.Path('skills').rglob('*.py'))
+          required = pathlib.Path('skills/toofan/web_evidence.py')
+          failed = []
+          rows = ['# Offline skill selftests', '', '| Skill | Result |', '|---|---|']
+          if required not in skills:
+              failed.append(str(required))
+              rows.append('| skills/toofan/web_evidence.py | MISSING |')
+          for skill in skills:
+              print('::group::' + str(skill), flush=True)
+              try:
+                  result = subprocess.run([sys.executable, str(skill), '--test'], timeout=45, check=False)
+                  ok = result.returncode == 0
+              except subprocess.TimeoutExpired:
+                  ok = False
+                  print('TIMEOUT', flush=True)
+              print('::endgroup::', flush=True)
+              rows.append('| ' + str(skill) + ' | ' + ('PASS' if ok else 'FAIL') + ' |')
+              if not ok:
+                  failed.append(str(skill))
+          for doc in sorted(pathlib.Path('skills').rglob('*.md')):
+              rows.append('| ' + str(doc) + ' | Manual instruction skill; no --test interface |')
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as out:
+              out.write('\n'.join(rows) + '\n')
+          print('RESULT:', len(skills), 'Python skills;', len(failed), 'failures')
+          sys.exit(bool(failed))
