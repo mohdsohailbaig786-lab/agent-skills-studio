@@ -78,3 +78,14 @@ Scope review: compared Batch 1–4 above and Signal Desk SKILLS.md, SKILLS-2.md,
 Limits: max_subarray uses 1..10000 integers and earliest-start/earliest-end ties; edit_distance compares literal Unicode code points up to 500 per string, no normalization; permutation_cycles includes fixed points and allows 10000 entries; spiral_order allows 1000 rectangular rows/10000 integer cells; josephus_order supports n 0..2000 and step 1..1000000 with quadratic list deletion; fifo_queue supports 10000 nonnegative integer arrival/duration pairs, stable equal-arrival ties and input-order output. These are bounded deterministic utilities, not game-physics or general scheduling optimizers.
 
 Verified evidence (2026-12-28): [skill-selftests.yml run #226](https://github.com/mohdsohailbaig786-lab/agent-skills-studio/actions/runs/52284548490) completed with Status Success for [commit a35667c](https://github.com/mohdsohailbaig786-lab/agent-skills-studio/commit/a35667c). Its summary explicitly lists all six Batch 5 Python modules PASS. This documentation-only preservation/evidence update does not change tested Python code; its own push workflow is checked before handoff.
+
+## Batch 7 — Offline integer sequence analysis
+
+- [majority_vote.py](majority_vote.py) — Find the integer occurring more than half the time, or null.
+- [prefix_totals.py](prefix_totals.py) — Return a leading zero followed by cumulative signed totals.
+- [turning_points.py](turning_points.py) — Return indices of strict local peaks or valleys; endpoints and ties are excluded.
+- [missing_ranges.py](missing_ranges.py) — Return inclusive missing integer ranges between the smallest and largest observed values.
+- [next_warmer.py](next_warmer.py) — Return the distance to the next strictly larger value at each position, or zero.
+- [odd_occurrences.py](odd_occurrences.py) — Return sorted distinct integers whose counts are odd.
+
+All six modules use only the standard library and accept a JSON object with `values` (up to 10,000 integers, excluding booleans). Run `python3 skills/parwaaz/<module>.py --test` for the normal, messy, and missing-input cases. Invalid CLI input exits 2. No network or file writes. See the repository Actions tab for CI results.
