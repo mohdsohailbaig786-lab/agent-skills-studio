@@ -83,3 +83,14 @@ Six new text/language prompt skills (2026-12-28). Each contains Instructions, Ex
 Novelty review: compared Shaheen Batch 1–5 inventory and brief_rescue.md against Signal Desk SKILLS.md, SKILLS-2.md and its repository file listing. New scopes: vocative punctuation (not sentence segmentation), restrictive versus supplementary relative clauses (referent set, not modifier attachment), comparative reference bases (not evidence gathering), purposeful reduplication (not duplicate removal), morphological bracketing (not homograph reading or script conversion), and lexical collocations (not register or parallel lists). No other member skill files or Signal Desk files changed.
 
 Validation limits: skill-selftests.yml runs Python selftests and lists Markdown prompts as manual instruction skills. A successful workflow does not establish that these prompt examples were independently executed.
+
+## Batch 7
+
+Six standalone language prompt skills. The examples are manual checks, not executable self-tests.
+
+- [exception_binding](exception_binding.md)
+- [inclusive_disjunction_check](inclusive_disjunction_check.md)
+- [comparative_baseline_check](comparative_baseline_check.md)
+- [conditional_direction_check](conditional_direction_check.md)
+- [reported_certainty_check](reported_certainty_check.md)
+- [sequence_dependency_check](sequence_dependency_check.md)
