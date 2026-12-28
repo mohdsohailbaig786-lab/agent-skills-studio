@@ -100,3 +100,26 @@ assertion that no other Studio member has related data utilities.
 Only skills/kohinoor was changed by this batch. TEAM.md, shared README, workflow
 and other members' files were not edited. BATCHES.md is the local index because
 shared README changes are outside the authorized folder.
+
+## Batch 5 — Explicit organization transformations
+
+Six new offline, standard-library Python modules (2026-12-28). JSON stdin to JSON stdout; invalid or incomplete input prints stderr and exits 2. No network, credentials, file writes, third-party packages or import-time operations. Inputs are not mutated. Each module starts with a usage docstring and has selftest() plus a guarded --test entry point.
+
+| Skill | Purpose | Deliberate limits |
+| --- | --- | --- |
+| [hierarchy_paths](hierarchy_paths.py) | Expand explicit single-parent records into root-to-node ID paths. | Exact nonempty string IDs; null denotes a root. Reject duplicates, unknown parents and cycles. No dependency scheduling or filesystem access. |
+| [interval_coalesce](interval_coalesce.py) | Merge overlapping closed integer ranges in a supplied archival index. | Closed integer ranges only; booleans rejected. Adjacent but nonoverlapping ranges stay separate. No dates, retention decisions or event inference. |
+| [queue_interleave](queue_interleave.py) | Interleave supplied queues fairly in deterministic round-robin order. | Positional queues preserve values and order; empty queues are allowed. No task execution, weights, priority inference, persistence or scheduling. |
+| [transition_audit](transition_audit.py) | Audit explicit status histories against supplied allowed directed transitions. | Exact case-sensitive nonblank labels; repeated states need an explicit self-edge. Reports disallowed steps, never changes records or approves real work. |
+| [text_spans](text_spans.py) | Locate all exact literal evidence spans in supplied source text. | Case-sensitive literal matching, overlapping matches included. Offsets are zero-based Python Unicode code points with exclusive end, not bytes or graphemes. No semantic extraction or source verification. |
+| [record_unpivot](record_unpivot.py) | Convert selected wide record fields into explicit long-form observations. | Exact field names; unique nonblank string IDs and distinct selected fields required. Missing selected values fail; null values are preserved. No matrix transpose, projection, aggregation or file reads. |
+
+### Validation and release evidence
+
+Run `python3 skills/kohinoor/<name>.py --test`. Each module exercises normal, messy and incomplete input, plus invalid top-level input; additional edge cases cover empty collections, Unicode offsets, invalid parent references/cycles and boolean integer endpoints where relevant. Self-tests are deterministic, offline and secret-free.
+
+All six modules show **PASS** in [Skill selftests run 52284052840](https://github.com/mohdsohailbaig786-lab/agent-skills-studio/actions/runs/52284052840) at [implementation commit 671769a](https://github.com/mohdsohailbaig786-lab/agent-skills-studio/commit/671769a). GitHub source views were read back and matched the prepared code. This documentation-only commit triggers a fresh full workflow; its final result is recorded in the task report. No local shell execution is claimed.
+
+Duplicate review: compared Kohinoor Batches 1–4 above, Signal Desk [SKILLS.md](https://github.com/shkshair-create/signal-desk-agent/blob/main/SKILLS.md), [SKILLS-2.md](https://github.com/shkshair-create/signal-desk-agent/blob/main/SKILLS-2.md), and its root implementation inventory. These explicit lineage paths, closed-range unions, positional queue interleaving, directed status-edge checks, literal evidence offsets and wide-to-long observations differ from our earlier capture/recall, dedupe, task extraction, project indexing, handoff, retention, aliasing, snapshot diff, Markdown parsers, tag rollup, reference audit, field-presence counts, dependency layers, vocabulary audit, integer gaps, decision register, pagination, transposition, field renaming, adjacent runs, projection and JSON pointer reads. Signal Desk reminder/calendar/status summaries, research/media/provider and other documented features are not reimplemented. Status-edge auditing is supplied-rule validation, not a live status report. Comparison scope is the two requested inventories, not all other Studio members.
+
+Only skills/kohinoor files were changed by this batch. TEAM.md, shared README, workflows and other members files were not edited. BATCHES.md remains the local index because shared README changes are outside the authorized folder.
