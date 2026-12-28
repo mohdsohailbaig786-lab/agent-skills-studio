@@ -107,3 +107,26 @@ Each module starts with purpose, usage/example JSON, input/output, failures and 
 Compared with Bijli Batches 1–3 and linked Signal Desk SKILLS.md/SKILLS-2.md indexes: no WAV decoding, silence/subtitle/loudness tooling, DC centering, M/S, quantization, beat/CUE generation, channel routing, panning, crossfading, echo, resampling, zero-crossing or tanh saturation. No provider routing, message automation or FFmpeg game-effect synthesis; no Signal Desk code copied. Only skills/bijli/ changed. TEAM.md, root README and other member files untouched.
 
 GitHub temporarily rate-limited new commits; cooldown recovery completed the remaining two modules. The existing skill-selftests.yml runs all modules with --test; the final index-commit result and exact Actions link are verified in the release handoff, not assumed here.
+
+## Batch 5
+
+Six new standard-library-only offline audio modules (28 December 2026).
+
+| Skill | Purpose and limits |
+|---|---|
+| [goertzel_tone_power](goertzel_tone_power.py) | Measure unnormalized squared DFT magnitude at one requested audio frequency. No window, pitch detection or calibrated loudness; frequency need not be a DFT bin. |
+| [autocorrelation_lags](autocorrelation_lags.py) | Compute raw finite mono autocorrelation for lags zero through max_lag. Unnormalized dot products, no mean subtraction and no pitch estimate; out-of-clip lags yield zero. |
+| [haar_wavelet](haar_wavelet.py) | Compute one orthonormal Haar analysis level of paired audio samples. One analysis level only; no inverse, padding, denoising or compression codec. |
+| [hadamard_audio_transform](hadamard_audio_transform.py) | Compute an orthonormal Walsh-Hadamard transform of a short audio block. Natural Sylvester order, not sequency order or FFT; block transform only, no codec. |
+| [convolution_reverb](convolution_reverb.py) | Apply full finite convolution to mono audio with an explicit impulse response. Direct O(N*M) convolution, not real-time; wet-only full tail; no normalization or dry mix. |
+| [mu_law_compand](mu_law_compand.py) | Apply continuous mu-law amplitude compression to normalized mono audio. Continuous floating-point compressor, NOT G.711 byte encoding, PCM quantization or a decoder. |
+
+### Usage and tests
+
+Each module starts with a usage docstring documenting purpose, command/example JSON, inputs, output, failure behavior and offline requirements. Run `python3 skills/bijli/<module>.py input.json` for JSON stdout, or `python3 skills/bijli/<module>.py --test` for `selftest()` with three named normal, messy and adhura tests. Invalid/missing data and I/O fail with exit 2. No dependencies, network, keys, output-file writes or import-time I/O. Arrays are capped at 2048 finite numbers (absolute value <=1000000); booleans and numeric strings are rejected. JSON input is capped at one million characters. Unknown keys are ignored. Numerical checks and examples are deterministic, not audio-quality benchmarks.
+
+### Distinct scope and release evidence
+
+Compared with Batches 1–4 above and Signal Desk [SKILLS.md](https://github.com/shkshair-create/signal-desk-agent/blob/main/SKILLS.md) / [SKILLS-2.md](https://github.com/shkshair-create/signal-desk-agent/blob/main/SKILLS-2.md): these add single-frequency spectral power, lag-domain analysis, Haar and Hadamard block transforms, arbitrary impulse-response convolution, and continuous mu-law compression. Convolution is full wet-only arbitrary-IR filtering, not the existing one-tap dry-plus-echo effect. Mu-law is not PCM quantization or tanh saturation. No Signal Desk code copied and no model routing, messaging or FFmpeg sound-effect synthesis. Changes confined to `skills/bijli/`; TEAM.md, root README and other member files intentionally untouched.
+
+Code commit [290115d](https://github.com/mohdsohailbaig786-lab/agent-skills-studio/commit/290115d) includes all six modules. [Skill selftests run #205](https://github.com/mohdsohailbaig786-lab/agent-skills-studio/actions/runs/52282543730) reported **Success**, with all six Batch 5 rows **PASS**. The final index-commit run is checked separately in the release handoff.
