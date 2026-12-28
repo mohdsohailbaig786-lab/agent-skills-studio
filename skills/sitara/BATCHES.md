@@ -52,3 +52,22 @@ Usage: `python3 skills/sitara/type_scale.py --test`; real input via `--data '{"b
 Duplicate review (2026-12-28): compared Batch 1–2 above, all existing Sitara filenames, and Signal Desk's root skill inventory, SKILLS.md / SKILLS-2.md and graphics/materials/video/image entry points. New functions are typography size ratios, supplied endpoint duotone tables, roll-fold compensation, radial motif placements, prepared spot-mask coverage, and geometric sign viewing angle. They do not repeat palette extraction, image transforms, borders, badges, contact sheets, WCAG contrast, bleed, focal crops, atlas CSS, pixel encoding or image differences. Signal Desk's graphics/materials helpers draw shapes/text or generate textures; video modules render/caption footage. No upstream code copied.
 
 Verification: run every module with --test; the repository's existing skill-selftests.yml automatically discovers these six files. Verified 2026-12-28: [skill-selftests.yml PASS; all six Batch 3 modules PASS](https://github.com/mohdsohailbaig786-lab/agent-skills-studio/actions/runs/52264128507), [source/index commit](https://github.com/mohdsohailbaig786-lab/agent-skills-studio/commit/0edf38aa328f208a6b8bb7be76afe65a406db5d9). All three tests in each module ran via --test; no visual render or printer proof is claimed. Only skills/sitara is changed; TEAM.md, root README and all other members' files are untouched.
+
+## Batch 4
+
+Six new offline, standard-library-only creative production planners:
+
+- [exposure_bracket](exposure_bracket.py): Plan manual photographic exposure times; no camera control.
+- [mat_window](mat_window.py): Center a rectangular art-mat opening; dimensions in mm, no cutting output.
+- [mosaic_tile_budget](mosaic_tile_budget.py): Count square mosaic tiles on a rectangular grid; edge tiles count whole, no cutting optimization.
+- [animation_hold_sheet](animation_hold_sheet.py): Expand cel hold lengths into frame ranges; no rendering or video decoding.
+- [running_stitch_thread](running_stitch_thread.py): Estimate thread for running stitch along supplied path length in mm; straight stitch model, not satin fill.
+- [paper_grain_fold](paper_grain_fold.py): Check whether a planned fold is parallel to paper grain; geometry only, not a cracking prediction.
+
+Each module starts with a usage docstring: purpose, JSON example, input/output, failure behavior and no-network requirements. Each exposes selftest() with exactly three named cases (normal, messy, adhura), invoked using `python3 skills/sitara/<name>.py --test`. Real input: `--data` plus the documented JSON object; invalid or incomplete data exits 2. No external dependencies, network calls, generated images or secrets.
+
+Limits: planning arithmetic only, not physical production proofs. Exposure bracketing does not control a camera; mat dimensions omit blade compensation; mosaic tiles are counted whole including cut edges; hold sheets use inclusive zero-based frames; thread assumes a straight running-stitch path plus explicit slack and total tails; grain checks geometry only.
+
+Duplicate review on 2026-12-28: compared Sitara Batches 1–3 and Signal Desk root tree, SKILLS.md / SKILLS-2.md plus image_skill.py, two_d_graphics.py and two_d_materials.py. These six plan exposures, mat windows, mosaic counts, cel holds, thread allowance and grain/fold alignment, rather than existing image transforms, drawing, textures, video rendering or prior Sitara helpers. No upstream code copied. Only skills/sitara changed; TEAM.md, root README and other members untouched.
+
+Verification: existing skill-selftests.yml discovers all six --test entry points automatically. Final Actions result is reported with the commit/run link after this index commit; no visual or physical proof is claimed.
