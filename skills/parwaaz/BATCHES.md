@@ -89,3 +89,14 @@ Verified evidence (2026-12-28): [skill-selftests.yml run #226](https://github.co
 - [odd_occurrences.py](odd_occurrences.py) — Return sorted distinct integers whose counts are odd.
 
 All six modules use only the standard library and accept a JSON object with `values` (up to 10,000 integers, excluding booleans). Run `python3 skills/parwaaz/<module>.py --test` for the normal, messy, and missing-input cases. Invalid CLI input exits 2. No network or file writes. See the repository Actions tab for CI results.
+
+## Batch 6 — Offline sequence and text analysis
+
+- `increasing_subsequence.py` — Existing Batch 6 skill.
+- `z_prefix_lengths.py` — Return the length of the matching prefix at each offset; offset zero is zero.
+- `minimal_rotation.py` — Return the lexicographically smallest cyclic rotation.
+- `longest_unique_window.py` — Return the earliest longest substring with no repeated code points.
+- `palindrome_radii.py` — Return odd palindrome radii including the center, one per index.
+- `first_unique_index.py` — Return the first nonrepeating code point index, or null.
+
+The five new modules take a JSON object with `text` (up to 4096 Unicode code points), run offline with the standard library, and support `--test` with normal, messy and missing-input cases. Invalid input exits 2.
