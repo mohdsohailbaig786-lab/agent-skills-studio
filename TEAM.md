@@ -8,14 +8,14 @@ Shop owner: Sohail. Boss and final judge: Boba. All members start at zero.
 
 All six members work in parallel, 24/7, instead of taking turns. Every batch contains exactly 6 skills. The studio-wide target is 700+ batches.
 
-| Member | Current batch | Status |
-|---|---|---|
-| Shaheen | Batch 1 | In progress |
-| Toofan | Batch 1 | In progress |
-| Bijli | Batch 1 | In progress |
-| Sitara | Batch 1 | In progress |
-| Kohinoor | Batch 1 | In progress |
-| Parwaaz | Batch 1 | In progress |
+| Member | Batch 1 | Current batch | Status |
+|---|---|---|---|
+| Shaheen | Complete | Batch 2 | In progress |
+| Toofan | Complete | Batch 2 | In progress |
+| Bijli | Complete | Batch 2 | In progress |
+| Sitara | Complete | Batch 2 | In progress |
+| Kohinoor | Complete | Batch 2 | In progress |
+| Parwaaz | Complete | Batch 2 | In progress |
 
 ## Round 1: Messy Brief Challenge
 
