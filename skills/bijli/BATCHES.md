@@ -85,15 +85,25 @@ These are sample-domain transforms/analysis, not Batch 1 WAV inspection, silence
 
 [Code commit 9601b31](https://github.com/mohdsohailbaig786-lab/agent-skills-studio/commit/9601b31) contains all six modules. The repository skill-selftests.yml workflow runs all modules with --test; final index-commit workflow result and link are reported in the release handoff, not assumed here. Changes restricted to skills/bijli/; root README and TEAM.md intentionally untouched.
 
-## Batch 4 (partial release)
+## Batch 4
 
-Four new offline standard-library audio skills committed on 28 December 2026:
+Six new standard-library-only offline mono audio skills (28 December 2026):
 
-- [polarity_invert](polarity_invert.py): invert mono sample polarity.
-- [sample_reverse](sample_reverse.py): reverse mono sample order.
-- [moving_average](moving_average.py): causal boxcar smoother with available-sample startup.
-- [pre_emphasis](pre_emphasis.py): first-order FIR pre-emphasis.
+| Skill | Purpose and limits |
+|---|---|
+| [polarity_invert](polarity_invert.py) | Invert polarity; no normalization or phase rotation. |
+| [sample_reverse](sample_reverse.py) | Reverse sample order; no stretching or resampling. |
+| [moving_average](moving_average.py) | Causal boxcar smoother; startup uses available samples; not a production anti-alias filter. |
+| [pre_emphasis](pre_emphasis.py) | First-order FIR y[n]=x[n]-coefficient*x[n-1], previous input initially zero; may exceed unit amplitude. |
+| [slew_limiter](slew_limiter.py) | Bound per-sample output change; first sample unchanged; not a peak ceiling or compressor. |
+| [peak_decay_envelope](peak_decay_envelope.py) | Instant attack, multiplicative per-sample decay; starts at zero, no tail; not RMS/LUFS. |
 
-Each has a usage docstring, JSON CLI and deterministic `selftest()` via `--test`, covering normal, messy and adhura/invalid inputs. No network, packages, secrets or file writes. Inputs capped at 100000 finite samples with absolute value <=1000000. No anti-aliasing or production mastering guarantee.
+### Usage and tests
 
-The planned remaining skills, `slew_limiter` and `peak_decay_envelope`, are NOT released: GitHub rejected further commits with HTTP 429 even after cooldown. Batch 4 is not complete until those files and final Actions verification are added. Scope restricted to skills/bijli/; no TEAM.md or other-member edits.
+Each module starts with purpose, usage/example JSON, input/output, failures and no-network docstring. Run `python3 skills/bijli/<module>.py input.json` for JSON stdout, or `python3 skills/bijli/<module>.py --test` for deterministic `selftest()` with normal, messy/edge and adhura/failure assertions. Tests include empty clips and invalid/missing input. Invalid CLI input/I/O exits 2. No dependencies, network, secrets, output files or import-time I/O. Input arrays are capped at 100000 finite numbers, absolute value <=1000000; booleans and numeric strings rejected. Unknown keys ignored. Controls: window integer 1..100000; coefficient/decay 0..1; max_step >0 and <=1000000.
+
+### Distinct scope and verification
+
+Compared with Bijli Batches 1–3 and linked Signal Desk SKILLS.md/SKILLS-2.md indexes: no WAV decoding, silence/subtitle/loudness tooling, DC centering, M/S, quantization, beat/CUE generation, channel routing, panning, crossfading, echo, resampling, zero-crossing or tanh saturation. No provider routing, message automation or FFmpeg game-effect synthesis; no Signal Desk code copied. Only skills/bijli/ changed. TEAM.md, root README and other member files untouched.
+
+GitHub temporarily rate-limited new commits; cooldown recovery completed the remaining two modules. The existing skill-selftests.yml runs all modules with --test; the final index-commit result and exact Actions link are verified in the release handoff, not assumed here.
