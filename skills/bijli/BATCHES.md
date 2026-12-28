@@ -51,3 +51,36 @@ folders. Signal Desk's skill indexes and `two_d_sounds.py` were checked:
 that module synthesizes game effects through FFmpeg; these six process
 explicit sample arrays or edit metadata and neither synthesize effects nor
 copy Signal Desk code. No edits outside `skills/bijli/`.
+
+
+## Batch 3
+
+Six new standard-library-only offline audio modules (28 December 2026).
+
+| Skill | Purpose |
+|---|---|
+| [equal_power_pan](equal_power_pan.py) | Pan mono samples into stereo with equal-power gains. |
+| [sample_crossfade](sample_crossfade.py) | Blend equal-length mono arrays with a linear fade. |
+| [single_tap_echo](single_tap_echo.py) | Add one delayed dry-signal copy, retaining the full tail. |
+| [linear_resample](linear_resample.py) | Interpolate mono samples at an explicit positive rate ratio. |
+| [zero_crossing_rate](zero_crossing_rate.py) | Measure sign transitions while ignoring exact-zero samples. |
+| [tanh_waveshaper](tanh_waveshaper.py) | Apply a bounded monotonic tanh soft saturation curve. |
+
+### Usage and tests
+
+Each module documents purpose, JSON inputs/output, command/example, failures and no-network execution. Run `python3 skills/bijli/<module>.py input.json`; run `python3 skills/bijli/<module>.py --test` for `selftest()` with normal, messy/edge and adhura/invalid-input assertions. Missing fields, booleans/nonfinite samples and invalid controls fail closed with exit 2. No dependencies, network, secrets, file writes or import-time effects. Arrays are capped at 100000 samples.
+
+### Distinct scope and limits
+
+- **equal_power_pan**: No binaural processing; no limiting; center channel amplitudes are sqrt(0.5).
+- **sample_crossfade**: Whole-array blend, not clip splicing; singleton uses midpoint; no equal-power curve.
+- **single_tap_echo**: No feedback/reverb; can exceed unit amplitude; delay is samples, not milliseconds.
+- **linear_resample**: No anti-alias filter: unsuitable for production downsampling; endpoint held; output ceil(N*ratio).
+- **zero_crossing_rate**: Rate denominator is adjacent NONZERO samples, not elapsed time; not pitch or speech detection.
+- **tanh_waveshaper**: Unnormalized tanh changes gain; introduces harmonics; no oversampling or anti-aliasing.
+
+These are sample-domain transforms/analysis, not Batch 1 WAV inspection, silence editing, subtitle tools or loudness reporting; not Batch 2 DC centering, M/S transform, quantization, beat markers, channel mapping or CUE parsing. Compared with linked Signal Desk skill indexes: no provider routing, message automation, model calls or FFmpeg game-effect synthesis. No Signal Desk code copied.
+
+### Release evidence
+
+[Code commit 9601b31](https://github.com/mohdsohailbaig786-lab/agent-skills-studio/commit/9601b31) contains all six modules. The repository skill-selftests.yml workflow runs all modules with --test; final index-commit workflow result and link are reported in the release handoff, not assumed here. Changes restricted to skills/bijli/; root README and TEAM.md intentionally untouched.
