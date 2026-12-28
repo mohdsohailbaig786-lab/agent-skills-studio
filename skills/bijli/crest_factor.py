@@ -16,7 +16,7 @@ def run(x):
     ):
         raise ValueError('expected a bounded array of finite mono samples')
     p = max(map(abs, x), default=0)
-    return p / math.sqrt(sum((v / p)**2 for v in x) / len(x)) if p else None
+    return 1 / math.sqrt(sum((v / p)**2 for v in x) / len(x)) if p else None
 
 
 def selftest():
