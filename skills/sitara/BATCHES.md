@@ -71,3 +71,25 @@ Each module starts with a usage docstring (purpose, JSON example, inputs/outputs
 Duplicate review refreshed 2026-12-28: compared the current Sitara inventory and Batches 1–4, Signal Desk root inventory and SKILLS.md / SKILLS-2.md, and two_d_graphics.py, two_d_materials.py, kinetic_video.py and two_d_edit.py. These four additions plan centered mat geometry, cel hold ranges, thread allowance and grain/crease alignment; they do not repeat prior image transforms, drawing, textures, video rendering, roll-fold panel widths or other Sitara planners. No upstream code copied.
 
 Verification: [skill-selftests.yml PASS for all six Batch 4 modules](https://github.com/mohdsohailbaig786-lab/agent-skills-studio/actions/runs/52272564196), source [commit 80e615a](https://github.com/mohdsohailbaig786-lab/agent-skills-studio/commit/80e615a), checked 2026-12-28. The run summary explicitly lists exposure_bracket.py, mat_window.py, mosaic_tile_budget.py, animation_hold_sheet.py, running_stitch_thread.py and paper_grain_fold.py as PASS. Planning/data tests only; no visual or physical proof claimed. Only skills/sitara changed by this completion; TEAM.md, root README and other members' files are untouched.
+
+
+## Batch 5
+
+Six new offline, standard-library-only creative production helpers (2026-12-28):
+
+| Skill | Purpose | Limits |
+|---|---|---|
+| [halftone_cell](halftone_cell.py) | Plan non-overlapping circular halftone dots on a square screen. | No raster, screen angle, dot gain or overlapping-dot model. |
+| [pinhole_camera](pinhole_camera.py) | Estimate rectilinear pinhole-camera field of view and subject projection. | Ideal similar triangles only; no diffraction, exposure or optical distortion model. |
+| [zoetrope_slits](zoetrope_slits.py) | Plan equally spaced viewing slit centers and angular openings on a zoetrope drum. | Geometry only; not animation timing, structural safety or a strobe-safety assessment. |
+| [quilling_spiral](quilling_spiral.py) | Estimate paper length in a tightly wound quilling coil by annular area. | Ideal gap-free coil; excludes glue, paper compression, lead-in and waste. Not an Archimedean path integration. |
+| [cyanotype_coating](cyanotype_coating.py) | Budget equal-part prepared cyanotype stock solutions for a supplied coating rate. | Volume planning only for caller-specified 1:1 stocks; no chemical recipe, exposure or safety guidance. Verify product instructions. |
+| [lenticular_columns](lenticular_columns.py) | Plan the source-view index for each output column of a lenticular interlace. | Column assignment only; no image decoding, lens calibration, subpixel correction or physical print guarantee. |
+
+Each module follows SKILL_FORMAT.md: initial usage docstring with command, inputs, outputs, failure behavior and network requirements; side-effect-free imports; selftest(); and a --test entry point. Each has three explicit cases: normal, messy (whitespace numeric strings), adhura (incomplete or invalid input). Numeric values must be finite, bounded and not booleans. No network, dependencies, paid routes, credentials, binary outputs or import-time actions.
+
+Run `python3 skills/sitara/<name>.py --test`, or supply `--data` and the JSON object from that module docstring. JSON output is written to stdout; incomplete/malformed inputs exit 2, test assertion failures exit nonzero. These are data/planning tools, not visual, lens, printer or physical-process proofs.
+
+Duplicate review: compared Batches 1-4 above and Signal Desk root inventory, SKILLS.md, SKILLS-2.md, signal_combo_skills.py and the graphics/materials/edit modules. Halftone area-to-dot geometry, ideal pinhole projection, circumferential viewing slits, annular quilling paper estimates, supplied-rate equal-part coating budgets and column-to-view interlace maps do not repeat prior Sitara image transforms, print/crop/fold planners, masks, thread estimates or animation hold sheets. Signal Desk draws graphics/textures and renders scenes; it does not provide these six production calculations. No upstream code copied.
+
+Verification: [skill-selftests.yml PASS including all six Batch 5 modules](https://github.com/mohdsohailbaig786-lab/agent-skills-studio/actions/runs/52282887274), [source commit d9cab15](https://github.com/mohdsohailbaig786-lab/agent-skills-studio/commit/d9cab15706fa1a2f4cc0fa18c6cc3204cf4c846c), checked 2026-12-28. Only skills/sitara changed; TEAM.md, root README and other member folders untouched.
