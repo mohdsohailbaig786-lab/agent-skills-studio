@@ -22,6 +22,29 @@ Six new offline, standard-library Python modules (2026-12-28). Each accepts JSON
 | [retention_plan](retention_plan.py) | Explicit as-of date plus explicit expiry dates yields review/keep/unspecified buckets. Expiry is a review suggestion, never permission to delete. No live clock or legal retention inference. |
 | [alias_resolve](alias_resolve.py) | Follow a supplied casefolded alias map; reject normalized-key collisions and cycles. Only the queried chain is traversed; no fuzzy matching or global ontology validation. |
 | [record_diff](record_diff.py) | Compare two supplied object snapshots at the top-level field boundary; preserve before/after values. Nested values are compared as whole JSON values, not recursively patched; no persistence or merge. |
+
+## Batch 1 — Memory and organization
+
+- [memory_capture](memory_capture.py) — Propose memory from structured candidate notes without mutating existing records.
+- [memory_recall](memory_recall.py) — Recall records by exact case-insensitive key and retain provenance.
+- [notes_dedupe](notes_dedupe.py) — Group identical notes and flag similar same-deadline notes for review.
+- [task_extract](task_extract.py) — Extract commitments explicitly marked COMMIT:; do not infer from prose.
+- [project_index](project_index.py) — Index supplied source paths and cross-reference open tasks without reading files.
+- [handoff_digest](handoff_digest.py) — Arrange supplied handoff entries by explicit status without rewriting claims.
+
+All six use local JSON and Python standard library only. The task extractor requires explicit COMMIT markers; recall matches normalized exact keys; the project index checks only the supplied path inventory. The handoff digest reports supplied evidence labels, not independently verified events.
+
+Validation: run each module with `python3 skills/kohinoor/<module>.py --test`, or consult [Skill selftests](../../actions/workflows/skill-selftests.yml).
+
+## Batch 2 — Structured organization helpers
+
+Six new offline, standard-library Python modules (2026-12-28). Each accepts JSON on stdin, emits JSON on stdout, and rejects missing/invalid required fields with stderr and exit 2. No file writes, network, credentials, API calls or import-time execution. Run each with `python3 skills/kohinoor/<name>.py --test`.
+
+| Skill | Purpose and deliberate limits |
+|---|---|
+| [retention_plan](retention_plan.py) | Explicit as-of date plus explicit expiry dates yields review/keep/unspecified buckets. Expiry is a review suggestion, never permission to delete. No live clock or legal retention inference. |
+| [alias_resolve](alias_resolve.py) | Follow a supplied casefolded alias map; reject normalized-key collisions and cycles. Only the queried chain is traversed; no fuzzy matching or global ontology validation. |
+| [record_diff](record_diff.py) | Compare two supplied object snapshots at the top-level field boundary; preserve before/after values. Nested values are compared as whole JSON values, not recursively patched; no persistence or merge. |
 | [markdown_sections](markdown_sections.py) | Outline ATX headings with line numbers and heading paths, excluding fenced code. A narrow parser, not full CommonMark: no Setext headings, indented-code or HTML-block interpretation. Unclosed fences hide the remaining text. |
 | [checklist_audit](checklist_audit.py) | Audit explicit unordered Markdown checkboxes into done/open/blank groups, with source lines; ignore fenced code. No prose-to-task extraction, numbered lists, HTML or full CommonMark parsing. |
 | [tag_rollup](tag_rollup.py) | Invert supplied tags into record-ID lists and counts; trim/casefold tags, count repeated tags once per record, report empty tag lists. No semantic tag generation, note deduplication or source inventory scanning. |
@@ -123,3 +146,25 @@ All six modules show **PASS** in [Skill selftests run 52284052840](https://githu
 Duplicate review: compared Kohinoor Batches 1–4 above, Signal Desk [SKILLS.md](https://github.com/shkshair-create/signal-desk-agent/blob/main/SKILLS.md), [SKILLS-2.md](https://github.com/shkshair-create/signal-desk-agent/blob/main/SKILLS-2.md), and its root implementation inventory. These explicit lineage paths, closed-range unions, positional queue interleaving, directed status-edge checks, literal evidence offsets and wide-to-long observations differ from our earlier capture/recall, dedupe, task extraction, project indexing, handoff, retention, aliasing, snapshot diff, Markdown parsers, tag rollup, reference audit, field-presence counts, dependency layers, vocabulary audit, integer gaps, decision register, pagination, transposition, field renaming, adjacent runs, projection and JSON pointer reads. Signal Desk reminder/calendar/status summaries, research/media/provider and other documented features are not reimplemented. Status-edge auditing is supplied-rule validation, not a live status report. Comparison scope is the two requested inventories, not all other Studio members.
 
 Only skills/kohinoor files were changed by this batch. TEAM.md, shared README, workflows and other members files were not edited. BATCHES.md remains the local index because shared README changes are outside the authorized folder.
+
+
+## Batch 6 — Explicit inventory views and note formatting
+
+Six new offline, standard-library Python modules (2026-12-28). JSON stdin to JSON stdout; invalid/incomplete input writes stderr and exits 2. No network, credentials, file writes, dependencies or import-time execution. Inputs are not mutated. Each module begins with a usage docstring covering inputs, outputs, failure behavior, network and limits, and includes selftest() plus a guarded --test entry point.
+
+| Skill | Purpose | Deliberate limits |
+|---|---|---|
+| [record_sort](record_sort.py) | Stable sort records by one explicit string field for an organized view. | Case-sensitive Python string order; no fuzzy rank, type coercion or persistent changes. |
+| [record_partition](record_partition.py) | Split supplied records by an explicit positional boolean mask, retaining source indices. | No predicate inference, task status interpretation or automatic approval; mask length must match. |
+| [record_join](record_join.py) | Left-join two explicit record inventories by an exact string key, preserving both records. | Right keys must be unique; left duplicates allowed. Unmatched right is null; no merging, inference or database access. |
+| [note_reflow](note_reflow.py) | Reflow a supplied plain-text note into bounded-width lines for display. | Normalizes whitespace inside blank-line-separated paragraphs; not Markdown-aware. Width counts Unicode code points, not terminal columns. Long words are split. |
+| [csv_records](csv_records.py) | Import a supplied CSV text inventory into exact-header JSON records without touching files. | Comma delimiter and standard CSV quoting only; header whitespace is trimmed, values preserved. Duplicate/blank headers and ragged rows rejected; blank physical rows ignored. No type inference or spreadsheet formula execution. |
+| [capacity_batches](capacity_batches.py) | Group an ordered supplied inventory into consecutive capacity-bounded batches using explicit integer weights. | Greedy next-fit only, not optimal packing or task scheduling. Preserves input order; rejects an item exceeding capacity. No inferred sizes, dates or file access. |
+
+### Validation and release evidence
+
+Run `python3 skills/kohinoor/<name>.py --test`. Every module exercises normal, messy and incomplete/invalid cases plus empty or boundary cases deterministically offline. The complete [Skill selftests run 52288568371](https://github.com/mohdsohailbaig786-lab/agent-skills-studio/actions/runs/52288568371) succeeded at [implementation commit 70f45cd](https://github.com/mohdsohailbaig786-lab/agent-skills-studio/commit/70f45cdffe523cebe315068dbbbf0c5ca099b7b2). Source readback matched the prepared implementations apart from editor-added trailing whitespace. This documentation-only commit triggers a fresh full workflow; its result is reported in the task report. No local shell execution is claimed.
+
+Duplicate review: checked all 30 Kohinoor Batch 1–5 entries above, Signal Desk [SKILLS.md](https://github.com/shkshair-create/signal-desk-agent/blob/main/SKILLS.md), [SKILLS-2.md](https://github.com/shkshair-create/signal-desk-agent/blob/main/SKILLS-2.md), and its recursive implementation inventory. Stable explicit-field sorting, positional boolean partitioning, exact-key left joins, plain-note reflow, strict CSV import and weight-bounded consecutive batches are distinct from earlier recall/dedupe, capture, task extraction, project indexing, handoff, retention, aliases, record differences, Markdown parsing, tag rollup, reference/coverage/vocabulary audits, dependencies, integer gaps, decisions, pagination, transpose, renaming, runs, projection, JSON pointer reads, lineage paths, interval union, queue interleaving, transition audit, text spans and unpivot. Capacity batching uses explicit weights rather than fixed page size and is not queue scheduling. Signal Desk provider/research/media/game/reminder/calendar/status/idea features are not reimplemented.
+
+Only skills/kohinoor files changed by this batch. TEAM.md, shared README, workflows and other members files were not edited. BATCHES.md is the local index because shared README changes are out of scope.
