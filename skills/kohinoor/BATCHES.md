@@ -168,3 +168,14 @@ Run `python3 skills/kohinoor/<name>.py --test`. Every module exercises normal, m
 Duplicate review: checked all 30 Kohinoor Batch 1–5 entries above, Signal Desk [SKILLS.md](https://github.com/shkshair-create/signal-desk-agent/blob/main/SKILLS.md), [SKILLS-2.md](https://github.com/shkshair-create/signal-desk-agent/blob/main/SKILLS-2.md), and its recursive implementation inventory. Stable explicit-field sorting, positional boolean partitioning, exact-key left joins, plain-note reflow, strict CSV import and weight-bounded consecutive batches are distinct from earlier recall/dedupe, capture, task extraction, project indexing, handoff, retention, aliases, record differences, Markdown parsing, tag rollup, reference/coverage/vocabulary audits, dependencies, integer gaps, decisions, pagination, transpose, renaming, runs, projection, JSON pointer reads, lineage paths, interval union, queue interleaving, transition audit, text spans and unpivot. Capacity batching uses explicit weights rather than fixed page size and is not queue scheduling. Signal Desk provider/research/media/game/reminder/calendar/status/idea features are not reimplemented.
 
 Only skills/kohinoor files changed by this batch. TEAM.md, shared README, workflows and other members files were not edited. BATCHES.md is the local index because shared README changes are out of scope.
+
+## Batch 7 — Offline memory and organization helpers
+
+- [`namespace_outline.py`](namespace_outline.py) — Group explicit names by the prefix before their last dot.
+- [`inventory_counts.py`](inventory_counts.py) — Count occurrences of exact item labels.
+- [`common_fields.py`](common_fields.py) — Find field names present in every supplied record.
+- [`label_slug_plan.py`](label_slug_plan.py) — Propose ASCII labels and report collisions without renaming.
+- [`milestone_offsets.py`](milestone_offsets.py) — Compute signed day offsets from the first supplied ISO date.
+- [`section_budget.py`](section_budget.py) — Compare counted words per supplied section against explicit limits.
+
+Each module uses only the Python standard library, reads JSON from stdin, and writes JSON to stdout. Run `python3 skills/kohinoor/<module>.py --test` for normal, messy, and incomplete-input checks. No network or file writes. Reviewed against Kohinoor Batches 1–6 and the Signal Desk skill indexes.
