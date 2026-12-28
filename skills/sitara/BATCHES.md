@@ -55,7 +55,9 @@ Verification: run every module with --test; the repository's existing skill-self
 
 ## Batch 4
 
-Six new offline, standard-library-only creative production planners:
+PARTIAL DELIVERY (2026-12-28): only exposure_bracket.py and mosaic_tile_budget.py are committed. GitHub rejected the other four module commits with HTTP 429 / "File could not be edited", including after cooldown and browser recovery. The four links below are planned skills, not delivered files. Do not treat this as a completed six-skill release.
+
+Planned offline, standard-library-only creative production planners:
 
 - [exposure_bracket](exposure_bracket.py): Plan manual photographic exposure times; no camera control.
 - [mat_window](mat_window.py): Center a rectangular art-mat opening; dimensions in mm, no cutting output.
@@ -70,4 +72,4 @@ Limits: planning arithmetic only, not physical production proofs. Exposure brack
 
 Duplicate review on 2026-12-28: compared Sitara Batches 1–3 and Signal Desk root tree, SKILLS.md / SKILLS-2.md plus image_skill.py, two_d_graphics.py and two_d_materials.py. These six plan exposures, mat windows, mosaic counts, cel holds, thread allowance and grain/fold alignment, rather than existing image transforms, drawing, textures, video rendering or prior Sitara helpers. No upstream code copied. Only skills/sitara changed; TEAM.md, root README and other members untouched.
 
-Verification: existing skill-selftests.yml discovers all six --test entry points automatically. Final Actions result is reported with the commit/run link after this index commit; no visual or physical proof is claimed.
+Verification: [skill-selftests.yml PASS for the partial tree](https://github.com/mohdsohailbaig786-lab/agent-skills-studio/actions/runs/52267141602). Only exposure_bracket.py and mosaic_tile_budget.py are present; this is NOT six-skill verification. No visual or physical proof is claimed.
