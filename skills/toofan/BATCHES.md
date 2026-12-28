@@ -48,3 +48,23 @@ Limits: HAR consumes saved JSON and aggregates nonnegative finite entry time fie
 Duplicate review: checked Toofan batches 1–2 plus Signal Desk root inventory and SKILLS.md/SKILLS-2.md. These six inspect saved timings, dotenv key structure, Unicode controls, cookie attributes, JSON pointer paths and Markdown fences, rather than earlier citation/conflict/freshness checks, HTTP header parsing, CSV auditing, robots/sitemap/JSONL/HTML profiling or Signal Desk retrieval/media/calendar/calculation/link-cleanup functions. No Signal Desk code copied.
 
 Scope: only skills/toofan changed; TEAM.md, shared indexes and other member files untouched by this batch. This BATCHES.md section is the batch index.
+
+
+## Batch 4 — Offline structured-source inspection
+
+- [json_duplicate_keys](json_duplicate_keys.py) — Detect repeated JSON member names without returning values.
+- [xml_namespaces](xml_namespaces.py) — Inventory XML namespace declarations, including rebinding.
+- [html_form_fields](html_form_fields.py) — Inventory static HTML controls without field values.
+- [ini_sections](ini_sections.py) — Inventory INI sections and explicitly declared option names.
+- [tsv_width_audit](tsv_width_audit.py) — Report TSV records whose width differs from the first record.
+- [webvtt_cues](webvtt_cues.py) — Extract WebVTT timing ranges without caption bodies.
+
+All six are standard-library-only, offline stdin-to-JSON modules with side-effect-free imports, usage docstrings, selftest() and --test. Each has three deterministic cases: normal, messy and incomplete/failure. Run `python3 skills/toofan/<name>.py --test`.
+
+Validation: all six individually PASS in [Skill selftests run #160](https://github.com/mohdsohailbaig786-lab/agent-skills-studio/actions/runs/52266798996), workflow skill-selftests.yml, Status Success, total duration 18s, verified 2026-12-28. [Tested source commit 748978c](https://github.com/mohdsohailbaig786-lab/agent-skills-studio/commit/748978c). No local test execution is claimed; the existing GitHub Actions workflow ran the offline tests.
+
+Limits: JSON duplicate names are reported in parser traversal order, not JSON paths; key names may be sensitive. XML inventories declarations, not scope/schema, and rejects DTD/entities. HTML uses tolerant static parsing, not JavaScript, browser validation, form association or option extraction. INI uses case-sensitive ConfigParser syntax, rejects exact duplicate names, disables interpolation, and deliberately uses the stdlib internal section mapping to exclude inherited DEFAULT keys. TSV checks widths only, not formulas/types; empty records are skipped, trailing empty cells counted, and ending physical line numbers reported. WebVTT is a timing-line scanner rather than full grammar validation: NOTE blocks are skipped, caption text/settings and overlaps are not validated. Incomplete HTML is tolerated rather than invented. All tools hold trusted-size input in memory; names/namespace URIs can be sensitive, so do not commit private inputs or outputs.
+
+Duplicate review: compared Toofan BATCHES.md batches 1–3 and folder inventory with Signal Desk root inventory and SKILLS.md/SKILLS-2.md. These inspect duplicate JSON members, namespace declarations, form controls, INI structure, TSV widths and caption timings; they do not reproduce earlier JSONL shape/JSON Pointer, sitemap extraction, HTML metadata, CSV formula auditing or Signal Desk retrieval/calendar/media generation tools. No Signal Desk code copied.
+
+Scope: only skills/toofan changed for this batch. This folder-local index is updated; shared README.md, TEAM.md and other members' files are intentionally untouched.
