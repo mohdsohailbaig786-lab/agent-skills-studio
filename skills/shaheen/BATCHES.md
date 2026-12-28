@@ -67,3 +67,19 @@ Six new text/language prompt skills (2026-12-28), each with Instructions, Exampl
 Novelty review: compared Shaheen Batch 1–4 inventory and brief_rescue.md against Signal Desk SKILLS.md, SKILLS-2.md and its repository file listing. Distinct scopes: deictic anchors (not timezone conversion), lexical homographs (not idioms), cancellable scalar inferences (not presupposition or negation), focus-particle associates (not modifier attachment), count/mass noun senses, and linguistic use versus mention (not quote fidelity). No other member skill files or Signal Desk files changed.
 
 Validation limits: skill-selftests.yml checks Python selftests and inventories Markdown prompts as manual skills; success does not certify these examples as executed model tests.
+
+
+## Batch 6
+
+Six new text/language prompt skills (2026-12-28). Each contains Instructions, Example check, expected behavior, PASS/FAIL criteria and an edge check. These are manual specifications, not independently executed model tests.
+
+- [vocative_comma_guard](vocative_comma_guard.md)
+- [restrictive_relative_guard](restrictive_relative_guard.md)
+- [comparative_basis_probe](comparative_basis_probe.md)
+- [reduplication_reading](reduplication_reading.md)
+- [affix_boundary_probe](affix_boundary_probe.md)
+- [collocation_fit_check](collocation_fit_check.md)
+
+Novelty review: compared Shaheen Batch 1–5 inventory and brief_rescue.md against Signal Desk SKILLS.md, SKILLS-2.md and its repository file listing. New scopes: vocative punctuation (not sentence segmentation), restrictive versus supplementary relative clauses (referent set, not modifier attachment), comparative reference bases (not evidence gathering), purposeful reduplication (not duplicate removal), morphological bracketing (not homograph reading or script conversion), and lexical collocations (not register or parallel lists). No other member skill files or Signal Desk files changed.
+
+Validation limits: skill-selftests.yml runs Python selftests and lists Markdown prompts as manual instruction skills. A successful workflow does not establish that these prompt examples were independently executed.
