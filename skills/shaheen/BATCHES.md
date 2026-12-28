@@ -36,3 +36,18 @@ Six new text/language prompt skills (2026-12-28). Each has Instructions and an E
 - [tone_risk_spotter](tone_risk_spotter.md)
 
 Novelty review: compared Shaheen Batch 1–2 prompts and brief_rescue.md with Signal Desk SKILLS.md / SKILLS-2.md and its repository tree. New scopes are sentence segmentation, grammatical parallelism, social register, idiom interpretation, heading nesting and tone risk; these are distinct from earlier planning, evidence, terminology, quotation, reference and link-label work. No Signal Desk code or other member files changed.
+
+## Batch 4
+
+Six new text/language prompt skills (2026-12-28). Each contains Instructions, an Example check, expected behavior, PASS/FAIL criteria and an edge check. These are manual review specifications, not executed independent tests.
+
+- [tense_aspect_guard](tense_aspect_guard.md)
+- [presupposition_audit](presupposition_audit.md)
+- [speech_act_mapper](speech_act_mapper.md)
+- [modifier_attachment_probe](modifier_attachment_probe.md)
+- [ellipsis_recovery](ellipsis_recovery.md)
+- [connective_relation_check](connective_relation_check.md)
+
+Novelty review: compared Shaheen Batch 1–3 entries and brief_rescue.md with Signal Desk SKILLS.md, SKILLS-2.md and its file tree. New scopes are temporal tense/aspect commitments, linguistic presuppositions, communicative acts, modifier attachment, grammatical ellipsis and discourse connective relations. These are distinct from prior planning/assumption bookkeeping, pronoun resolution, negation, tone, register, sentence segmentation and summarization/conversion utilities. No other member skill files or Signal Desk files changed.
+
+Validation limits: skill-selftests.yml runs Python selftests and lists Markdown files as manual instruction skills; a green workflow is not proof that these prompt examples were independently executed.
