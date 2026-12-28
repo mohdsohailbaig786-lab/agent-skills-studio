@@ -130,3 +130,26 @@ Each module starts with a usage docstring documenting purpose, command/example J
 Compared with Batches 1–4 above and Signal Desk [SKILLS.md](https://github.com/shkshair-create/signal-desk-agent/blob/main/SKILLS.md) / [SKILLS-2.md](https://github.com/shkshair-create/signal-desk-agent/blob/main/SKILLS-2.md): these add single-frequency spectral power, lag-domain analysis, Haar and Hadamard block transforms, arbitrary impulse-response convolution, and continuous mu-law compression. Convolution is full wet-only arbitrary-IR filtering, not the existing one-tap dry-plus-echo effect. Mu-law is not PCM quantization or tanh saturation. No Signal Desk code copied and no model routing, messaging or FFmpeg sound-effect synthesis. Changes confined to `skills/bijli/`; TEAM.md, root README and other member files intentionally untouched.
 
 Code commit [290115d](https://github.com/mohdsohailbaig786-lab/agent-skills-studio/commit/290115d) includes all six modules. [Skill selftests run #205](https://github.com/mohdsohailbaig786-lab/agent-skills-studio/actions/runs/52282543730) reported **Success**, with all six Batch 5 rows **PASS**. The final index-commit run is checked separately in the release handoff.
+
+## Batch 6
+
+Six new standard-library-only offline audio modules (28 December 2026).
+
+| Skill | Purpose and limits |
+|---|---|
+| [hann_window](hann_window.py) | Apply a symmetric Hann taper to an audio block. No FFT or amplitude normalization. Singleton gain is one; empty stays empty. |
+| [dct_audio_transform](dct_audio_transform.py) | Compute an orthonormal type-II discrete cosine transform of a mono block. Direct O(N squared) block analysis, no inverse, codec or FFT. Empty yields empty. |
+| [median_despike](median_despike.py) | Remove short audio impulses with an odd-width centered median filter. Nonlinear, not moving average. Boundaries use available neighbors, even edge counts use their mean. Width 1..101 odd; no padding or latency compensation. |
+| [schroeder_allpass](schroeder_allpass.py) | Process mono audio through a feedback Schroeder all-pass delay section. y[n]=-g*x[n]+x[n-delay]+g*y[n-delay], zero initial state. Delay 1..2048 samples, abs(gain)<1. Output retains input length (tail truncated), no dry mix; not a one-tap echo or FIR convolution. |
+| [ring_modulate](ring_modulate.py) | Multiply input audio by a sinusoidal carrier for ring modulation. Carrier phase resets to zero for each block. No oscillator-only synthesis, oversampling or anti-alias filtering; sidebands may alias. Positive sample_rate <=384000; frequency 0..Nyquist. |
+| [static_compressor](static_compressor.py) | Apply an instantaneous hard-knee amplitude-domain compressor. Below threshold unchanged; above it sign(x)*(threshold+(abs(x)-threshold)/ratio). Positive threshold <=1000000, ratio 1..1000. Linear amplitude law, NOT a dB compressor, envelope follower, limiter, mu-law or tanh; no attack/release or makeup gain. |
+
+### Usage and tests
+
+Each module starts with a usage docstring covering purpose, command/example, inputs, outputs, failure behavior and no-network requirements. Run `python3 skills/bijli/<module>.py input.json`, or `python3 skills/bijli/<module>.py --test` for deterministic `selftest()` with three named normal, messy and adhura tests. Normal covers a known numerical result, messy covers empty and boundary inputs, adhura rejects missing/invalid data. No dependencies, API calls, secrets, binary assets, output-file writes or import-time I/O. Arrays are limited to 2048 finite numeric samples with absolute value <=1000000; booleans and numeric strings rejected. JSON is limited to 1000000 characters; unknown keys ignored. Invalid input/I/O exits 2. These are bounded block tools, not real-time processors or audio-quality benchmarks.
+
+### Distinct scope and release evidence
+
+Compared against Bijli Batches 1–5 above and Signal Desk [SKILLS.md](https://github.com/shkshair-create/signal-desk-agent/blob/main/SKILLS.md), [SKILLS-2.md](https://github.com/shkshair-create/signal-desk-agent/blob/main/SKILLS-2.md), Python file inventory and [two_d_sounds.py](https://github.com/shkshair-create/signal-desk-agent/blob/main/two_d_sounds.py). These add block tapering, DCT-II analysis, nonlinear median impulse filtering, recursive all-pass processing, audio-input ring modulation and a piecewise amplitude compressor. DCT is not Haar/Hadamard; median is not moving average; recursive all-pass is not the single-tap echo or finite IR convolution; ring modulation processes supplied samples rather than synthesizing FFmpeg game effects; the linear hard-knee compressor is neither mu-law nor tanh saturation. No Signal Desk code copied. Changes confined to `skills/bijli/`; TEAM.md, root README and other member files untouched.
+
+Code commit [3c65caa](https://github.com/mohdsohailbaig786-lab/agent-skills-studio/commit/3c65caaed277ed9c36b52cd156c7ec2cc03f273f) contains all six modules. [Skill selftests run](https://github.com/mohdsohailbaig786-lab/agent-skills-studio/actions/runs/52287599287) reported **Success**. The final index-commit workflow result is checked separately in the release handoff.
