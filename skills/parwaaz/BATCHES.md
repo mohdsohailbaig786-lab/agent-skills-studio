@@ -27,3 +27,20 @@ Scope review: compared Studio member inventories and Signal Desk SKILLS.md, SKIL
 Limits: largest_remainder accepts integer nonnegative weights; weighted_score accepts integers/rational strings (no floats); Pareto minimizes every objective and uses quadratic comparisons; cartesian_rows caps output at 10000 rows; round_robin supports 2–100 unique trimmed names without home/away balancing; balanced_brackets is not a source-code parser and does not interpret quotes/comments.
 
 Verified test evidence (2026-12-28): [skill-selftests.yml run #83](https://github.com/mohdsohailbaig786-lab/agent-skills-studio/actions/runs/52261214140) completed with Status Success: all six new modules PASS (18 selftest cases), with all existing Python skills also PASS. [Tested batch commit 833fe4e](https://github.com/mohdsohailbaig786-lab/agent-skills-studio/commit/833fe4ef516077cb792168fdf578eb1830df6d42) contains the six modules and this Batch 2 index. This evidence update changes documentation only.
+
+## Batch 3 — Offline discrete analysis and tabulation
+
+- [run_length.py](run_length.py) — Count adjacent equal string runs, preserving whitespace and order; not file/image compression.
+- [coin_change.py](coin_change.py) — Minimum-count exact change using unlimited integer denominations; null when unreachable, deterministic ties.
+- [histogram_bins.py](histogram_bins.py) — Count measurements into explicit bins, with separate underflow/overflow; final right edge included.
+- [piecewise_linear.py](piecewise_linear.py) — Exact rational interpolation between sorted tabulated knots; no extrapolation.
+- [relation_properties.py](relation_properties.py) — Check reflexive, symmetric, antisymmetric and transitive relations over an explicit universe.
+- [contingency_counts.py](contingency_counts.py) — Cross-tabulate categorical pairs with sorted labels, row/column totals and grand total.
+
+Each module has a purpose/usage/input/output/failure/network docstring, side-effect-free imports, a selftest() function and a guarded --test entry point. Run python3 skills/parwaaz/<name>.py --test. Each has three named normal, messy/edge and adhura/invalid test groups (18 groups total). CLI accepts one JSON object and prints JSON, or exits 2 for invalid/missing fields. Standard-library-only, offline, no keys or network/files.
+
+Scope review: compared this file's Batch 1–2 inventory and Signal Desk SKILLS.md, SKILLS-2.md, local_calculator.py, signal_combo_skills.py and two_d_game_math.py. New operations are adjacent run grouping, dynamic-programming change planning, explicit-bin counting, tabulated rational interpolation, relation axioms and categorical cross-tabs—not existing arithmetic expressions, summary statistics, unit/date conversion, interval merging, dependency order, allocation/scoring, Pareto comparisons, products, tournament scheduling or bracket checks. No Signal Desk code copied.
+
+Limits: run_length allows 10000 strings; coin_change allows 50 input coins and amount 0..10000; histogram allows 10000 finite values and 2..1001 strictly increasing edges; interpolation accepts 2..1000 unique-x knots, integers or short rational strings, not floats; relation checks allow 50 nodes/2500 pairs and quadratic pair comparisons; contingency allows 10000 rows/100 labels per axis. Whitespace remains literal in categorical/string inputs. These are bounded utilities, not inference or optimization solvers beyond the stated change problem.
+
+Verified evidence (2026-12-28): [skill-selftests.yml run #135](https://github.com/mohdsohailbaig786-lab/agent-skills-studio/actions/runs/52264504252) completed with Status Success; its summary explicitly lists all six Batch 3 modules PASS, and every other Python skill in that run PASS. [Tested commit 1dce91f](https://github.com/mohdsohailbaig786-lab/agent-skills-studio/commit/1dce91febcb2023eedc11601aa38af4b8937f9df) includes all six modules. This Batch 3 index is a documentation-only follow-up; its own workflow will be verified separately after commit.
