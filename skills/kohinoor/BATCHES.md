@@ -57,3 +57,46 @@ Every module tests normal, messy and incomplete input deterministically offline;
 Duplicate review: compared Batch 1-2 entries above against Signal Desk SKILLS.md, SKILLS-2.md and root implementation inventory. These explicit reference checks, field-presence counts, dependency layers, vocabulary membership checks, integer gaps and decision/rationale registration differ from capture/recall/deduplication, commitment extraction, source indexing, handoff formatting, retention planning, alias traversal, snapshot differences, Markdown parsers and tag rollups, and Signal Desk reminders/calendar/status/research/media/provider helpers. No semantic extraction or generated decisions.
 
 Only skills/kohinoor files changed; TEAM.md, shared README, workflows and other members files remain untouched. This BATCHES document is the local index as shared README edits are outside this batch scope.
+
+
+## Batch 4 — Explicit structured memory views
+
+Six new offline, standard-library Python modules (2026-12-28). JSON stdin to JSON
+stdout; invalid/incomplete inputs print stderr and exit 2. No network, credentials,
+file writes or import-time operations. Inputs are not mutated. Each includes a
+usage docstring, selftest(), and a guarded --test entry point.
+
+| Skill | Purpose | Deliberate limits |
+|---|---|---|
+| [record_pages](record_pages.py) | Split supplied ordered records into bounded pages. | Positive integer page size; no sorting or persistent cursor. |
+| [matrix_transpose](matrix_transpose.py) | Transpose explicit rectangular JSON tables. | Reject ragged rows; no header inference. |
+| [field_rename](field_rename.py) | Apply a simultaneous top-level field rename map. | Reject absent sources and output collisions; no nested migrations or alias traversal. |
+| [adjacent_runs](adjacent_runs.py) | Summarize consecutive identical labels as start/count runs. | Exact strings, not global note deduplication or similarity. |
+| [record_projection](record_projection.py) | Produce minimal allowlisted record views with missing-field lists. | Null is present; no coverage statistics, schema validation or security guarantee. |
+| [json_pointer_read](json_pointer_read.py) | Read an exact RFC 6901 pointer from supplied JSON. | Reject malformed escapes, missing targets and noncanonical array indices; no fuzzy recall or mutation. |
+
+### Validation and release evidence
+
+Run each with: `python3 skills/kohinoor/<name>.py --test`.
+
+Every module exercises deterministic normal, messy and incomplete/invalid inputs
+offline. All six show PASS in the full
+[Skill selftests run 52279644140](https://github.com/mohdsohailbaig786-lab/agent-skills-studio/actions/runs/52279644140)
+at [implementation commit 6576022](https://github.com/mohdsohailbaig786-lab/agent-skills-studio/commit/6576022).
+This documentation-only commit triggers another full workflow; the final chat
+report records its result. No live service or local shell test is claimed.
+
+Duplicate review: compared Kohinoor Batches 1–3 above with Signal Desk
+[SKILLS.md](https://github.com/shkshair-create/signal-desk-agent/blob/main/SKILLS.md),
+[SKILLS-2.md](https://github.com/shkshair-create/signal-desk-agent/blob/main/SKILLS-2.md)
+and its root implementation inventory. These explicit transformations differ from
+our capture/recall, dedupe, commitment extraction, project index, handoff, retention,
+aliases, snapshot diff, Markdown parsing, tag rollup, reference checks, field counts,
+dependency layers, vocabulary audit, integer gaps and decision registration.
+Signal Desk reminder/calendar/status/research/media/provider features are not
+reimplemented here. This comparison is scoped to the sources requested, not an
+assertion that no other Studio member has related data utilities.
+
+Only skills/kohinoor was changed by this batch. TEAM.md, shared README, workflow
+and other members' files were not edited. BATCHES.md is the local index because
+shared README changes are outside the authorized folder.
