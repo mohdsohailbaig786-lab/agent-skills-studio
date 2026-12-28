@@ -153,3 +153,18 @@ Each module starts with a usage docstring covering purpose, command/example, inp
 Compared against Bijli Batches 1–5 above and Signal Desk [SKILLS.md](https://github.com/shkshair-create/signal-desk-agent/blob/main/SKILLS.md), [SKILLS-2.md](https://github.com/shkshair-create/signal-desk-agent/blob/main/SKILLS-2.md), Python file inventory and [two_d_sounds.py](https://github.com/shkshair-create/signal-desk-agent/blob/main/two_d_sounds.py). These add block tapering, DCT-II analysis, nonlinear median impulse filtering, recursive all-pass processing, audio-input ring modulation and a piecewise amplitude compressor. DCT is not Haar/Hadamard; median is not moving average; recursive all-pass is not the single-tap echo or finite IR convolution; ring modulation processes supplied samples rather than synthesizing FFmpeg game effects; the linear hard-knee compressor is neither mu-law nor tanh saturation. No Signal Desk code copied. Changes confined to `skills/bijli/`; TEAM.md, root README and other member files untouched.
 
 Code commit [3c65caa](https://github.com/mohdsohailbaig786-lab/agent-skills-studio/commit/3c65caaed277ed9c36b52cd156c7ec2cc03f273f) contains all six modules. [Skill selftests run](https://github.com/mohdsohailbaig786-lab/agent-skills-studio/actions/runs/52287599287) reported **Success**. The final index-commit workflow result is checked separately in the release handoff.
+
+## Batch 7
+
+Six offline Python standard-library skills. All take bounded mono JSON samples and provide deterministic normal, messy/edge, and missing-input tests via `--test`.
+
+| Skill | Purpose and limits |
+| --- | --- |
+| [crest_factor](crest_factor.py) | Peak-to-RMS amplitude ratio; silence returns null |
+| [cumulative_energy](cumulative_energy.py) | Running sum of squared mono samples |
+| [sample_difference](sample_difference.py) | First differences between adjacent samples, with no boundary padding |
+| [rail_run_report](rail_run_report.py) | Half-open spans of consecutive full-scale or over-range samples |
+| [sign_occupancy](sign_occupancy.py) | Counts of negative, zero and positive samples, not transitions |
+| [energy_centroid](energy_centroid.py) | Energy-weighted sample position; silence returns null |
+
+These are sample-domain diagnostics and transforms. They do not calculate calibrated loudness, count zero crossings, apply a pre-emphasis filter with a retained initial sample, or modify clipped samples. No network or binary assets.
