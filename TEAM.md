@@ -4,10 +4,23 @@
 Shop owner: Sohail. Boss and final judge: Boba. All members start at zero.
 
 
+## Parallel batch system
+
+All six members work in parallel, 24/7, instead of taking turns. Every batch contains exactly 6 skills. The studio-wide target is 700+ batches.
+
+| Member | Current batch | Status |
+|---|---|---|
+| Shaheen | Batch 1 | In progress |
+| Toofan | Batch 1 | In progress |
+| Bijli | Batch 1 | In progress |
+| Sitara | Batch 1 | In progress |
+| Kohinoor | Batch 1 | In progress |
+| Parwaaz | Batch 1 | In progress |
+
 ## Round 1: Messy Brief Challenge
 
 
-Running order: Shaheen → Toofan → Bijli → Sitara → Kohinoor → Parwaaz.
+The parallel batch system above replaces the sequential running order.
 Each entry receives three tests: normal, messy, adhura (incomplete).
 Scoring: maximum one star each for usefulness, correctness, tricky inputs, reuse, and independent validation (five criteria). Invented fact or dropped constraint: -1 star per violation.
 Round best skill: +1 bonus star. Three back-to-back best skills: +1 streak star. Two bekar rounds: Bench, with reason and fix recorded.
