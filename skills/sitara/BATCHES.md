@@ -31,3 +31,24 @@ Run each: `python3 skills/sitara/<name>.py --test`. For real usage, pass `--data
 Duplicate review: compared the studio skills tree and Signal Desk tree plus image-related source modules on 2026-12-28. None repeats existing palette extraction, quote cards, ASCII, image resize/border/convert, contact sheets, watermarks or badges. Signal Desk graphics/materials provide drawing/textures, photo_vision describes photos using a network model, and game math provides viewport/game motion; these helpers instead audit colors, plan print/crop geometry, generate atlas CSS, encode pixel indices and measure raster differences. No Signal Desk code copied.
 
 Verification: [skill-selftests.yml PASS, all six present](https://github.com/mohdsohailbaig786-lab/agent-skills-studio/actions/runs/52261535271), source [commit 2b443c0](https://github.com/mohdsohailbaig786-lab/agent-skills-studio/commit/2b443c0a039aafc09741986586220e8a421c2720), checked 2026-12-28. Tests validate these numeric/text functions, not visual rendering or printer output. This batch index stays inside Sitara scope; root README and TEAM.md are unchanged by Sitara.
+
+## Batch 3
+
+Six new standard-library-only, offline creative pre-production skills:
+
+| Skill | Purpose and limitation |
+|---|---|
+| [type_scale](type_scale.py) | Plan a bounded modular typography scale; no font measurement or text rendering. |
+| [duotone_lut](duotone_lut.py) | Build an encoded-sRGB duotone lookup table; no image decoding or color-managed printing. |
+| [fold_panels](fold_panels.py) | Plan three-panel roll-fold widths and crease positions in mm, left to right with tuck panel first; not printer imposition. |
+| [radial_repeat](radial_repeat.py) | Plan motif centers and tangent rotations around a circle; outputs coordinates only, never draws or reads images. |
+| [spot_ink_coverage](spot_ink_coverage.py) | Estimate mean coverage and equivalent fully covered area for one supplied spot-ink mask; no RGB separation, ink-volume or cost prediction. |
+| [sign_visual_angle](sign_visual_angle.py) | Compute geometric letter-height visual angle from viewing distance; not a guarantee of readability, accessibility or sign-code compliance. |
+
+All six follow SKILL_FORMAT.md: usage docstring (purpose, example, input/output, failure, network), side-effect-free imports, selftest(), and a --test entry point. Each has exactly three named tests: normal, messy (whitespace/numeric-string or mixed-case input), and adhura (missing or invalid input). CLI output is JSON; malformed or incomplete input exits 2. Standard library only: no network, paid route, credentials, new dependencies or generated media committed.
+
+Usage: python3 skills/sitara/<name>.py --test; real input via --data '<JSON object>' as shown in each module's docstring. Coordinates for radial_repeat use a y-down canvas and clockwise angles; spot_ink_coverage consumes an already prepared normalized mask, not an RGB photo. duotone_lut interpolates encoded sRGB (not linear light). fold_panels assumes the tuck panel is first; printer fold allowances still need manual approval. These are planning/data helpers, not visual renders or certified production proofs.
+
+Duplicate review (2026-12-28): compared Batch 1–2 above, all existing Sitara filenames, and Signal Desk's root skill inventory, SKILLS.md / SKILLS-2.md and graphics/materials/video/image entry points. New functions are typography size ratios, supplied endpoint duotone tables, roll-fold compensation, radial motif placements, prepared spot-mask coverage, and geometric sign viewing angle. They do not repeat palette extraction, image transforms, borders, badges, contact sheets, WCAG contrast, bleed, focal crops, atlas CSS, pixel encoding or image differences. Signal Desk's graphics/materials helpers draw shapes/text or generate textures; video modules render/caption footage. No upstream code copied.
+
+Verification: run every module with --test; the repository's existing skill-selftests.yml automatically discovers these six files. Final run/commit links are recorded below after Actions completes. Only skills/sitara is changed; TEAM.md, root README and all other members' files are untouched.
