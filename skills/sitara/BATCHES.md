@@ -93,3 +93,24 @@ Run `python3 skills/sitara/<name>.py --test`, or supply `--data` and the JSON ob
 Duplicate review: compared Batches 1-4 above and Signal Desk root inventory, SKILLS.md, SKILLS-2.md, signal_combo_skills.py and the graphics/materials/edit modules. Halftone area-to-dot geometry, ideal pinhole projection, circumferential viewing slits, annular quilling paper estimates, supplied-rate equal-part coating budgets and column-to-view interlace maps do not repeat prior Sitara image transforms, print/crop/fold planners, masks, thread estimates or animation hold sheets. Signal Desk draws graphics/textures and renders scenes; it does not provide these six production calculations. No upstream code copied.
 
 Verification: [skill-selftests.yml PASS including all six Batch 5 modules](https://github.com/mohdsohailbaig786-lab/agent-skills-studio/actions/runs/52282887274), [source commit d9cab15](https://github.com/mohdsohailbaig786-lab/agent-skills-studio/commit/d9cab15706fa1a2f4cc0fa18c6cc3204cf4c846c), checked 2026-12-28. Only skills/sitara changed; TEAM.md, root README and other member folders untouched.
+
+## Batch 6
+
+Six new offline, standard-library-only creative production planners (2026-12-28):
+
+| Skill | Purpose | Limitations |
+| --- | --- | --- |
+| [cross_stitch_canvas](cross_stitch_canvas.py) | Plan Aida fabric size from stitch counts, holes per inch and framing margin. | One stitch per fabric hole; no embroidery rendering or thread budget. |
+| [book_spine_bulk](book_spine_bulk.py) | Estimate a perfect-bound book block spine from page count and measured paper caliper. | Text block plus supplied glue allowance only; no covers, signatures or binder certification. |
+| [panorama_overlap](panorama_overlap.py) | Plan image count for a single-row panorama from angular field of view and overlap fraction. | Angular planning only; no image stitching, lens distortion or nodal-point calibration. |
+| [macro_bellows](macro_bellows.py) | Calculate ideal macro bellows exposure compensation from extension and focal length. | Ideal symmetric thin lens; no TTL metering, pupil correction or camera control. |
+| [string_art_chord](string_art_chord.py) | Calculate a single string-art chord and minor central angle on an equally pinned circular board. | One chord only; no nail allowances, full pattern generation or thread routing. |
+| [oval_mount_area](oval_mount_area.py) | Estimate exposed elliptical artwork area and remaining rectangular mount area. | Area accounting only; no rectangular mat-window positioning, bevel or toolpath. |
+
+All six follow SKILL_FORMAT.md: initial usage docstring documents purpose, example command, inputs, outputs, failure and network requirements; side-effect-free imports; selftest() with three named cases normal, messy and adhura; and --test entry point. Real inputs use --data JSON; results go to stdout. Invalid/missing data exits 2, failed assertions exit nonzero. Finite nonnegative bounded values and numeric strings are validated; booleans and nonfinite values are refused. No dependencies, API calls, paid routes, credentials or binary outputs.
+
+Run: `python3 skills/sitara/<name>.py --test`. These are ideal geometric/production estimates, not renders, lens calibration, physical proofs or printer/binder guarantees.
+
+Duplicate review: compared Sitara Batches 1-5 and current filenames against Signal Desk root inventory, SKILLS.md, SKILLS-2.md, signal_combo_skills.py, two_d_graphics.py and two_d_materials.py. Fabric-count sizing is not running-stitch thread budgeting; book paper bulk is not roll-fold panels; panorama angular coverage is not contact sheets or stitching; macro bellows compensation is not exposure bracketing or pinhole projection; a pin-to-pin chord is not radial motif placement; elliptical area accounting is not rectangular mat positioning. No upstream code copied.
+
+Verification: [skill-selftests.yml PASS](https://github.com/mohdsohailbaig786-lab/agent-skills-studio/actions/runs/52288101774), source commit [388ac95](https://github.com/mohdsohailbaig786-lab/agent-skills-studio/commit/388ac95), checked 2026-12-28. The run explicitly lists all six Batch 6 modules as PASS. Only skills/sitara changed; TEAM.md, root README and other members files untouched.
