@@ -3,7 +3,11 @@
 Usage:
   python3 vazir_knowledge.py search ./notes "refund policy" --limit 5
   python3 vazir_knowledge.py --test
-  API: build_index(path).search("refund policy")
+  API: brief(text, limit=3, keyword_limit=10) or brief(path="notes.md")
+python3 vazir_knowledge.py brief --path notes.md --limit 3
+Brief returns {summary, keywords, stats}; stats contains words, sentences,
+and reading_time_minutes (whole minutes at 200 words/minute, zero if empty).
+API: build_index(path).search("refund policy")
   API: keywords("climate climate and water", limit=5)
   API: keywords(path="notes.md")
   python3 vazir_knowledge.py keywords --text "climate and water"
@@ -391,7 +395,116 @@ def _summarize_selftest():
                 raise AssertionError('I/O failure swallowed')
 
 
+def brief(text=None, limit=3, *, path=None, keyword_limit=10):
+    """Return summary, keywords and stats for one document, offline.
+
+    Supply text OR path= to a regular UTF-8 .txt/.md/.rst file, <= MAX_BYTES.
+    limit and keyword_limit are positive integers. Existing summarize/keywords
+    rules apply unchanged. Stats count all alphanumeric tokens (including
+    numbers/stopwords), nonempty token-bearing sentences, and estimated whole
+    reading minutes at 200 words/minute (rounded up; empty text is zero).
+    Sentence boundaries match summarize, including newlines and unfinished
+    tails; repeated sentences count separately. Abbreviations may split early.
+    Invalid inputs raise ValueError; file I/O raises OSError. No network.
+    """
+    for value in (limit, keyword_limit):
+        if type(value) is not int or value < 1:
+            raise ValueError('limits must be positive integers')
+    if (text is None) == (path is None):
+        raise ValueError('supply exactly one of text or path')
+    if path is not None:
+        if not isinstance(path, (str, Path)):
+            raise ValueError('path must be a string or Path')
+        document = Path(path)
+        if document.is_symlink() or document.suffix.lower() not in SUFFIXES:
+            raise ValueError('expected a regular .txt/.md/.rst document')
+        if not document.is_file():
+            raise ValueError('document does not exist or is not a regular file')
+        with document.open('rb') as stream:
+            data = stream.read(MAX_BYTES + 1)
+        if len(data) > MAX_BYTES:
+            raise ValueError('file exceeds 2,000,000 bytes')
+        try:
+            text = data.decode('utf-8-sig')
+        except UnicodeDecodeError as error:
+            raise ValueError('document is not valid UTF-8') from error
+    summary = summarize(text, limit)
+    topics = keywords(text, keyword_limit)
+    words = sum(1 for _ in tokens(text))
+    sentences, pending = 0, []
+    for char in text.lstrip('\ufeff \t\r\n'):
+        pending.append(char)
+        if char in '.!?।॥۔؟\r\n':
+            sentences += int(any(tokens(''.join(pending))))
+            pending = []
+    sentences += int(any(tokens(''.join(pending))))
+    return {'summary': summary, 'keywords': topics,
+            'stats': {'words': words, 'sentences': sentences,
+                      'reading_time_minutes': (words + 199) // 200}}
+
+
+def _brief_selftest():
+    text = 'Water matters. Water flows.'
+    result = brief(text, 1, keyword_limit=1)
+    assert result == {'summary': summarize(text, 1),
+                      'keywords': keywords(text, 1),
+                      'stats': {'words': 4, 'sentences': 2,
+                                'reading_time_minutes': 1}}
+    for text in ('', '  \r\n!!! ... ؟ । '):
+        assert brief(text) == {'summary': '', 'keywords': [],
+                               'stats': {'words': 0, 'sentences': 0,
+                                         'reading_time_minutes': 0}}
+    messy = '\ufeffWater!!\r\nनीति नीति। موسم؟ unfinished tail'
+    assert brief(messy)['stats'] == {'words': 6, 'sentences': 4,
+                                      'reading_time_minutes': 1}
+    assert brief(messy)['summary'] == summarize(messy)
+    assert brief(messy)['keywords'] == keywords(messy)
+    assert brief('the and. 123')['stats']['words'] == 3
+    assert brief('the and. 123')['stats']['sentences'] == 2
+    assert brief('the and. 123')['summary'] == ''
+    assert brief('Water. Water.')['stats']['sentences'] == 2
+    for count, minutes in ((200, 1), (201, 2)):
+        assert brief('word ' * count)['stats']['reading_time_minutes'] == minutes
+    def rejected(**kwargs):
+        try:
+            brief(**kwargs)
+        except ValueError:
+            return
+        raise AssertionError('invalid brief input accepted')
+    for text in (None, 42, b'water', [], 'नी' * MAX_BYTES):
+        rejected(text=text)
+    for value in (0, -1, True, 1.5, '2', None):
+        rejected(text='water', limit=value)
+        rejected(text='water', keyword_limit=value)
+    with tempfile.TemporaryDirectory() as temp:
+        root = Path(temp)
+        note = root / 'note.md'
+        note.write_bytes(messy.encode('utf-8'))
+        assert brief(path=note) == brief(messy)
+        rejected(text='water', path=note)
+        for path in (root, root / 'missing.txt', root / 'note.csv', 42):
+            rejected(path=path)
+        link = root / 'link.md'
+        link.symlink_to(note)
+        rejected(path=link)
+        for data in (b'\xff', b'x' * (MAX_BYTES + 1)):
+            note.write_bytes(data)
+            rejected(path=note)
+        note.write_text('', encoding='utf-8')
+        assert brief(path=note) == brief('')
+    from unittest.mock import patch
+    with patch.object(Path, 'open', side_effect=OSError('unreadable')):
+        with patch.object(Path, 'is_file', return_value=True):
+            try:
+                brief(path='unreadable.txt')
+            except OSError:
+                pass
+            else:
+                raise AssertionError('brief swallowed I/O failure')
+
+
 def selftest():
+    _brief_selftest()
     _keywords_selftest()
     _summarize_selftest()
     with tempfile.TemporaryDirectory() as temp:
@@ -454,9 +567,22 @@ def main():
     summary_source.add_argument('--text')
     summary_source.add_argument('--path')
     summary.add_argument('--limit', type=int, default=3)
+    overview = commands.add_parser('brief')
+    brief_source = overview.add_mutually_exclusive_group(required=True)
+    brief_source.add_argument('--text')
+    brief_source.add_argument('--path')
+    overview.add_argument('--limit', type=int, default=3)
+    overview.add_argument('--keyword-limit', type=int, default=10)
     args = parser.parse_args()
     if args.test:
         selftest()
+    elif args.command == 'brief':
+        try:
+            result = brief(args.text, args.limit, path=args.path,
+                           keyword_limit=args.keyword_limit)
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
+        print(json.dumps(result, ensure_ascii=True))
     elif args.command == 'summarize':
         try:
             result = summarize(args.text, args.limit, path=args.path)
