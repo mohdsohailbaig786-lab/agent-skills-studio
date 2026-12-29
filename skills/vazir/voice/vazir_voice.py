@@ -11,6 +11,13 @@
   python3 vazir_voice.py --test
 
 
+v14 prefers optional local Piper for spoken WAVs, then eSpeak NG, then tones.
+Install piper-tts separately. Put the ONNX model and matching .onnx.json
+side by side and set VAZIR_PIPER_MODEL_UR (or VAZIR_PIPER_MODEL_HI or
+VAZIR_PIPER_MODEL_EN) to the local .onnx path. For Urdu, try
+ur_PK-aegis_female-medium. No downloads occur at runtime. Whisper is a
+quieter, lower-pitched approximation. --tones still bypasses speech engines.
+
 v13 adds Urdu/Hindi letter-by-letter spell: alongside ASCII spelling.
 Example: wav "spell: ابپ" letters.wav --voice ur (alif be pe).
 Hindi vowel signs, halant and nukta are named explicitly; Urdu harakat,
@@ -129,6 +136,7 @@ import argparse
 import io
 import json
 import math
+import os
 import re
 import shutil
 import struct
@@ -136,6 +144,7 @@ import subprocess
 import unicodedata
 import wave
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 
 CONSONANTS = dict(zip('कखगघङचछजझञटठडढणतथदधनपफबभमयरलवशषसह',
@@ -814,6 +823,82 @@ def synthesize(text, *, voice=None, speed='normal', _pitch=None, _lines=True, pr
 
 
 
+def _neural(parts, voice, rate, pitch, whisper):
+    """Use only explicitly configured local Piper models; never download."""
+    model = os.environ.get('VAZIR_PIPER_MODEL_' + voice.upper())
+    engine = shutil.which('piper') if model else None
+    if not engine:
+        return None
+    try:
+        model = Path(model).expanduser().resolve()
+        config = Path(str(model) + '.json')
+        if not (model.is_file() and config.is_file()):
+            return None
+        frames = bytearray()
+        with TemporaryDirectory(prefix='vazir-piper-') as directory:
+            output = Path(directory) / 'speech.wav'
+            for marked, part in parts:
+                if not part.strip():
+                    continue
+                shift = 2 ** (((50 if pitch is None else pitch) - 50 +
+                               (5 if marked else 0) - (12 if whisper else 0)) / 100)
+                subprocess.run([engine, '--model', str(model), '--config', str(config),
+                                '--output_file', str(output), '--length_scale',
+                                str(175 / rate * shift)],
+                               input=(part.strip() + '\n').encode('utf-8'),
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                               check=True, timeout=30)
+                with wave.open(str(output), 'rb') as source:
+                    hz = source.getframerate()
+                    count = source.getnframes()
+                    if (source.getnchannels(), source.getsampwidth()) != (1, 2) or not 0 < count <= hz * 600:
+                        return None
+                    pcm = source.readframes(count)
+                    if len(pcm) != 2 * count:
+                        return None
+                output.unlink()
+                samples = struct.unpack('<' + str(count) + 'h', pcm)
+                step = hz * shift / 22050
+                gain = (1.22 if marked else 1) * (0.25 if whisper else 1)
+                for i in range(max(1, round(count / step))):
+                    at = min(count - 1, i * step)
+                    left = int(at)
+                    sample = samples[left] + (at - left) * (samples[min(left + 1, count - 1)] - samples[left])
+                    frames.extend(struct.pack('<h', max(-32768, min(32767, round(gain * sample)))))
+        if not frames:
+            return None
+        output = io.BytesIO()
+        with wave.open(output, 'wb') as wav:
+            wav.setparams((1, 2, 22050, 0, 'NONE', 'not compressed'))
+            wav.writeframes(frames)
+        return output.getvalue()
+    except (OSError, subprocess.SubprocessError, wave.Error, EOFError, ValueError):
+        return None
+
+
+def _neural_selftest():
+    from unittest.mock import patch
+    with TemporaryDirectory() as directory:
+        model = Path(directory) / 'voice.onnx'
+        model.touch()
+        Path(str(model) + '.json').touch()
+        with patch.dict(os.environ, {'VAZIR_PIPER_MODEL_UR': str(model)}), patch.object(shutil, 'which', return_value='piper'):
+            def render(args, **kwargs):
+                assert kwargs['input'].decode() == 'سلام\n'
+                with wave.open(args[args.index('--output_file') + 1], 'wb') as wav:
+                    wav.setparams((1, 2, 22050, 0, 'NONE', 'not compressed'))
+                    wav.writeframes(struct.pack('<h', 1000) * 100)
+            with patch.object(subprocess, 'run', side_effect=render) as runner:
+                data = _speech('سلام', 'auto')
+                with wave.open(io.BytesIO(data), 'rb') as wav:
+                    assert wav.getnframes() == 100
+                assert runner.call_count == 1
+            with patch.object(subprocess, 'run', side_effect=subprocess.TimeoutExpired('piper', 30)):
+                assert _neural([(False, 'سلام')], 'ur', 175, None, False) is None
+            model.unlink()
+            assert _neural([(False, 'سلام')], 'ur', 175, None, False) is None
+
+
 def _speech(text, voice, *, speed='normal', pitch=None, whisper=False):
     rate = _speed_value(speed)
     text = _normalize(text)
@@ -829,6 +914,9 @@ def _speech(text, voice, *, speed='normal', pitch=None, whisper=False):
         else:
             voice = 'en'
     parts = _emphasis_parts(text)
+    neural = _neural(parts, voice, rate, pitch, whisper)
+    if neural is not None:
+        return neural
     markup = '*' in text
     if markup:
         from html import escape
@@ -1561,6 +1649,7 @@ def _script_spelling_selftest():
 
 
 def selftest():
+    _neural_selftest()
     _script_spelling_selftest()
     _whisper_selftest()
     _custom_pause_selftest()
