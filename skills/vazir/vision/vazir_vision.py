@@ -1,4 +1,4 @@
-"""Vazir Vision v6: offline OCR for a single scanned page or image.
+"""Vazir Vision v7: offline OCR for a single scanned page or image.
 
 
 
@@ -7,7 +7,7 @@ Usage: python3 vazir_vision.py page.png [--lang eng|hin|urd|eng+hin+urd] [--no-c
 Grayscale contrast and mild sharpening help faint or mildly blurred text.
 Low-light cleanup lifts shadows with a bounded gamma curve before contrast;
 normal exposures and near-uniform pages skip this extra step. No pixels move.
-Use --no-cleanup for baseline grayscale OCR; severe blur cannot be recovered.
+Use --no-cleanup to skip tonal cleanup (geometry still runs); severe blur cannot be recovered.
 Before cleanup/OCR, low Laplacian variance adds a blur/low-detail warning.
 OCR still runs; sharp images get no extra warning. This heuristic is not a
 focus guarantee: blank pages also warn; tiny (<3x3) images are not scored.
@@ -16,9 +16,13 @@ Input: local PNG, JPEG or single-frame TIFF; max 20 MiB and 16 MP.
 Output: JSON with dimensions, text, lines, word boxes and confidence, plus
 block/paragraph layout in Tesseract reading order. Install local hin and urd
 traineddata for Hindi and Urdu; hi and ur are accepted aliases.
-EXIF orientation is applied first, then confident light tilts (<5 degrees) are
-corrected before cleanup and OCR. Blank/ambiguous pages stay unchanged.
-Boxes are [x, y, width, height] in the corrected image, with white padding;
+EXIF orientation is applied first. After the native blur check, near-uniform
+extra borders are auto-cropped using content detection with safety padding;
+confident light tilts (<5 degrees) are then corrected before cleanup and OCR.
+Blank/tiny/sparse pages or ambiguous borders are not cropped. Low-contrast
+content (<24 grayscale levels from the frame) may not be detected; this
+conservative heuristic is not perspective correction or semantic segmentation.
+Boxes are [x, y, width, height] in the cropped/corrected image, with white tilt padding;
 width/height describe that image, not the original camera coordinates.
 Padding that would exceed 16 MP skips tilt correction. Heavy skew, arbitrary
 90-degree rotation without EXIF and perspective distortion are not corrected.
@@ -195,6 +199,44 @@ def straighten(gray):
                        expand=True, fillcolor=255)
 
 
+def auto_crop(gray):
+    """Trim only a near-uniform frame, retaining native-pixel content and padding.
+
+    Matching corner patches estimate the background (light or dark). A native
+    threshold mask includes EVERY pixel differing by >=24 levels, including
+    disconnected marks; noise may prevent cropping, never force a tighter box.
+    Ambiguous corners, blank/tiny/sparse images and negligible trims are no-ops.
+    This is not document segmentation or perspective correction. Input limits
+    are enforced by prepare before the mask allocation (at most 16 MP).
+    """
+    width, height = gray.size
+    if min(width, height) < 32:
+        return gray
+    pixels = gray.load()
+    corners = sorted(pixels[x, y]
+                     for y in (0, 1, height - 2, height - 1)
+                     for x in (0, 1, width - 2, width - 1))
+    if corners[-1] - corners[0] > 16:
+        return gray
+    background = corners[len(corners) // 2]
+    bounds = gray.point([255 if abs(v - background) >= 24 else 0
+                         for v in range(256)]).getbbox()
+    if bounds is None:
+        return gray
+    left, top, right, bottom = bounds
+    # Do not zoom into an isolated speck / incomplete fragment.
+    if (right - left < max(8, width // 10)
+            or bottom - top < max(8, height // 10)
+            or (right - left) * (bottom - top) < width * height * 0.05):
+        return gray
+    pad_x, pad_y = max(4, (width + 49) // 50), max(4, (height + 49) // 50)
+    box = (max(0, left - pad_x), max(0, top - pad_y),
+           min(width, right + pad_x), min(height, bottom + pad_y))
+    if (box[2] - box[0]) * (box[3] - box[1]) >= width * height * 0.98:
+        return gray
+    return gray.crop(box)
+
+
 def prepare(path, *, cleanup=True, warnings=None):
     """Read and normalize a bounded image without writing temporary files."""
     try:
@@ -220,6 +262,7 @@ def prepare(path, *, cleanup=True, warnings=None):
             warning = blur_warning(gray)
             if warning and warnings is not None:
                 warnings.append(warning)
+            gray = auto_crop(gray)
             gray = straighten(gray)
             if cleanup:
                 gray = clean_photo(gray)
@@ -369,6 +412,57 @@ def selftest():
     assert blur_warning(large) == BLUR_WARNING
     assert pixels.reads <= 5 * 40000
 
+    # Native mask fixtures: normal, messy, incomplete and no-op cases.
+    def crop_photo(size, value):
+        image, pixels = photo(size, value)
+        def point(lut):
+            width, height = size
+            ink = [(x, y) for y in range(height) for x in range(width)
+                   if lut[value(x, y)]]
+            bounds = ((min(x for x, y in ink), min(y for x, y in ink),
+                       max(x for x, y in ink) + 1, max(y for x, y in ink) + 1)
+                      if ink else None)
+            return SimpleNamespace(getbbox=lambda: bounds)
+        image.point = point
+        image.crop = MagicMock(return_value='cropped')
+        return image
+
+    for background, foreground in ((255, 0), (0, 220), (50, 150)):
+        image = crop_photo((100, 80), lambda x, y:
+                           foreground if 20 <= x < 80 and 15 <= y < 65 else background)
+        assert auto_crop(image) == 'cropped'
+        image.crop.assert_called_once_with((16, 11, 84, 69))
+    # Uneven but near-uniform border and a disconnected content mark survive.
+    image = crop_photo((100, 80), lambda x, y:
+                       0 if (20 <= x < 80 and 15 <= y < 65) or (x, y) == (8, 8)
+                       else 245 + (x + y) % 7)
+    assert auto_crop(image) == 'cropped'
+    image.crop.assert_called_once_with((4, 4, 84, 69))
+    # Content touching the left edge is kept, not mistaken for a removable frame.
+    image = crop_photo((100, 80), lambda x, y:
+                       0 if 0 <= x < 80 and 15 <= y < 65 else 255)
+    assert auto_crop(image) == 'cropped'
+    image.crop.assert_called_once_with((0, 11, 84, 69))
+    for size, value in (
+            ((100, 80), lambda x, y: 255),  # blank
+            ((100, 80), lambda x, y: 0 if (x, y) == (50, 40) else 255),
+            ((100, 80), lambda x, y: 255 if (x + y) % 2 else 0),  # noisy corners
+            ((100, 80), lambda x, y: 0 if 2 <= x < 98 and 2 <= y < 78 else 255),
+            ((20, 20), lambda x, y: 0),  # insufficient corner evidence
+            ((100, 80), lambda x, y: 0 if 20 <= x < 80 and 39 <= y < 41 else 255)):
+        image = crop_photo(size, value)
+        assert auto_crop(image) is image
+        image.crop.assert_not_called()
+    # Native mask failures are not silently hidden as a successful crop.
+    image = crop_photo((100, 80), lambda x, y: 255)
+    image.point = MagicMock(side_effect=OSError('bad pixel data'))
+    try:
+        auto_crop(image)
+    except OSError:
+        pass
+    else:
+        raise AssertionError('Expected crop failure')
+
     # Normal, dark/dull, messy highlights, incomplete and invalid histograms.
     def histogram(*pairs):
         bins = [0] * 256
@@ -454,11 +548,13 @@ def selftest():
                                         'BombError', (Exception,), {}))
         ops = SimpleNamespace(exif_transpose=MagicMock())
         normalized = image_api.new.return_value.convert.return_value
+        cropped = MagicMock()
         corrected = MagicMock()
         corrected.size = (22, 32)
         corrected.save.side_effect = lambda stream, **kwargs: stream.write(b'png')
         modules = {'PIL': SimpleNamespace(Image=image_api, ImageOps=ops)}
-        with patch.dict(sys.modules, modules), patch(__name__ + '.straighten',
+        with patch.dict(sys.modules, modules), patch(__name__ + '.auto_crop',
+                return_value=cropped) as crop, patch(__name__ + '.straighten',
                 return_value=corrected) as deskew, patch(__name__ + '.clean_photo',
                 side_effect=lambda gray: gray) as clean, patch(
                     __name__ + '.blur_warning', return_value=None) as quality:
@@ -467,7 +563,8 @@ def selftest():
             image_api.new.return_value.alpha_composite.assert_called_once_with(
                 ops.exif_transpose.return_value.convert.return_value)
             quality.assert_called_once_with(normalized)
-            deskew.assert_called_once_with(normalized)
+            crop.assert_called_once_with(normalized)
+            deskew.assert_called_once_with(cropped)
             clean.assert_called_once_with(corrected)
             clean.reset_mock()
             assert prepare(image_path, cleanup=False) == (b'png', (22, 32))
@@ -476,7 +573,11 @@ def selftest():
             warnings = []
             assert prepare(image_path, cleanup=False, warnings=warnings) == (b'png', (22, 32))
             assert warnings == [BLUR_WARNING]
+            assert crop.call_count == 3  # geometry still runs with --no-cleanup
             clean.assert_not_called()
+            crop.side_effect = OSError('bad crop mask')
+            expect_error(lambda: prepare(image_path))
+            crop.side_effect = None
             image.n_frames = 2
             expect_error(lambda: prepare(image_path))
             image.n_frames, image.width, image.height = 1, 4001, 4000
