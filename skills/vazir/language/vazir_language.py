@@ -27,6 +27,11 @@ heuristic, not calibrated; unknown/ambiguous input returns unknown/0.0.
 Urdu-script identifies Arabic-script text, not Urdu versus Arabic/Persian.
 Roman Urdu/Hindi are grouped; short, mixed or unseen vocabulary is unreliable.
 Default detect_language(text) and analyze retain their legacy string hints.
+V16 adds opt-in title(text) and CLI title TEXT: an extractive heading of at
+most six words for English, Roman Urdu and Urdu. Original script/order remain;
+empty or tokenless text returns ''; non-str raises TypeError. Lexical heuristic,
+not guaranteed semantic summarization; see title's limits. Existing APIs and
+Vazir routing are unchanged. Example: title "School library needs new books".
 V15 adds opt-in expand(text) and CLI expand TEXT: u -> you, plz/pls ->
 please, thx -> thanks. Conservative whole-token English chat only; see
 expand's docstring for language/reference abstention and ambiguity limits.
@@ -78,6 +83,63 @@ from collections import Counter
 import json
 import re
 import unicodedata as ud
+
+
+def title(text):
+    """Return an extractive title of at most six words (a JSON string in CLI).
+
+    Example: title('Aaj hum school ki taleem par baat karenge.') returns
+    'Aaj school taleem baat karenge'. English, Roman Urdu and Urdu words
+    retain their spelling, case, order and script; no translation is done.
+    Offline stdlib-only. Empty/punctuation-only input returns ''; non-str
+    raises TypeError. Messy whitespace is collapsed; fragments are accepted.
+    Select the sentence with the most recurring content words (earliest tie),
+    drop a small stopword list, then keep a six-word keyword phrase. Negation
+    words are never stopwords and take priority over other words on overflow.
+    This deterministic lexical heading is not a grammatical summary: context,
+    irony, multiple topics and long negation scopes can lose nuance. Review
+    headings for consequential uses. No existing API applies this implicitly.
+    """
+    if not isinstance(text, str):
+        raise TypeError('text must be a string')
+    stop = set(('a an the this that these those is are was were be been being '
+                'to of in on at for from with and or as by it its we our '
+                'i you your my me hum ham main mein mai mujhe aap tum '
+                'ka ki ke ko se par aur hai hain ho hun hoon yeh ye woh wo '
+                'ek bhi toh to humari hamari '
+                'کا کی کے کو سے پر اور ہے ہیں ہو ہوں یہ وہ ایک بھی '
+                'میں ہم آپ تم مجھے ہماری').split())
+    negation = set('not no never without nahi nahin nhi na mat nah نہیں نہ مت بغیر'.split())
+    # Unicode categories retain Urdu combining marks, unlike ASCII tokenizers.
+    sentences = []
+    for sentence in re.split(r'[.!?۔؟؛;\n\r]+', text):
+        words, current = [], []
+        for char in sentence + ' ':
+            if ud.category(char)[0] in 'LNM':
+                current.append(char)
+            elif current:
+                word = ''.join(current)
+                if any(ud.category(c)[0] in 'LN' for c in word):
+                    words.append(word)
+                current = []
+        if words:
+            content = [w for w in words if w.casefold() not in stop]
+            sentences.append(content or words)
+    if not sentences:
+        return ''
+    frequency = Counter(w.casefold() for row in sentences for w in set(row)
+                        if w.casefold() not in stop | negation)
+    # Normalize by length so a verbose aside cannot win just by being long.
+    chosen = max(sentences, key=lambda row: sum(frequency[w.casefold()]
+                 for w in row) / len(row))
+    indices = list(range(min(6, len(chosen))))
+    for index, word in enumerate(chosen):
+        if word.casefold() in negation and index not in indices:
+            replaceable = [i for i in indices if chosen[i].casefold() not in negation]
+            if replaceable:
+                indices.remove(replaceable[-1])
+                indices.append(index)
+    return ' '.join(chosen[i] for i in sorted(indices))
 
 
 def expand(text):
@@ -799,6 +861,46 @@ def search(query, documents):
 
 
 def selftest():
+    # V16: normal, messy, incomplete, multilingual and failure paths.
+    title_cases = (
+        ('The school library needs new books for children',
+         'school library needs new books children'),
+        ('Aaj hum school ki taleem par baat karenge.',
+         'Aaj school taleem baat karenge'),
+        ('ہم بچوں کی تعلیم کے لیے نئی کتابیں لائیں گے',
+         'بچوں تعلیم لیے نئی کتابیں لائیں'),
+        ('  School,\t library   books! 🙂 ', 'School library books'),
+        ('کتابوں پر اِعراب', 'کتابوں اِعراب'),
+        ('School library', 'School library'),
+        ('', ''), (' \t\n', ''), ('!!! 🙂 ۔ ؟', ''),
+        ('school books...', 'school books'),
+        ('School library needs new books students nahi',
+         'School library needs new books nahi'),
+        ('کتابیں خریدنا نہیں', 'کتابیں خریدنا نہیں'),
+        ('Do not close school library', 'Do not close school library'),
+        ('the and', 'the and'),
+        ('Weather forecast. Library books library books.',
+         'Library books library books'),
+    )
+    legacy = (analyze, transliterate, romanize, detect_intent,
+              detect_sentiment, sentiment_score, detect_language, clean_text,
+              redact, tone_check, fix_typos, simplify, shorten, expand)
+    for text, expected in title_cases:
+        before = [fn(text) for fn in legacy]
+        assert title(text) == expected, (text, title(text))
+        assert len(title(text).split()) <= 6
+        assert title(text) == title(text)
+        assert [fn(text) for fn in legacy] == before
+        assert fill_template('{text}', {'text': text}) == text
+        assert 'title' not in analyze(text)
+    for bad in (None, 1, True, 1.5, b'text', [], {}):
+        try:
+            title(bad)
+        except TypeError:
+            pass
+        else:
+            raise AssertionError('title must reject non-strings')
+
     # V15: normal, messy, incomplete, abstention and failure paths.
     expand_cases = (
         ('u plz thx', 'you please thanks'),
@@ -1268,6 +1370,8 @@ def selftest():
                 raise AssertionError('invalid CLI did not fail')
     for args, expected in ((['expand', 'u plz thx'], 'you please thanks'),
                            (['expand', ''], ''),
+                           (['title', 'The school library needs books'], 'school library needs books'),
+                           (['title', ''], ''),
                            (['shorten', 'Basically, we need this file.'], 'we need this file.'),
                            (['shorten', ''], ''),
                            (['simplify', 'Utilize this purchase'], 'Use this buy'),
@@ -1291,14 +1395,14 @@ def selftest():
             main(args)
         assert json.loads(output.getvalue()) == expected
     assert analyze('achha')['sentiment'] == 'positive'
-    print('Vazir language v15 selftests PASS')
+    print('Vazir language v16 selftests PASS')
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--test', action='store_true')
     sub = parser.add_subparsers(dest='command')
-    for name in ('analyze', 'romanize', 'transliterate', 'intent', 'sentiment', 'detect-language', 'redact', 'tone-check', 'fix-typos', 'simplify', 'shorten', 'expand'):
+    for name in ('analyze', 'romanize', 'transliterate', 'intent', 'sentiment', 'detect-language', 'redact', 'tone-check', 'fix-typos', 'simplify', 'shorten', 'expand', 'title'):
         sub.add_parser(name).add_argument('text')
     fill = sub.add_parser('fill-template')
     fill.add_argument('template')
@@ -1327,6 +1431,8 @@ def main(argv=None):
         result = detect_sentiment(args.text)
     elif args.command == 'detect-language':
         result = detect_language(args.text, with_confidence=True)
+    elif args.command == 'title':
+        result = title(args.text)
     elif args.command == 'expand':
         result = expand(args.text)
     elif args.command == 'shorten':
