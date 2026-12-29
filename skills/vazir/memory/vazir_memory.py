@@ -3,6 +3,11 @@
 Run: python3 skills/vazir/memory/vazir_memory.py --test
 Example: m = Memory('private-memory.json'); m.save('preferences', 'language', 'Hindi')
          m.recall('preferences', 'language'); m.forget('preferences', 'language')
+V2: save(category, key, value, tags=['work']); recall(category, keyword='plan',
+    tags=['work']); export_json() returns JSON text; import_json(text) replaces
+    the store atomically and returns its record count. Exports are plaintext.
+Search matches keys and JSON values case-insensitively, with all tags required.
+Omit category to return matching mappings grouped by category. V1 data is readable.
 Inputs: a caller-owned path, a category, a nonblank string key and a strict
 JSON value. Category-only recall returns a key/value mapping. Save replaces
 an existing key; forget returns whether a key was removed. Missing keys
@@ -58,6 +63,22 @@ def _validate_key(key):
         raise ValueError('Key must be nonblank text of at most 128 characters')
 
 
+def _tags(tags):
+    if type(tags) not in (list, tuple) or len(tags) > 32:
+        raise ValueError('Expected a list or tuple of at most 32 tags')
+    result = []
+    for tag in tags:
+        if type(tag) is not str or not tag.strip() or len(tag) > 64:
+            raise ValueError('Expected nonblank tags of at most 64 characters')
+        tag = tag.strip().casefold()
+        if len(tag) > 64:
+            raise ValueError('Normalized tag exceeds 64 characters')
+        _encode(tag)
+        if tag not in result:
+            result.append(tag)
+    return result
+
+
 class Memory:
     """Read and update one size-limited local store, with atomic replacement."""
 
@@ -82,18 +103,28 @@ class Memory:
 
     @staticmethod
     def _validate(data):
-        if type(data) is not dict or set(data) != set(CATEGORIES):
+        if type(data) is not dict or set(data) - {'_tags'} != set(CATEGORIES):
             raise ValueError('Invalid memory store categories')
-        if any(type(bucket) is not dict for bucket in data.values()):
+        if any(type(bucket) is not dict for bucket in (data[c] for c in CATEGORIES)):
             raise ValueError('Invalid memory category')
-        if sum(map(len, data.values())) > MAX_RECORDS:
+        if sum(map(len, (data[c] for c in CATEGORIES))) > MAX_RECORDS:
             raise ValueError('Too many records')
-        for bucket in data.values():
+        for bucket in (data[c] for c in CATEGORIES):
             for key, value in bucket.items():
                 _validate_key(key)
                 _encode(key)
                 if len(_encode(value)) > MAX_RECORD_BYTES:
                     raise ValueError('Record exceeds byte limit')
+
+        metadata = data.get('_tags', {})
+        if type(metadata) is not dict or set(metadata) - set(CATEGORIES):
+            raise ValueError('Invalid tag categories')
+        for category, entries in metadata.items():
+            if type(entries) is not dict or set(entries) - set(data[category]):
+                raise ValueError('Invalid tag references')
+            for tags in entries.values():
+                if type(tags) is not list or not tags or tags != _tags(tags):
+                    raise ValueError('Invalid stored tags')
 
     def _write(self, data):
         self._validate(data)
@@ -117,7 +148,7 @@ class Memory:
         if category not in CATEGORIES:
             raise ValueError('Expected preferences, conversations or tasks')
 
-    def save(self, category, key, value):
+    def save(self, category, key, value, *, tags=()):
         self._category(category)
         _validate_key(key)
         raw = _encode(value)
@@ -131,14 +162,49 @@ class Memory:
             raise ValueError('Value must round-trip as JSON without conversion')
         data = self._read()
         data[category][key] = normalized
+        self._set_tags(data, category, key, _tags(tags))
         self._write(data)
 
-    def recall(self, category, key=None):
-        self._category(category)
+    @staticmethod
+    def _set_tags(data, category, key, tags):
+        if tags:
+            data.setdefault('_tags', {}).setdefault(category, {})[key] = tags
+        elif category in data.get('_tags', {}):
+            data['_tags'][category].pop(key, None)
+            if not data['_tags'][category]:
+                del data['_tags'][category]
+            if not data['_tags']:
+                del data['_tags']
+
+    def recall(self, category=None, key=None, *, keyword=None, tags=()):
+        if category is not None or key is not None:
+            self._category(category)
+        wanted = set(_tags(tags))
+        if keyword is not None:
+            if type(keyword) is not str or not keyword.strip():
+                raise ValueError('Keyword must be nonblank text')
+            keyword = keyword.strip().casefold()
+        data = self._read()
+
+        def matches(cat, name, value):
+            labels = data.get('_tags', {}).get(cat, {}).get(name, ())
+            return wanted.issubset(labels) and (
+                keyword is None or keyword in name.casefold()
+                or keyword in _encode(value).decode('utf-8').casefold())
+
+        def bucket(cat):
+            return {name: value for name, value in data[cat].items()
+                    if matches(cat, name, value)}
+
         if key is not None:
             _validate_key(key)
-        bucket = self._read()[category]
-        return bucket if key is None else bucket[key]
+            value = data[category][key]
+            if not matches(category, key, value):
+                raise KeyError(key)
+            return value
+        if category is not None:
+            return bucket(category)
+        return {cat: bucket(cat) for cat in CATEGORIES}
 
     def forget(self, category, key):
         self._category(category)
@@ -147,8 +213,27 @@ class Memory:
         if key not in data[category]:
             return False
         del data[category][key]
+        self._set_tags(data, category, key, ())
         self._write(data)
         return True
+
+    def export_json(self):
+        return _encode(self._read()).decode('utf-8')
+
+    def import_json(self, snapshot):
+        if type(snapshot) is not str or len(snapshot) > MAX_STORE_BYTES:
+            raise ValueError('Expected size-limited JSON text')
+        try:
+            raw = snapshot.encode('utf-8')
+            if len(raw) > MAX_STORE_BYTES:
+                raise ValueError('Store exceeds byte limit')
+            data = _decode(raw)
+            self._validate(data)
+        except (ValueError, RecursionError) as exc:
+            raise ValueError('Invalid memory snapshot') from exc
+        self._read()  # Do not overwrite a corrupt existing store.
+        self._write(data)
+        return sum(len(data[cat]) for cat in CATEGORIES)
 
 
 def selftest():
@@ -213,6 +298,39 @@ def selftest():
                     self.memory.save('tasks', 'k', 2)
             self.assertEqual(self.path.read_bytes(), before)
             self.assertEqual(list(self.path.parent.iterdir()), [self.path])
+
+        def test_v2_search_and_snapshot(self):
+            self.path.write_text('{"preferences":{},"conversations":{},"tasks":{"old":1}}',
+                                 encoding='utf-8')
+            self.assertEqual(self.memory.recall('tasks', 'old'), 1)
+            self.memory.save('tasks', 'Trip', {'city': 'Straße'}, tags=[' Work ', 'WORK', 'Urgent'])
+            expected = {'Trip': {'city': 'Straße'}}
+            self.assertEqual(self.memory.recall('tasks', keyword='STRASSE',
+                                                tags=['urgent', 'work']), expected)
+            self.assertEqual(self.memory.recall(keyword='trip')['tasks'], expected)
+            self.assertEqual(self.memory.recall('tasks', tags=['missing']), {})
+            snapshot = self.memory.export_json()
+            other = Memory(self.path.with_name('restored.json'))
+            self.assertEqual(other.import_json(snapshot), 2)
+            self.assertEqual(other.recall('tasks', tags=['WORK']), expected)
+            self.assertTrue(other.forget('tasks', 'Trip'))
+            self.assertNotIn('_tags', _decode(other.export_json().encode('utf-8')))
+
+        def test_v2_invalid_import_preserves_store(self):
+            self.memory.save('tasks', 'keep', 1)
+            before = self.path.read_bytes()
+            for raw in ('{', '{}', ' ' * (MAX_STORE_BYTES + 1),
+                        '{"tasks":{},"preferences":{},"conversations":{},"_tags":{"tasks":{"missing":["x"]}}}'):
+                with self.subTest(raw=raw[:40]), self.assertRaises(ValueError):
+                    self.memory.import_json(raw)
+                self.assertEqual(self.path.read_bytes(), before)
+            for tags in ('work', [' '], [None]):
+                with self.assertRaises(ValueError):
+                    self.memory.save('tasks', 'keep', 2, tags=tags)
+            with patch.object(os, 'replace', side_effect=OSError('simulated failure')):
+                with self.assertRaises(OSError):
+                    self.memory.import_json(self.memory.export_json())
+            self.assertEqual(self.path.read_bytes(), before)
 
     return unittest.TextTestRunner(verbosity=2).run(
         unittest.defaultTestLoader.loadTestsFromTestCase(MemoryTests)).wasSuccessful()
