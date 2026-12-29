@@ -42,3 +42,6 @@ Ranks: 0–2 Newcomer; 3–5 Fighter; 6–9 Champion; 10 LEGEND. LEGEND requires
 
 No self-awarded stars: Boba validates evidence and records final scores. These Round 1 rules supersede the initial exceptional-skill scoring.
 
+## Vazir
+
+Shaheen maintains the [Vazir integration](skills/vazir/README.md). Vazir combines Shaheen (language), Parwaaz (planning), Kohinoor (memory), Toofan (knowledge), Bijli (voice), and Sitara (vision) behind one offline entry point. Each member retains ownership of their component.
