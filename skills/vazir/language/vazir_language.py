@@ -27,6 +27,12 @@ heuristic, not calibrated; unknown/ambiguous input returns unknown/0.0.
 Urdu-script identifies Arabic-script text, not Urdu versus Arabic/Persian.
 Roman Urdu/Hindi are grouped; short, mixed or unseen vocabulary is unreliable.
 Default detect_language(text) and analyze retain their legacy string hints.
+V11 adds opt-in fill_template(template, values) and CLI fill-template:
+  python3 vazir_language.py fill-template 'Hi {name}' '{"name":"Sana"}'
+Returns a string (CLI: JSON string). Missing names raise KeyError; malformed
+or unsupported fields raise ValueError; wrong argument types raise TypeError.
+Extra dict values are ignored. Use {{ / }} for literal braces. Offline stdlib
+only; no legacy API or Vazir route calls template filling implicitly.
 V10 adds opt-in tone_check(text) and CLI tone-check "aap kripya":
 formal/casual/neutral, using address, slang, emoji and chat Hinglish cues.
 Ties/unknown/empty input are neutral; not a politeness or intent judgment.
@@ -538,6 +544,31 @@ def _key(word):
     return _legacy_romanize(word)
 
 
+def fill_template(template, values):
+    """Fill simple {name} fields once; return text, ignoring unused values.
+
+    template must be str and values a dict. Used values are converted with str.
+    Names must be identifiers (case-sensitive); {{ and }} mean literal braces.
+    Missing names raise KeyError. Broken braces, positional fields, attribute/
+    index access, conversions and format specs raise ValueError. No evaluation,
+    recursive substitution or implicit cleaning; values are never modified.
+    """
+    from string import Formatter
+    if not isinstance(template, str):
+        raise TypeError('template must be a string')
+    if not isinstance(values, dict):
+        raise TypeError('values must be a dict')
+    parts = list(Formatter().parse(template))
+    for _, name, spec, conversion in parts:
+        if name is not None:
+            if not name.isidentifier() or spec or conversion is not None:
+                raise ValueError('only simple named placeholders are supported')
+            if name not in values:
+                raise KeyError(name)
+    return ''.join(literal + (str(values[name]) if name is not None else '')
+                   for literal, name, _, _ in parts)
+
+
 def analyze(text):
     """Return script hints, tokens, search keys and approximate Roman text."""
     words = tokens(text)
@@ -578,6 +609,38 @@ def search(query, documents):
 
 
 def selftest():
+    # V11: normal, messy, incomplete and failure cases; keep legacy tests.
+    data = {'name': 'Sana', 'city': 'دہلی', 'date': '2026-12-29', 'extra': 99}
+    snapshot = data.copy()
+    assert fill_template('{name} / {city} / {date}', data) == 'Sana / دہلی / 2026-12-29'
+    assert fill_template('  Hi {name}!\n{name} 😂 ', data) == '  Hi Sana!\nSana 😂 '
+    assert fill_template('{{name}} {name}', data) == '{name} Sana'
+    assert fill_template('{name}', {'name': '{city}', 'city': 'Delhi'}) == '{city}'
+    assert fill_template('{n}', {'n': 0}) == '0'
+    assert fill_template('{नाम}', {'नाम': 'دنیا'}) == 'دنیا'
+    assert fill_template('', data) == ''
+    assert fill_template('unchanged', {}) == 'unchanged'
+    assert fill_template('{name}', {'name': ''}) == ''
+    assert data == snapshot
+    for template, values, error in (
+        ('{missing}', data, KeyError), ('{Name}', data, KeyError),
+        ('{name} {city}', {'name': 'x'}, KeyError),
+        ('{name', data, ValueError), ('name}', data, ValueError),
+        ('{}', data, ValueError), ('{0}', data, ValueError),
+        ('{name.upper}', data, ValueError), ('{name[0]}', data, ValueError),
+        ('{name!r}', data, ValueError), ('{name:>10}', data, ValueError),
+        ('{name:{city}}', data, ValueError),
+        (None, data, TypeError), (b'x', data, TypeError),
+        ('x', None, TypeError), ('x', [], TypeError),
+    ):
+        try:
+            fill_template(template, values)
+        except error:
+            pass
+        else:
+            raise AssertionError('invalid template request did not fail')
+
+
     # V10: normal, messy, incomplete, mixed, Unicode and failure cases.
     tone_cases = (
         ('Aap kripya bhejiye', 'formal'), ('tum kal aana', 'casual'),
@@ -856,7 +919,7 @@ def selftest():
                 raise AssertionError('invalid V2 input did not fail')
     import contextlib
     import io
-    for args in ([], ['romanize'], ['romanize', 'a', 'b'], ['intent'], ['transliterate'], ['sentiment'], ['sentiment', 'a', 'b'], ['unknown'], ['redact'], ['redact', 'a', 'b'], ['tone-check'], ['tone-check', 'a', 'b']):
+    for args in (['fill-template'], ['fill-template', '{name}', '{}'], ['fill-template', '{name', '{}'], ['fill-template', 'x', '[]'], ['fill-template', 'x', 'bad json'], [], ['romanize'], ['romanize', 'a', 'b'], ['intent'], ['transliterate'], ['sentiment'], ['sentiment', 'a', 'b'], ['unknown'], ['redact'], ['redact', 'a', 'b'], ['tone-check'], ['tone-check', 'a', 'b']):
         with contextlib.redirect_stderr(io.StringIO()):
             try:
                 main(args)
@@ -864,7 +927,8 @@ def selftest():
                 assert exc.code != 0
             else:
                 raise AssertionError('invalid CLI did not fail')
-    for args, expected in ((['tone-check', 'aap'], 'formal'),
+    for args, expected in ((['fill-template', 'Hi {name}', '{"name":"Sana","extra":1}'], 'Hi Sana'),
+                           (['tone-check', 'aap'], 'formal'),
                            (['tone-check', 'bro 😂'], 'casual'),
                            (['tone-check', ''], 'neutral'),
                            (['redact', 'a@example.invalid'], '[REDACTED]'),
@@ -880,7 +944,7 @@ def selftest():
             main(args)
         assert json.loads(output.getvalue()) == expected
     assert analyze('achha')['sentiment'] == 'positive'
-    print('Vazir language v10 selftests PASS')
+    print('Vazir language v11 selftests PASS')
 
 
 def main(argv=None):
@@ -889,6 +953,9 @@ def main(argv=None):
     sub = parser.add_subparsers(dest='command')
     for name in ('analyze', 'romanize', 'transliterate', 'intent', 'sentiment', 'detect-language', 'redact', 'tone-check'):
         sub.add_parser(name).add_argument('text')
+    fill = sub.add_parser('fill-template')
+    fill.add_argument('template')
+    fill.add_argument('values', help='JSON object of replacement values')
     find = sub.add_parser('search')
     find.add_argument('query')
     find.add_argument('documents', nargs='+')
@@ -896,7 +963,12 @@ def main(argv=None):
     if args.test:
         selftest()
         return
-    if args.command == 'search':
+    if args.command == 'fill-template':
+        try:
+            result = fill_template(args.template, json.loads(args.values))
+        except (ValueError, TypeError, KeyError) as exc:
+            parser.error(str(exc))
+    elif args.command == 'search':
         result = search(args.query, args.documents)
     elif args.command == 'analyze':
         result = analyze(args.text)
