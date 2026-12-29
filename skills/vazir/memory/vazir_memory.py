@@ -3,6 +3,14 @@
 Run: python3 skills/vazir/memory/vazir_memory.py --test
 Example: m = Memory('private-memory.json'); m.save('preferences', 'language', 'Hindi')
          m.recall('preferences', 'language'); m.forget('preferences', 'language')
+V10: log(category, key, value, **save_options) is a save-compatible revision write.
+All successful value/metadata/link changes automatically record timestamps, action
+and state; history(category, key, archived=False) returns detached oldest-first
+events. No-op writes add nothing. Legacy records have no invented creation time.
+Archive moves retain history; forget/expiry and dedupe losers discard their own
+history. Snapshots preserve history; importing is replacement, not a new revision.
+History is plaintext, shares the store byte limit and is not tamper-proof. If full,
+writes fail atomically (export/forget to reclaim space); no silent truncation.
 V2: save(category, key, value, tags=['work']); recall(category, keyword='plan',
     tags=['work']); export_json() returns JSON text; import_json(text) replaces
     the store atomically and returns its record count. Exports are plaintext.
@@ -169,7 +177,7 @@ class Memory:
 
     @staticmethod
     def _validate(data):
-        if type(data) is not dict or set(data) - {'_tags', '_expires', '_importance', '_pinned', '_archive', '_links'} != set(CATEGORIES):
+        if type(data) is not dict or set(data) - {'_tags', '_expires', '_importance', '_pinned', '_archive', '_links', '_history'} != set(CATEGORIES):
             raise ValueError('Invalid memory store categories')
         if any(type(bucket) is not dict for bucket in (data[c] for c in CATEGORIES)):
             raise ValueError('Invalid memory category')
@@ -181,6 +189,60 @@ class Memory:
                 _encode(key)
                 if len(_encode(value)) > MAX_RECORD_BYTES:
                     raise ValueError('Record exceeds byte limit')
+
+        histories = data.get('_history', {})
+        if type(histories) is not dict or set(histories) - set(CATEGORIES):
+            raise ValueError('Invalid history categories')
+        for cat, entries in histories.items():
+            if type(entries) is not dict or set(entries) - set(data[cat]):
+                raise ValueError('Invalid history references')
+            for history_key, events in entries.items():
+                if type(events) is not list or not events:
+                    raise ValueError('Invalid history events')
+                last = 0
+                for event in events:
+                    if type(event) is not dict or set(event) != {'at', 'action', 'state'}:
+                        raise ValueError('Invalid history event')
+                    at = event['at']
+                    if (type(at) not in (int, float) or not math.isfinite(at)
+                            or at < last):
+                        raise ValueError('Invalid history timestamp')
+                    last = at
+                    if event['action'] not in ('created', 'updated', 'archived', 'unarchived'):
+                        raise ValueError('Invalid history action')
+                    state = event['state']
+                    if type(state) is not dict or set(state) != {
+                            'value', 'tags', 'expires', 'importance', 'pinned', 'links'}:
+                        raise ValueError('Invalid history state')
+                    if len(_encode(state['value'])) > MAX_RECORD_BYTES:
+                        raise ValueError('Historical record exceeds byte limit')
+                    if type(state['tags']) is not list or state['tags'] != _tags(state['tags']):
+                        raise ValueError('Invalid historical tags')
+                    _importance(state['importance'])
+                    if type(state['pinned']) is not bool:
+                        raise ValueError('Invalid historical pin')
+                    deadline = state['expires']
+                    if deadline is not None and (type(deadline) not in (int, float)
+                            or not math.isfinite(deadline) or deadline <= 0):
+                        raise ValueError('Invalid historical expiry')
+                    # Historical endpoints may have been deleted, unlike live links.
+                    if type(state['links']) is not list:
+                        raise ValueError('Invalid historical links')
+                    seen_edges = set()
+                    for edge in state['links']:
+                        if type(edge) is not list or len(edge) != 2:
+                            raise ValueError('Invalid historical edge')
+                        for endpoint in edge:
+                            if type(endpoint) is not list or len(endpoint) != 2:
+                                raise ValueError('Invalid historical endpoint')
+                            c, k = endpoint
+                            if type(c) is not str or c not in CATEGORIES:
+                                raise ValueError('Invalid historical category')
+                            _validate_key(k)
+                        token = _encode(edge)
+                        if edge[0] >= edge[1] or [cat, history_key] not in edge or token in seen_edges:
+                            raise ValueError('Invalid historical relationship')
+                        seen_edges.add(token)
 
         links = data.get('_links', [])
         if type(links) is not list:
@@ -258,7 +320,7 @@ class Memory:
         del data[category][key]
         Memory._store_links(data, [edge for edge in data.get('_links', [])
                                   if [category, key] not in edge])
-        for name in ('_tags', '_expires', '_importance', '_pinned'):
+        for name in ('_tags', '_expires', '_importance', '_pinned', '_history'):
             Memory._set_metadata(data, name, category, key, None)
 
     @staticmethod
@@ -271,8 +333,17 @@ class Memory:
             Memory._drop(data, cat, key)
         return len(expired)
 
-    def _write(self, data):
+    def _write(self, data, *, record_history=True):
         self._validate(data)
+        if record_history:
+            try:
+                with self.path.open('rb') as handle:
+                    previous = _decode(handle.read(MAX_STORE_BYTES + 1))
+                self._validate(previous)
+            except FileNotFoundError:
+                previous = {cat: {} for cat in CATEGORIES}
+            self._record_changes(data, previous)
+            self._validate(data)
         raw = _encode(data)
         if len(raw) > MAX_STORE_BYTES:
             raise ValueError('Store exceeds byte limit')
@@ -403,6 +474,61 @@ class Memory:
             self._write(data)
         return removed
 
+    def log(self, category, key, value, *, tags=(), expires_in=None, importance=1):
+        """Save a revision, using exactly the save API and atomic guarantees."""
+        return self.save(category, key, value, tags=tags,
+                         expires_in=expires_in, importance=importance)
+
+    def history(self, category, key, *, archived=False):
+        """Return detached oldest-first events; legacy records start with []."""
+        self._category(category)
+        _validate_key(key)
+        if type(archived) is not bool:
+            raise ValueError('Archived must be a bool')
+        data = self._read()
+        if archived:
+            data = data.get('_archive', {cat: {} for cat in CATEGORIES})
+        if key not in data[category]:
+            raise KeyError(key)
+        return _decode(_encode(data.get('_history', {}).get(category, {}).get(key, [])))
+
+    @staticmethod
+    def _state(data, category, key):
+        return dict(value=data[category][key],
+                    tags=data.get('_tags', {}).get(category, {}).get(key, []),
+                    expires=data.get('_expires', {}).get(category, {}).get(key),
+                    importance=data.get('_importance', {}).get(category, {}).get(key, 1),
+                    pinned=data.get('_pinned', {}).get(category, {}).get(key, False),
+                    links=[edge for edge in data.get('_links', [])
+                           if [category, key] in edge])
+
+    @staticmethod
+    def _record_changes(data, previous):
+        # Compare before/after inside the same atomic transaction as the mutation.
+        for archived in (False, True):
+            target = data.get('_archive', {}) if archived else data
+            old = previous.get('_archive', {}) if archived else previous
+            other = previous if archived else previous.get('_archive', {})
+            for cat in CATEGORIES:
+                for key in target.get(cat, {}):
+                    state = Memory._state(target, cat, key)
+                    moved = key not in old.get(cat, {}) and key in other.get(cat, {})
+                    origin = other if moved else old
+                    exists = key in origin.get(cat, {})
+                    before = Memory._state(origin, cat, key) if exists else None
+                    if not moved and exists and Memory._value_token(before) == Memory._value_token(state):
+                        continue
+                    events = target.get('_history', {}).get(cat, {}).get(key, [])
+                    now = time.time()
+                    if type(now) not in (int, float) or not math.isfinite(now) or now < 0:
+                        raise ValueError('Invalid history timestamp')
+                    # Wall-clock rollback must not reverse the revision timeline.
+                    now = max(now, events[-1]['at'] if events else 0)
+                    action = ('archived' if archived else 'unarchived') if moved else (
+                        'updated' if exists else 'created')
+                    event = dict(at=now, action=action, state=state)
+                    Memory._set_metadata(target, '_history', cat, key, events + [event])
+
     def save(self, category, key, value, *, tags=(), expires_in=None, importance=1):
         self._category(category)
         _validate_key(key)
@@ -485,7 +611,7 @@ class Memory:
         if key in target[category]:
             raise ValueError('Destination already contains key')
         target[category][key] = origin[category][key]
-        for name in ('_tags', '_expires', '_importance', '_pinned'):
+        for name in ('_tags', '_expires', '_importance', '_pinned', '_history'):
             value = origin.get(name, {}).get(category, {}).get(key)
             self._set_metadata(target, name, category, key, value)
         self._drop(origin, category, key)
@@ -596,7 +722,7 @@ class Memory:
             raise ValueError('Invalid memory snapshot') from exc
         self._read()  # Do not overwrite a corrupt existing store.
         self._prune(data)
-        self._write(data)
+        self._write(data, record_history=False)
         return sum(len(data[cat]) for cat in CATEGORIES)
 
 
@@ -606,6 +732,108 @@ def selftest():
             directory = self.enterContext(tempfile.TemporaryDirectory())
             self.path = Path(directory) / 'memory.json'
             self.memory = Memory(self.path)
+
+        def test_v10_history_normal_restart_and_snapshot(self):
+            m = self.memory
+            with patch.object(time, 'time', return_value=1000):
+                self.assertIsNone(m.log('tasks', 'plan', {'step': 1}, tags=[' Work ']))
+            with patch.object(time, 'time', return_value=1010):
+                m.save('tasks', 'plan', {'step': 2}, importance=4)
+                m.pin('tasks', 'plan')
+            events = m.history('tasks', 'plan')
+            self.assertEqual([e['at'] for e in events], [1000, 1010, 1010])
+            self.assertEqual([e['action'] for e in events], ['created', 'updated', 'updated'])
+            self.assertEqual(events[0]['state']['value'], {'step': 1})
+            self.assertTrue(events[-1]['state']['pinned'])
+            events[0]['state']['value']['step'] = 99
+            self.assertEqual(Memory(self.path).history('tasks', 'plan')[0]['state']['value'],
+                             {'step': 1})
+            before = self.path.read_bytes()
+            m.pin('tasks', 'plan')
+            self.assertEqual(self.path.read_bytes(), before)
+            other = Memory(self.path.parent / 'copy.json')
+            other.import_json(m.export_json())
+            self.assertEqual(other.history('tasks', 'plan'), m.history('tasks', 'plan'))
+            with patch.object(time, 'time', return_value=900):
+                m.log('tasks', 'plan', False)
+                m.log('tasks', 'plan', 0)
+            self.assertEqual(len(m.history('tasks', 'plan')), 5)
+            self.assertEqual(m.history('tasks', 'plan')[-1]['at'], 1010)
+
+        def test_v10_legacy_archive_links_forget_and_expiry(self):
+            m = self.memory
+            legacy = {cat: {} for cat in CATEGORIES}
+            legacy['tasks']['legacy'] = 1
+            m.import_json(json.dumps(legacy))
+            self.assertEqual(m.history('tasks', 'legacy'), [])
+            m.log('tasks', 'legacy', 2)
+            self.assertEqual(m.history('tasks', 'legacy')[0]['action'], 'updated')
+            m.save('preferences', 'peer', 3)
+            m.link('tasks', 'legacy', 'preferences', 'peer')
+            self.assertTrue(m.history('tasks', 'legacy')[-1]['state']['links'])
+            m.archive('tasks', 'legacy')
+            self.assertEqual(m.history('tasks', 'legacy', archived=True)[-1]['action'], 'archived')
+            m.unarchive('tasks', 'legacy')
+            self.assertEqual(m.history('tasks', 'legacy')[-1]['action'], 'unarchived')
+            m.forget('tasks', 'legacy')
+            with self.assertRaises(KeyError):
+                m.history('tasks', 'legacy')
+            with patch.object(time, 'time', return_value=1000):
+                m.log('tasks', 'short', 'soon', expires_in=10)
+            with patch.object(time, 'time', return_value=1010):
+                with self.assertRaises(KeyError):
+                    m.history('tasks', 'short')
+            self.assertNotIn('short', json.loads(m.export_json()).get('_history', {}).get('tasks', {}))
+
+        def test_v10_messy_incomplete_and_invalid_snapshots(self):
+            m = self.memory
+            m.log('tasks', 'keep', 1)
+            before = self.path.read_bytes()
+            for call in (lambda: m.log('bad', 'keep', 2),
+                         lambda: m.log('tasks', '', 2),
+                         lambda: m.log('tasks', 'keep', {1, 2}),
+                         lambda: m.history('tasks', None),
+                         lambda: m.history('tasks', 'keep', archived=1)):
+                with self.assertRaises(ValueError):
+                    call()
+                self.assertEqual(self.path.read_bytes(), before)
+            for malformed in (None, [], {'bad': {}}, {'tasks': []},
+                              {'tasks': {'missing': []}}, {'tasks': {'keep': []}},
+                              {'tasks': {'keep': [{}]}},
+                              {'tasks': {'keep': [dict(at=True, action='created', state={})]}}):
+                data = json.loads(before)
+                data['_history'] = malformed
+                with self.subTest(malformed=malformed), self.assertRaises(ValueError):
+                    m.import_json(json.dumps(data))
+                self.assertEqual(self.path.read_bytes(), before)
+            for field, value in [('at', -1), ('action', 'unknown'), ('state', None)]:
+                data = json.loads(before)
+                data['_history']['tasks']['keep'][0][field] = value
+                with self.assertRaises(ValueError):
+                    m.import_json(json.dumps(data))
+                self.assertEqual(self.path.read_bytes(), before)
+            for raw in (b'', b'{', b'{"_history":'):
+                self.path.write_bytes(raw)
+                for call in (lambda: m.log('tasks', 'keep', 2),
+                             lambda: m.history('tasks', 'keep')):
+                    with self.assertRaises(ValueError):
+                        call()
+                    self.assertEqual(self.path.read_bytes(), raw)
+
+        def test_v10_failed_writes_and_history_limit_are_atomic(self):
+            m = self.memory
+            m.log('tasks', 'keep', 'first')
+            before = self.path.read_bytes()
+            with patch.object(os, 'replace', side_effect=OSError('disk full')):
+                with self.assertRaises(OSError):
+                    m.log('tasks', 'keep', 'second')
+            self.assertEqual(self.path.read_bytes(), before)
+            with patch.dict(globals(), MAX_STORE_BYTES=len(before)):
+                with self.assertRaises(ValueError):
+                    m.log('tasks', 'keep', 'second')
+            self.assertEqual(self.path.read_bytes(), before)
+            self.assertEqual(list(self.path.parent.iterdir()), [self.path])
+            self.assertEqual(len(m.history('tasks', 'keep')), 1)
 
         def test_v9_links_normal_restart_snapshot_and_ranking(self):
             m = self.memory
