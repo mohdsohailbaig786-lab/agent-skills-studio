@@ -32,8 +32,9 @@ A 180-degree candidate wins only with >=2 words, >=6 characters, confidence
 >=50 and a >=10 point character-weighted confidence gain; ties, blank and
 ambiguous text keep the prepared orientation. This heuristic can miss short
 or difficult text. Boxes/layout come from the winning OCR pass, not a remap.
-Each pass has a 30-second timeout (up to 60 seconds total OCR); a failure in
-either pass is an explicit error. All processing stays in memory.
+Two orientation probes precede the final OCR on the selected pixels. Each
+pass has a 30-second timeout (up to 90 seconds total OCR); failure in any pass
+is an explicit error. All processing stays in memory.
 No network, credentials or paid API. No input or OCR text is written to disk.
 Blank OCR is successful with a warning. Invalid input or unavailable OCR
 returns a JSON error and exits 2. PDF, handwriting and complex layouts are
@@ -244,7 +245,7 @@ def auto_crop(gray):
     return gray.crop(box)
 
 
-def prepare(path, *, cleanup=True, warnings=None):
+def prepare(path, *, cleanup=True, warnings=None, lang='eng'):
     """Read and normalize a bounded image without writing temporary files."""
     try:
         from PIL import Image, ImageOps
@@ -274,7 +275,8 @@ def prepare(path, *, cleanup=True, warnings=None):
             if cleanup:
                 gray = clean_photo(gray)
             gray.save(output, format='PNG')
-            return output.getvalue(), gray.size
+            png = orient_photo(output.getvalue(), gray.size, lang, warnings)
+            return png, gray.size
     except (OSError, ValueError, SyntaxError, Image.DecompressionBombError) as exc:
         raise VisionError('Cannot decode local image') from exc
 
@@ -391,21 +393,27 @@ def prefer_half_turn(original, turned):
     return words >= 2 and letters >= 6 and after >= 50 and after >= before + 10
 
 
+def orient_photo(png, size, lang, warnings=None):
+    """Select normalized pixels before the final OCR; keep legacy prepare output."""
+    original = recognize(png, size, lang)
+    rotated = rotate_half_turn(png)
+    turned = recognize(rotated, size, lang)
+    if prefer_half_turn(original, turned):
+        if warnings is not None:
+            warnings.append('Upside-down photo corrected (180 degrees)')
+        return rotated
+    return png
+
+
 def analyze(path, lang='eng', *, cleanup=True):
-    """Compare 0/180-degree OCR and return boxes in the chosen orientation."""
+    """Recognize a local page using a bounded, shell-free subprocess."""
     if not re.fullmatch(r'[a-zA-Z0-9_]{1,24}(?:\+[a-zA-Z0-9_]{1,24}){0,3}', lang):
         raise VisionError('Invalid OCR language code')
     aliases = {'hi': 'hin', 'ur': 'urd'}
     lang = '+'.join(aliases.get(code.lower(), code) for code in lang.split('+'))
     warnings = []
-    png, size = prepare(path, cleanup=cleanup, warnings=warnings)
-    original = recognize(png, size, lang)
-    turned = recognize(rotate_half_turn(png), size, lang)
-    if prefer_half_turn(original, turned):
-        result = turned
-        warnings.append('Upside-down photo corrected (180 degrees)')
-    else:
-        result = original
+    png, size = prepare(path, cleanup=cleanup, warnings=warnings, lang=lang)
+    result = recognize(png, size, lang)
     result['warnings'] = warnings + result['warnings']
     return result
 
@@ -604,8 +612,10 @@ def selftest():
                 return_value=cropped) as crop, patch(__name__ + '.straighten',
                 return_value=corrected) as deskew, patch(__name__ + '.clean_photo',
                 side_effect=lambda gray: gray) as clean, patch(
-                    __name__ + '.blur_warning', return_value=None) as quality:
+                    __name__ + '.blur_warning', return_value=None) as quality, patch(
+                        __name__ + '.orient_photo', side_effect=lambda png, *args: png) as orient:
             assert prepare(image_path) == (b'png', (22, 32))
+            orient.assert_called_once_with(b'png', (22, 32), 'eng', None)
             ops.exif_transpose.assert_called_once_with(image)
             image_api.new.return_value.alpha_composite.assert_called_once_with(
                 ops.exif_transpose.return_value.convert.return_value)
@@ -621,6 +631,10 @@ def selftest():
             assert prepare(image_path, cleanup=False, warnings=warnings) == (b'png', (22, 32))
             assert warnings == [BLUR_WARNING]
             assert crop.call_count == 3  # geometry still runs with --no-cleanup
+            orient.side_effect = None
+            orient.return_value = b'png180'
+            assert prepare(image_path, lang='hin+urd') == (b'png180', (22, 32))
+            orient.assert_called_with(b'png', (22, 32), 'hin+urd', None)
             clean.assert_not_called()
             crop.side_effect = OSError('bad crop mask')
             expect_error(lambda: prepare(image_path))
@@ -639,13 +653,11 @@ def selftest():
     second = '5\t1\t1\t1\t1\t2\t7\t2\t5\t3\t80\tworld\n'
     third = '5\t1\t1\t1\t2\t1\t1\t8\t4\t3\t70\tNext\n'
     fixture = header + first + second + third
-    with patch(__name__ + '.prepare', return_value=(b'png', (20, 20))) as prep, patch(__name__ + '.rotate_half_turn',
-            return_value=b'png180') as rotate, patch.object(
+    with patch(__name__ + '.prepare', return_value=(b'png', (20, 20))) as prep, patch.object(
             subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, fixture.encode())) as run:
         result = analyze('unused.png')
-        prep.assert_called_once_with('unused.png', cleanup=True, warnings=[])
-        assert [call.kwargs['input'] for call in run.call_args_list] == [b'png', b'png180']
-        rotate.assert_called_once_with(b'png')
+        prep.assert_called_once_with('unused.png', cleanup=True, warnings=[], lang='eng')
+        assert run.call_args.kwargs['input'] == b'png'
         assert result['text'] == 'Hello world\nNext'
         assert result['lines'][0]['box'] == [1,2,11,3]
         assert result['lines'][0]['words'][0]['confidence'] == 95.2
@@ -663,8 +675,8 @@ def selftest():
         assert [b['direction'] for b in multilingual['blocks']] == ['rtl', 'ltr']
         assert multilingual['blocks'][1]['paragraphs'][0]['line_indices'] == [1]
         assert analyze('unused.png', 'eng+hi+ur', cleanup=False) == multilingual
-        prep.assert_called_with('unused.png', cleanup=False, warnings=[])
-        def blurry_prepare(path, *, cleanup=True, warnings=None):
+        prep.assert_called_with('unused.png', cleanup=False, warnings=[], lang='eng+hin+urd')
+        def blurry_prepare(path, *, cleanup=True, warnings=None, lang='eng'):
             warnings.append(BLUR_WARNING)
             return b'png', (20, 20)
 
@@ -702,30 +714,30 @@ def selftest():
     assert prefer_half_turn(weak, parse_layout(messy_turned, 20, 20))
     assert not prefer_half_turn(normal, parse_layout(
         header + first.replace('95.2', 'nan') + '5\t1\n', 20, 20))
-    with patch(__name__ + '.prepare', return_value=(b'png', (20, 20))), patch(
-            __name__ + '.rotate_half_turn', return_value=b'png180'), patch.object(
-                subprocess, 'run') as run:
+    with patch(__name__ + '.rotate_half_turn', return_value=b'png180'), patch.object(
+            subprocess, 'run') as run:
         def response(text):
             return subprocess.CompletedProcess([], 0, text.encode('utf-8'))
+        warnings = []
         run.side_effect = [response(weak_tsv), response(messy_turned)]
-        result = analyze('unused.png', 'hin+urd+eng', cleanup=False)
-        assert result['text'] == 'Hello world'
-        assert result['warnings'] == ['Upside-down photo corrected (180 degrees)',
-                                      'Skipped 1 malformed word rows']
-        assert result['width'] == result['height'] == 20
-        assert result['lines'][0]['box'] == [1, 2, 11, 3]
-        assert result['blocks'][0]['box'] == [1, 2, 11, 3]
+        assert orient_photo(b'png', (20, 20), 'hin+urd+eng', warnings) == b'png180'
+        assert warnings == ['Upside-down photo corrected (180 degrees)']
         assert [c.kwargs['input'] for c in run.call_args_list] == [b'png', b'png180']
         assert all(c.args[0][4] == 'hin+urd+eng' and c.kwargs['timeout'] == 30
                    for c in run.call_args_list)
+        for before, after in ((fixture, weak_tsv), (fixture, fixture), (header, header)):
+            run.side_effect = [response(before), response(after)]
+            warnings = []
+            assert orient_photo(b'png', (20, 20), 'eng', warnings) == b'png'
+            assert warnings == []
         for bad in (response('incomplete'), subprocess.TimeoutExpired('tesseract', 30),
                     FileNotFoundError(), subprocess.CalledProcessError(1, 'tesseract'),
                     subprocess.CompletedProcess([], 0, b'\xff')):
             run.side_effect = [response(fixture), bad]
-            expect_error(lambda: analyze('unused.png'))
+            expect_error(lambda: orient_photo(b'png', (20, 20), 'eng'))
         run.side_effect = [response(fixture)]
         with patch(__name__ + '.rotate_half_turn', side_effect=VisionError('rotate')):
-            expect_error(lambda: analyze('unused.png'))
+            expect_error(lambda: orient_photo(b'png', (20, 20), 'eng'))
     # The PNG helper must use an exact half-turn, with no resize/interpolation.
     image_api = SimpleNamespace(open=MagicMock(), Transpose=SimpleNamespace(ROTATE_180=3))
     with patch.dict(sys.modules, {'PIL': SimpleNamespace(Image=image_api)}):
