@@ -1107,7 +1107,7 @@ def highlights(text=None, limit=3, *, path=None):
     source = Path(path).name if path is not None else '<text>'
     ranked = []
     for number, line in enumerate(text.splitlines(), 1):
-        line = line.lstrip('\ufeff').strip()
+        line = line.strip().lstrip('\ufeff').strip()
         score = sum(counts[term] for term in tokens(line))
         if score:
             ranked.append({'text': line, 'score': score,
