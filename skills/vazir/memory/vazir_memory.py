@@ -52,6 +52,17 @@ to the category and refuses an existing live key with ValueError (never clobbers
 Save may reuse an archived key; archive refuses an existing archived key too.
 Limits cover both stores together. import_json still returns the live count.
 Example: m.archive('tasks', 'release'); m.unarchive('tasks', 'release').
+V9: link(category, key, other_category, other_key) adds an undirected,
+idempotent relationship between two distinct live memories (returns None).
+related(category, key) returns direct neighbors as category/key/value mappings,
+including empty categories, ranked like recall (pins, importance, stable ties).
+Missing/expired/archived endpoints raise KeyError; invalid inputs/self-links
+raise ValueError. No transitive traversal. Relationships survive restart and
+snapshots. Save/dedupe redirect merged endpoints, removing self/duplicate edges.
+Forget, expiry and archive remove incident links; unarchive does not recreate
+them. Values, tags, pins and the existing archive behavior are unchanged.
+Example: m.link('tasks', 'release', 'preferences', 'language');
+         m.related('tasks', 'release'). Legacy snapshots have no relationships.
 Inputs: a caller-owned path, a category, a nonblank string key and a strict
 JSON value. Category-only recall returns a key/value mapping. Save replaces
 an existing key; forget returns whether a key was removed. Missing keys
@@ -158,7 +169,7 @@ class Memory:
 
     @staticmethod
     def _validate(data):
-        if type(data) is not dict or set(data) - {'_tags', '_expires', '_importance', '_pinned', '_archive'} != set(CATEGORIES):
+        if type(data) is not dict or set(data) - {'_tags', '_expires', '_importance', '_pinned', '_archive', '_links'} != set(CATEGORIES):
             raise ValueError('Invalid memory store categories')
         if any(type(bucket) is not dict for bucket in (data[c] for c in CATEGORIES)):
             raise ValueError('Invalid memory category')
@@ -170,6 +181,29 @@ class Memory:
                 _encode(key)
                 if len(_encode(value)) > MAX_RECORD_BYTES:
                     raise ValueError('Record exceeds byte limit')
+
+        links = data.get('_links', [])
+        if type(links) is not list:
+            raise ValueError('Invalid relationships')
+        seen = set()
+        for edge in links:
+            if type(edge) is not list or len(edge) != 2:
+                raise ValueError('Invalid relationship edge')
+            for endpoint in edge:
+                if type(endpoint) is not list or len(endpoint) != 2:
+                    raise ValueError('Invalid relationship endpoint')
+                cat, key = endpoint
+                if type(cat) is not str or cat not in CATEGORIES:
+                    raise ValueError('Invalid relationship category')
+                _validate_key(key)
+                if key not in data[cat]:
+                    raise ValueError('Dangling relationship endpoint')
+            if edge[0] >= edge[1]:
+                raise ValueError('Relationships must be distinct and canonical')
+            token = tuple(tuple(endpoint) for endpoint in edge)
+            if token in seen:
+                raise ValueError('Duplicate relationship')
+            seen.add(token)
 
         if '_archive' in data:
             archived = data['_archive']
@@ -222,6 +256,8 @@ class Memory:
     @staticmethod
     def _drop(data, category, key):
         del data[category][key]
+        Memory._store_links(data, [edge for edge in data.get('_links', [])
+                                  if [category, key] not in edge])
         for name in ('_tags', '_expires', '_importance', '_pinned'):
             Memory._set_metadata(data, name, category, key, None)
 
@@ -279,6 +315,64 @@ class Memory:
                              score if score != 1 else None)
         Memory._set_metadata(data, '_pinned', category, target, True if pinned else None)
 
+    @staticmethod
+    def _store_links(data, links):
+        if links:
+            data['_links'] = links
+        else:
+            data.pop('_links', None)
+
+    @staticmethod
+    def _merge_links(data, category, target, sources):
+        links, seen = [], set()
+        for edge in data.get('_links', []):
+            endpoints = [[category, target] if cat == category and key in sources
+                         else [cat, key] for cat, key in edge]
+            endpoints.sort()
+            token = tuple(tuple(endpoint) for endpoint in endpoints)
+            if endpoints[0] != endpoints[1] and token not in seen:
+                links.append(endpoints)
+                seen.add(token)
+        Memory._store_links(data, links)
+
+    def link(self, category, key, other_category, other_key):
+        """Atomically connect two distinct live records; repeat calls are no-ops."""
+        for cat, name in ((category, key), (other_category, other_key)):
+            self._category(cat)
+            _validate_key(name)
+            _encode(name)
+        edge = sorted([[category, key], [other_category, other_key]])
+        if edge[0] == edge[1]:
+            raise ValueError('Cannot link a memory to itself')
+        data = self._read()
+        for cat, name in edge:
+            if name not in data[cat]:
+                raise KeyError(name)
+        links = data.get('_links', [])
+        if edge not in links:
+            self._store_links(data, links + [edge])
+            self._write(data)
+
+    def related(self, category, key):
+        """Return direct live neighbors, grouped and ordered like recall."""
+        self._category(category)
+        _validate_key(key)
+        data = self._read()
+        if key not in data[category]:
+            raise KeyError(key)
+        endpoint = [category, key]
+        neighbors = {tuple(other) for edge in data.get('_links', [])
+                     if endpoint in edge for other in edge if other != endpoint}
+        result = {}
+        for cat in CATEGORIES:
+            scores = data.get('_importance', {}).get(cat, {})
+            pins = data.get('_pinned', {}).get(cat, {})
+            names = sorted(data[cat], key=lambda name: (
+                not pins.get(name, False), -scores.get(name, 1)))
+            result[cat] = {name: data[cat][name] for name in names
+                           if (cat, name) in neighbors}
+        return result
+
     def dedupe(self, category=None):
         """Merge equal live values per category; return the number removed.
 
@@ -300,6 +394,7 @@ class Memory:
                 deadlines = [data.get('_expires', {}).get(cat, {}).get(k) for k in keys]
                 deadline = None if None in deadlines else max(deadlines)
                 self._merge_metadata(data, cat, target, keys)
+                self._merge_links(data, cat, target, keys)
                 self._set_metadata(data, '_expires', cat, target, deadline)
                 for key in keys[1:]:
                     self._drop(data, cat, key)
@@ -337,6 +432,7 @@ class Memory:
         # Preserve save's requested key and latest value/expiry contract.
         data[category][key] = normalized
         self._merge_metadata(data, category, key, sources, labels=labels, score=importance)
+        self._merge_links(data, category, key, sources)
         self._set_metadata(data, '_expires', category, key, deadline)
         for name in sources:
             if name != key:
@@ -510,6 +606,151 @@ def selftest():
             directory = self.enterContext(tempfile.TemporaryDirectory())
             self.path = Path(directory) / 'memory.json'
             self.memory = Memory(self.path)
+
+        def test_v9_links_normal_restart_snapshot_and_ranking(self):
+            m = self.memory
+            m.save('tasks', 'root', 'release')
+            for key, score in [('low', 1), ('high', 5), ('tie', 5), ('pin', 1)]:
+                m.save('preferences', key, key, importance=score, tags=[' Work '])
+                self.assertIsNone(m.link('tasks', 'root', 'preferences', key))
+            m.pin('preferences', 'pin')
+            expected = ['pin', 'high', 'tie', 'low']
+            self.assertEqual(list(m.related('tasks', 'root')['preferences']), expected)
+            self.assertEqual(m.related('preferences', 'low')['tasks'], {'root': 'release'})
+            before = self.path.read_bytes()
+            m.link('preferences', 'low', 'tasks', 'root')
+            self.assertEqual(self.path.read_bytes(), before)
+            self.assertEqual(Memory(self.path).related('tasks', 'root'), m.related('tasks', 'root'))
+            exported = m.export_json()
+            self.assertEqual(m.import_json(exported), 5)
+            self.assertEqual(list(m.related('tasks', 'root')['preferences']), expected)
+            result = m.related('tasks', 'root')
+            result['preferences'].clear()
+            self.assertEqual(len(m.related('tasks', 'root')['preferences']), 4)
+            self.assertEqual(m.recall('preferences', tags=['work'])['low'], 'low')
+
+        def test_v9_invalid_missing_and_self_links_preserve_bytes(self):
+            m = self.memory
+            m.save('tasks', 'keep', 1)
+            before = self.path.read_bytes()
+            for args in [('bad', 'keep', 'tasks', 'keep'),
+                         ('tasks', '', 'tasks', 'keep'),
+                         ('tasks', 'keep', [], 'keep'),
+                         ('tasks', 'keep', 'tasks', None),
+                         ('tasks', 'keep', 'tasks', 'keep')]:
+                with self.subTest(args=args), self.assertRaises(ValueError):
+                    m.link(*args)
+                self.assertEqual(self.path.read_bytes(), before)
+            for operation in (lambda: m.link('tasks', 'keep', 'tasks', 'missing'),
+                              lambda: m.related('tasks', 'missing')):
+                with self.assertRaises(KeyError):
+                    operation()
+                self.assertEqual(self.path.read_bytes(), before)
+            for cat, key in [('bad', 'keep'), ('tasks', ''), ('tasks', None)]:
+                with self.assertRaises(ValueError):
+                    m.related(cat, key)
+            self.assertEqual(m.related('tasks', 'keep'), {c: {} for c in CATEGORIES})
+
+        def test_v9_save_and_dedupe_redirect_relationships(self):
+            m = self.memory
+            for key, value in [('a', 'same'), ('b', 'different'), ('c', 'third')]:
+                m.save('tasks', key, value)
+            m.link('tasks', 'a', 'tasks', 'b')
+            m.link('tasks', 'a', 'tasks', 'c')
+            m.link('tasks', 'b', 'tasks', 'c')
+            m.save('tasks', 'b', 'same')
+            self.assertEqual(m.recall('tasks'), {'b': 'same', 'c': 'third'})
+            self.assertEqual(m.related('tasks', 'b')['tasks'], {'c': 'third'})
+            self.assertEqual(len(json.loads(m.export_json())['_links']), 1)
+            data = json.loads(m.export_json())
+            data['tasks']['d'] = 'same'
+            data['_links'].append([['tasks', 'c'], ['tasks', 'd']])
+            m.import_json(json.dumps(data))
+            self.assertEqual(m.dedupe(), 1)
+            self.assertEqual(m.related('tasks', 'c')['tasks'], {'b': 'same'})
+            m.save('tasks', 'b', 'changed')
+            self.assertEqual(m.related('tasks', 'c')['tasks'], {'b': 'changed'})
+
+        def test_v9_cleanup_expiry_pin_archive_and_forget(self):
+            m = self.memory
+            with patch.object(time, 'time', return_value=1000):
+                m.save('tasks', 'a', 'alpha')
+                m.save('tasks', 'b', 'beta', expires_in=10)
+                m.link('tasks', 'a', 'tasks', 'b')
+                m.pin('tasks', 'b')
+            with patch.object(time, 'time', return_value=1010):
+                self.assertEqual(m.related('tasks', 'a')['tasks'], {'b': 'beta'})
+                m.pin('tasks', 'b', False)
+                self.assertEqual(m.related('tasks', 'a')['tasks'], {})
+                with self.assertRaises(KeyError):
+                    m.related('tasks', 'b')
+            m.save('tasks', 'b', 'beta')
+            m.link('tasks', 'a', 'tasks', 'b')
+            m.archive('tasks', 'b')
+            self.assertEqual(m.related('tasks', 'a')['tasks'], {})
+            with self.assertRaises(KeyError):
+                m.link('tasks', 'a', 'tasks', 'b')
+            m.unarchive('tasks', 'b')
+            self.assertEqual(m.related('tasks', 'b')['tasks'], {})
+            m.link('tasks', 'a', 'tasks', 'b')
+            self.assertEqual(m.forget(keyword='beta'), 1)
+            self.assertEqual(m.related('tasks', 'a')['tasks'], {})
+            self.assertNotIn('_links', json.loads(m.export_json()))
+
+        def test_v9_messy_incomplete_snapshots_and_corruption(self):
+            m = self.memory
+            m.save('tasks', 'a', 1)
+            m.save('tasks', 'b', 2)
+            m.link('tasks', 'a', 'tasks', 'b')
+            before = self.path.read_bytes()
+            malformed = [None, {}, [None], [[]], [[['tasks', 'a']]],
+                         [[['bad', 'a'], ['tasks', 'b']]],
+                         [[['tasks', 'missing'], ['tasks', 'b']]],
+                         [[['tasks', None], ['tasks', 'b']]],
+                         [[['tasks', 'b'], ['tasks', 'a']]],
+                         [[['tasks', 'a'], ['tasks', 'a']]],
+                         [[['tasks', 'a'], ['tasks', 'b']]] * 2]
+            for links in malformed:
+                data = json.loads(before)
+                data['_links'] = links
+                with self.subTest(links=links), self.assertRaises(ValueError):
+                    m.import_json(json.dumps(data))
+                self.assertEqual(self.path.read_bytes(), before)
+            legacy = json.loads(before)
+            del legacy['_links']
+            m.import_json(json.dumps(legacy))
+            self.assertEqual(m.related('tasks', 'a')['tasks'], {})
+            for raw in (b'{', b'{}', b'{"_links":', b''):
+                self.path.write_bytes(raw)
+                for operation in (lambda: m.link('tasks', 'a', 'tasks', 'b'),
+                                  lambda: m.related('tasks', 'a')):
+                    with self.assertRaises(ValueError):
+                        operation()
+                    self.assertEqual(self.path.read_bytes(), raw)
+
+        def test_v9_failed_writes_and_limits_are_atomic(self):
+            m = self.memory
+            m.save('tasks', 'a', 1)
+            m.save('tasks', 'b', 2)
+            before = self.path.read_bytes()
+            with patch.object(os, 'replace', side_effect=OSError('disk failure')):
+                with self.assertRaises(OSError):
+                    m.link('tasks', 'a', 'tasks', 'b')
+            self.assertEqual(self.path.read_bytes(), before)
+            with patch.dict(globals(), MAX_STORE_BYTES=len(before)):
+                with self.assertRaises(ValueError):
+                    m.link('tasks', 'a', 'tasks', 'b')
+            self.assertEqual(self.path.read_bytes(), before)
+            m.link('tasks', 'a', 'tasks', 'b')
+            before = self.path.read_bytes()
+            for operation in (lambda: m.save('tasks', 'b', 1),
+                              lambda: m.archive('tasks', 'a'),
+                              lambda: m.forget('tasks', 'a')):
+                with patch.object(os, 'replace', side_effect=OSError('disk failure')):
+                    with self.assertRaises(OSError):
+                        operation()
+                self.assertEqual(self.path.read_bytes(), before)
+            self.assertEqual(list(self.path.parent.iterdir()), [self.path])
 
         def test_v8_save_merges_key_value_metadata_and_restart(self):
             self.memory.save('tasks', 'first', {'a': [1, False], 'b': 'हिंदी'},
