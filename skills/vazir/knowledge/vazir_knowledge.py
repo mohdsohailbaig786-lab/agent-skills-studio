@@ -1,6 +1,15 @@
 """Index and search local UTF-8 text offline, with line-level citations.
 
 Usage:
+  v12 API: stats(text) or stats(path="notes.md")
+  python3 vazir_knowledge.py stats --text "Water flows."
+  Returns words, sentences, paragraphs, unique_words, reading_time_minutes
+  and citation (<text> or basename plus inclusive token-bearing line range;
+  None for no words). Includes numbers/stopwords; NFKC/casefold uniqueness.
+  Paragraphs are token-bearing blank-line-separated blocks. Sentence rules
+  match brief, including unfinished tails. Reading estimate: ceil(words/200).
+  Normal, messy, unfinished, empty and failure paths: --test. Offline stdlib.
+
   v11 API: compare("shared\nleft", "shared\nright")
   compare(path1="old.md", path2="new.md"); mixed text/file inputs supported.
   python3 vazir_knowledge.py compare --text1 "left" --path2 new.md
@@ -1336,7 +1345,151 @@ def _compare_selftest():
                     raise AssertionError('comparison swallowed I/O failure')
 
 
+
+def stats(text=None, *, path=None):
+    """Count a text/document and cite its inclusive token-bearing line span.
+
+    Supply text OR path= to a regular UTF-8 .txt/.md/.rst file <= MAX_BYTES.
+    Return {words, sentences, paragraphs, unique_words, reading_time_minutes,
+    citation}. Words include numbers/stopwords; uniqueness uses tokens()'s
+    Unicode NFKC/casefold normalization. Sentence rules match brief():
+    .!?।॥۔؟ and CR/LF delimit token-bearing sentences; unfinished tails count.
+    Paragraphs are blank-line-separated blocks containing at least one token;
+    wrapped nonblank lines stay in one paragraph. Reading time is an estimate
+    at 200 words/minute, rounded up (zero for no words), not measured speed.
+    Citation is <text>:start-end or basename:start-end, using existing Passage
+    formatting; it is None when there are no words (no invented line 1).
+    Invalid/ambiguous inputs raise ValueError; file I/O raises OSError.
+    Offline stdlib only, no indexing or writes. Abbreviations may split early.
+    """
+    if (text is None) == (path is None):
+        raise ValueError('supply exactly one of text or path')
+    if path is not None:
+        if not isinstance(path, (str, Path)):
+            raise ValueError('path must be a string or Path')
+        document = Path(path)
+        if document.is_symlink() or document.suffix.lower() not in SUFFIXES:
+            raise ValueError('expected a regular .txt/.md/.rst document')
+        if not document.is_file():
+            raise ValueError('document does not exist or is not a regular file')
+        with document.open('rb') as stream:
+            data = stream.read(MAX_BYTES + 1)
+        if len(data) > MAX_BYTES:
+            raise ValueError('file exceeds 2,000,000 bytes')
+        try:
+            text = data.decode('utf-8-sig')
+        except UnicodeDecodeError as error:
+            raise ValueError('document is not valid UTF-8') from error
+    if not isinstance(text, str):
+        raise ValueError('text must be a string')
+    if len(text) > MAX_BYTES or len(text.encode('utf-8', errors='replace')) > MAX_BYTES:
+        raise ValueError('text exceeds 2,000,000 bytes')
+    counts = Counter(tokens(text))
+    words = sum(counts.values())
+    sentences, pending = 0, []
+    for char in text.lstrip('\ufeff \t\r\n'):
+        pending.append(char)
+        if char in '.!?।॥۔؟\r\n':
+            sentences += int(any(tokens(''.join(pending))))
+            pending = []
+    sentences += int(any(tokens(''.join(pending))))
+    paragraphs, in_paragraph = 0, False
+    start_line = end_line = None
+    for number, line in enumerate(text.splitlines(), 1):
+        if not line.strip().lstrip('\ufeff').strip():
+            in_paragraph = False
+        elif any(tokens(line)):
+            if not in_paragraph:
+                paragraphs += 1
+                in_paragraph = True
+            if start_line is None:
+                start_line = number
+            end_line = number
+    source = Path(path).name if path is not None else '<text>'
+    citation = (Passage(source, start_line, end_line, '').citation()
+                if start_line is not None else None)
+    return {'words': words, 'sentences': sentences, 'paragraphs': paragraphs,
+            'unique_words': len(counts), 'reading_time_minutes': (words + 199) // 200,
+            'citation': citation}
+
+
+def _stats_selftest():
+    empty = dict(words=0, sentences=0, paragraphs=0, unique_words=0,
+                 reading_time_minutes=0, citation=None)
+    assert stats('') == empty
+    for text in (' \ufeff\t\r\n', '!!! ...\n\n؟ ।'):
+        assert stats(text) == empty
+    assert stats('Water flows. Water matters!') == dict(
+        words=4, sentences=2, paragraphs=1, unique_words=3,
+        reading_time_minutes=1, citation='<text>:1')
+    messy = '\ufeff\r\n  ＷＡＴＥＲ water!!\r\nनीति नीति।\r\n \t\r\nموسم؟ unfinished tail\r\n'
+    result = stats(messy)
+    assert result == dict(words=7, sentences=4, paragraphs=2, unique_words=5,
+                          reading_time_minutes=1, citation='<text>:2-5')
+    assert stats('one\nwrapped\n!!!\nline')['paragraphs'] == 1
+    assert stats('one\n\n!!!\n\ntwo')['paragraphs'] == 2
+    assert stats('unfinished tail')['sentences'] == 1
+    assert stats('the and. 123')['words'] == 3
+    assert stats('Ａ a A １２ 12')['unique_words'] == 2
+    for count, minutes in ((1, 1), (200, 1), (201, 2), (400, 2)):
+        assert stats('word ' * count)['reading_time_minutes'] == minutes
+    # The older brief schema and counting semantics remain unchanged.
+    for text in ('', messy, 'Water. Water.', 'unfinished', 'the and. 123'):
+        old = brief(text)['stats']
+        assert set(old) == {'words', 'sentences', 'reading_time_minutes'}
+        assert old == {key: stats(text)[key] for key in old}
+    def rejected(**kwargs):
+        try:
+            stats(**kwargs)
+        except ValueError:
+            return
+        raise AssertionError('invalid stats input accepted')
+    for bad in (None, 42, True, b'water', [], {}, 'x' * (MAX_BYTES + 1),
+                'नी' * (MAX_BYTES // 3)):
+        rejected(text=bad)
+    from unittest.mock import patch
+    import subprocess
+    with tempfile.TemporaryDirectory() as temp:
+        root = Path(temp)
+        note = root / 'note.MD'
+        note.write_bytes(messy.encode('utf-8'))
+        assert stats(path=note) == dict(result, citation='note.MD:2-5')
+        assert stats(path=str(note)) == stats(path=note)
+        rejected(text='water', path=note)
+        for bad in (root, root / 'missing.txt', root / 'bad.csv', 42, False):
+            rejected(path=bad)
+        link = root / 'link.md'
+        link.symlink_to(note)
+        rejected(path=link)
+        for data in (b'\xff', b'x' * (MAX_BYTES + 1)):
+            note.write_bytes(data)
+            rejected(path=note)
+        note.write_text('', encoding='utf-8')
+        assert stats(path=note) == empty
+        with patch.object(Path, 'open', side_effect=OSError('denied')):
+            try:
+                stats(path=note)
+            except OSError:
+                pass
+            else:
+                raise AssertionError('stats swallowed I/O failure')
+        # Exercise the actual CLI JSON shape and nonzero failure behavior.
+        command = [sys.executable, str(Path(__file__).resolve()), 'stats']
+        for args, expected in ((['--text', messy], result),
+                               (['--path', str(note)], empty)):
+            run = subprocess.run(command + args, capture_output=True, text=True,
+                                 check=False, timeout=10)
+            assert run.returncode == 0, run.stderr
+            assert json.loads(run.stdout) == expected
+        for args in ([], ['--text', 'x', '--path', str(note)],
+                     ['--path', str(root / 'missing.txt')]):
+            run = subprocess.run(command + args, capture_output=True, text=True,
+                                 check=False, timeout=10)
+            assert run.returncode != 0
+
+
 def selftest():
+    _stats_selftest()
     _compare_selftest()
     _highlights_selftest()
     _timeline_selftest()
@@ -1444,9 +1597,19 @@ def main():
     second_source = comparison.add_mutually_exclusive_group(required=True)
     second_source.add_argument('--text2')
     second_source.add_argument('--path2')
+    metrics = commands.add_parser('stats')
+    metrics_source = metrics.add_mutually_exclusive_group(required=True)
+    metrics_source.add_argument('--text')
+    metrics_source.add_argument('--path')
     args = parser.parse_args()
     if args.test:
         selftest()
+    elif args.command == 'stats':
+        try:
+            result = stats(args.text, path=args.path)
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
+        print(json.dumps(result, ensure_ascii=True))
     elif args.command == 'compare':
         try:
             result = compare(args.text1, args.text2, path1=args.path1, path2=args.path2)
