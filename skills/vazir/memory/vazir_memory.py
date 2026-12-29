@@ -3,6 +3,10 @@
 Run: python3 skills/vazir/memory/vazir_memory.py --test
 Example: m = Memory('private-memory.json'); m.save('preferences', 'language', 'Hindi')
          m.recall('preferences', 'language'); m.forget('preferences', 'language')
+V13: categories() lists all {category, count} live buckets, including empty ones,
+sorted by count descending then category name. Archives are excluded; normal
+expiry/pin rules and atomic cleanup apply. Returns detached data, adds no history.
+Example: m.categories() -> [{'category': 'tasks', 'count': 2}, ...].
 V12: recent(limit=5, category=None) returns detached newest-save-first live
 {category, key, value, saved_at} records. saved_at is Unix seconds, or None for
 legacy records with no save timestamp (sorted last). Ties use category/key order.
@@ -711,6 +715,19 @@ class Memory:
             data.pop('_archive', None)
         self._write(data)
 
+    def categories(self):
+        """List all live categories as {category, count}, highest count first.
+
+        Empty categories are included; equal counts use category-name order.
+        Archived records are excluded. Normal validation and atomic expiry
+        cleanup apply (pinned expired records still count); errors propagate.
+        The returned list/dicts are detached and no history is added.
+        """
+        data = self._read()
+        return sorted(({'category': cat, 'count': len(data[cat])}
+                       for cat in CATEGORIES),
+                      key=lambda row: (-row['count'], row['category']))
+
     def stats(self):
         """Return live totals and the expired count pruned by this call.
 
@@ -859,6 +876,89 @@ def selftest():
             directory = self.enterContext(tempfile.TemporaryDirectory())
             self.path = Path(directory) / 'memory.json'
             self.memory = Memory(self.path)
+
+        def test_v13_categories_empty_order_counts_and_detachment(self):
+            m = self.memory
+            empty = [{'category': c, 'count': 0} for c in sorted(CATEGORIES)]
+            self.assertEqual(m.categories(), empty)
+            self.assertFalse(self.path.exists())
+            m.save('tasks', 'a', {'nested': [1]}, tags=[' Work '], importance=5)
+            m.save('tasks', 'b', False)
+            m.save('preferences', 'a', None)
+            m.save('conversations', 'a', '')
+            before = self.path.read_bytes()
+            expected = [{'category': 'tasks', 'count': 2},
+                        {'category': 'conversations', 'count': 1},
+                        {'category': 'preferences', 'count': 1}]
+            result = m.categories()
+            self.assertEqual(result, expected)
+            self.assertEqual({r['category']: r['count'] for r in result},
+                             m.stats()['categories'])
+            result[0]['count'] = 999
+            result.append({'category': 'invented', 'count': 1})
+            self.assertEqual(Memory(self.path).categories(), expected)
+            self.assertEqual(self.path.read_bytes(), before)
+            m.forget('tasks', 'b')
+            self.assertEqual([r['category'] for r in m.categories()], sorted(CATEGORIES))
+
+        def test_v13_categories_expiry_pin_archive_and_snapshot(self):
+            m = self.memory
+            with patch.object(time, 'time', return_value=1000):
+                m.save('tasks', 'expired', 1, expires_in=10)
+                m.save('tasks', 'pinned', 2, expires_in=10)
+                m.pin('tasks', 'pinned')
+                m.save('tasks', 'archived', 3)
+                m.archive('tasks', 'archived')
+                snapshot = m.export_json()
+            with patch.object(time, 'time', return_value=1010):
+                counts = {r['category']: r['count'] for r in m.categories()}
+                self.assertEqual(counts, dict(conversations=0, preferences=0, tasks=1))
+                self.assertNotIn('expired', m.recall('tasks'))
+                other = Memory(self.path.parent / 'copy.json')
+                other.import_json(snapshot)
+                self.assertEqual(other.categories(), m.categories())
+                m.unarchive('tasks', 'archived')
+                self.assertEqual(m.categories()[0], {'category': 'tasks', 'count': 2})
+                m.pin('tasks', 'pinned', False)
+                self.assertEqual(m.categories()[0]['count'], 1)
+
+        def test_v13_categories_legacy_partial_messy_and_dedupe(self):
+            m = self.memory
+            legacy = {cat: {} for cat in CATEGORIES}
+            legacy['tasks'] = {'  Roman Urdu  ': {'note': [None, False, 'یاد']},
+                               'same': {'note': [None, False, 'یاد']}}
+            legacy['preferences'] = {'empty': []}
+            m.import_json(json.dumps(legacy))
+            before = self.path.read_bytes()
+            self.assertEqual(m.categories()[0], {'category': 'tasks', 'count': 2})
+            self.assertEqual(self.path.read_bytes(), before)
+            self.assertEqual(m.dedupe('tasks'), 1)
+            self.assertEqual(sum(r['count'] for r in m.categories()), 2)
+            self.assertEqual(m.history('preferences', 'empty'), [])
+            m.forget('tasks')
+            m.forget('preferences')
+            self.assertEqual(sum(r['count'] for r in m.categories()), 0)
+
+        def test_v13_categories_corruption_and_io_failures(self):
+            m = self.memory
+            for raw in (b'', b'{', b'{"tasks":', b'{}',
+                        b'{"tasks":{},"preferences":{},"conversations":[],"_saved":{}}'):
+                self.path.write_bytes(raw)
+                with self.subTest(raw=raw), self.assertRaises(ValueError):
+                    m.categories()
+                self.assertEqual(self.path.read_bytes(), raw)
+            self.path.unlink()
+            with patch.object(Path, 'open', side_effect=PermissionError('denied')):
+                with self.assertRaises(PermissionError):
+                    m.categories()
+            with patch.object(time, 'time', return_value=1000):
+                m.save('tasks', 'expired', 1, expires_in=10)
+            before = self.path.read_bytes()
+            with patch.object(time, 'time', return_value=1010), \
+                    patch.object(os, 'replace', side_effect=OSError('disk full')):
+                with self.assertRaises(OSError):
+                    m.categories()
+            self.assertEqual(self.path.read_bytes(), before)
 
         def test_v12_recent_order_limit_filter_and_detachment(self):
             m = self.memory
