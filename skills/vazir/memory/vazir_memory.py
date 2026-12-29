@@ -8,6 +8,15 @@ V2: save(category, key, value, tags=['work']); recall(category, keyword='plan',
     the store atomically and returns its record count. Exports are plaintext.
 Search matches keys and JSON values case-insensitively, with all tags required.
 Omit category to return matching mappings grouped by category. V1 data is readable.
+V3: forget(category=None, key=None, *, topic=None, keyword=None). Topic is an
+exact key alias; keyword searches keys/JSON values case-insensitively. Category
+alone clears that category. Exact-key deletion returns bool (V1 compatible);
+bulk deletion returns a count. An unfiltered global deletion is rejected.
+Optional save(..., expires_in=seconds) sets a positive finite lifetime. Omit
+or pass None to keep indefinitely (also clears a replaced key's old expiry).
+Expired records, tags and expiry metadata are atomically removed on the next
+store operation, not by a background scheduler. Legacy records never expire.
+Snapshots preserve absolute Unix expiry times; importing drops expired records.
 Inputs: a caller-owned path, a category, a nonblank string key and a strict
 JSON value. Category-only recall returns a key/value mapping. Save replaces
 an existing key; forget returns whether a key was removed. Missing keys
@@ -18,6 +27,8 @@ secure erasure. Keep the file out of Git and in a private local directory.
 """
 
 import json
+import math
+import time
 import os
 from pathlib import Path
 import sys
@@ -99,11 +110,13 @@ class Memory:
             self._validate(data)
         except (ValueError, RecursionError) as exc:
             raise ValueError('Invalid memory store; not overwritten') from exc
+        if self._prune(data):
+            self._write(data)
         return data
 
     @staticmethod
     def _validate(data):
-        if type(data) is not dict or set(data) - {'_tags'} != set(CATEGORIES):
+        if type(data) is not dict or set(data) - {'_tags', '_expires'} != set(CATEGORIES):
             raise ValueError('Invalid memory store categories')
         if any(type(bucket) is not dict for bucket in (data[c] for c in CATEGORIES)):
             raise ValueError('Invalid memory category')
@@ -125,6 +138,32 @@ class Memory:
             for tags in entries.values():
                 if type(tags) is not list or not tags or tags != _tags(tags):
                     raise ValueError('Invalid stored tags')
+
+        expiry = data.get('_expires', {})
+        if type(expiry) is not dict or set(expiry) - set(CATEGORIES):
+            raise ValueError('Invalid expiry categories')
+        for category, entries in expiry.items():
+            if type(entries) is not dict or set(entries) - set(data[category]):
+                raise ValueError('Invalid expiry references')
+            for deadline in entries.values():
+                if (type(deadline) not in (int, float) or deadline <= 0
+                        or deadline > sys.float_info.max or not math.isfinite(deadline)):
+                    raise ValueError('Invalid expiry timestamp')
+
+    @staticmethod
+    def _drop(data, category, key):
+        del data[category][key]
+        for name in ('_tags', '_expires'):
+            Memory._set_metadata(data, name, category, key, None)
+
+    @staticmethod
+    def _prune(data):
+        now = time.time()
+        expired = [(cat, key) for cat, entries in data.get('_expires', {}).items()
+                   for key, deadline in entries.items() if deadline <= now]
+        for cat, key in expired:
+            Memory._drop(data, cat, key)
+        return len(expired)
 
     def _write(self, data):
         self._validate(data)
@@ -148,7 +187,7 @@ class Memory:
         if category not in CATEGORIES:
             raise ValueError('Expected preferences, conversations or tasks')
 
-    def save(self, category, key, value, *, tags=()):
+    def save(self, category, key, value, *, tags=(), expires_in=None):
         self._category(category)
         _validate_key(key)
         raw = _encode(value)
@@ -160,21 +199,35 @@ class Memory:
             raise ValueError('Value is nested too deeply') from exc
         if type(value) is not type(normalized) or value != normalized:
             raise ValueError('Value must round-trip as JSON without conversion')
+        labels = _tags(tags)
+        deadline = None
+        if expires_in is not None:
+            if (type(expires_in) not in (int, float) or expires_in <= 0
+                    or expires_in > sys.float_info.max or not math.isfinite(expires_in)):
+                raise ValueError('Expiry must be positive finite seconds')
+            deadline = time.time() + expires_in
+            if not math.isfinite(deadline) or deadline <= 0:
+                raise ValueError('Expiry timestamp out of range')
         data = self._read()
         data[category][key] = normalized
-        self._set_tags(data, category, key, _tags(tags))
+        self._set_tags(data, category, key, labels)
+        self._set_metadata(data, '_expires', category, key, deadline)
         self._write(data)
 
     @staticmethod
+    def _set_metadata(data, name, category, key, value):
+        if value is not None:
+            data.setdefault(name, {}).setdefault(category, {})[key] = value
+        elif category in data.get(name, {}):
+            data[name][category].pop(key, None)
+            if not data[name][category]:
+                del data[name][category]
+            if not data[name]:
+                del data[name]
+
+    @staticmethod
     def _set_tags(data, category, key, tags):
-        if tags:
-            data.setdefault('_tags', {}).setdefault(category, {})[key] = tags
-        elif category in data.get('_tags', {}):
-            data['_tags'][category].pop(key, None)
-            if not data['_tags'][category]:
-                del data['_tags'][category]
-            if not data['_tags']:
-                del data['_tags']
+        Memory._set_metadata(data, '_tags', category, key, tags or None)
 
     def recall(self, category=None, key=None, *, keyword=None, tags=()):
         if category is not None or key is not None:
@@ -206,16 +259,34 @@ class Memory:
             return bucket(category)
         return {cat: bucket(cat) for cat in CATEGORIES}
 
-    def forget(self, category, key):
-        self._category(category)
-        _validate_key(key)
+    def forget(self, category=None, key=None, *, topic=None, keyword=None):
+        if category is not None:
+            self._category(category)
+        if topic is not None:
+            if key is not None:
+                raise ValueError('Use key or topic, not both')
+            key = topic
+        if key is not None:
+            _validate_key(key)
+        if keyword is not None:
+            if type(keyword) is not str or not keyword.strip():
+                raise ValueError('Keyword must be nonblank text')
+            keyword = keyword.strip().casefold()
+        if category is None and key is None and keyword is None:
+            raise ValueError('A category, topic/key or keyword is required')
         data = self._read()
-        if key not in data[category]:
-            return False
-        del data[category][key]
-        self._set_tags(data, category, key, ())
-        self._write(data)
-        return True
+        selected = [(cat, name) for cat in (CATEGORIES if category is None else (category,))
+                    for name, value in data[cat].items()
+                    if (key is None or name == key) and (
+                        keyword is None or keyword in name.casefold()
+                        or keyword in _encode(value).decode('utf-8').casefold())]
+        for cat, name in selected:
+            self._drop(data, cat, name)
+        if selected:
+            self._write(data)
+        if category is not None and key is not None:
+            return bool(selected)
+        return len(selected)
 
     def export_json(self):
         return _encode(self._read()).decode('utf-8')
@@ -232,6 +303,7 @@ class Memory:
         except (ValueError, RecursionError) as exc:
             raise ValueError('Invalid memory snapshot') from exc
         self._read()  # Do not overwrite a corrupt existing store.
+        self._prune(data)
         self._write(data)
         return sum(len(data[cat]) for cat in CATEGORIES)
 
@@ -331,6 +403,104 @@ def selftest():
                 with self.assertRaises(OSError):
                     self.memory.import_json(self.memory.export_json())
             self.assertEqual(self.path.read_bytes(), before)
+
+        def test_v3_topic_keyword_and_category(self):
+            self.memory.save('tasks', 'Trip', {'city': 'Straße'}, tags=['work'])
+            self.memory.save('conversations', 'Trip', 'train', tags=['travel'])
+            self.memory.save('preferences', 'keep', 'Hindi')
+            self.assertEqual(self.memory.forget(keyword='  STRASSE  '), 1)
+            self.assertEqual(self.memory.forget(topic='Trip'), 1)
+            self.assertEqual(self.memory.forget(topic='Trip'), 0)
+            self.assertEqual(self.memory.recall('preferences'), {'keep': 'Hindi'})
+            self.assertEqual(self.memory.forget('preferences'), 1)
+            self.assertEqual(self.memory.forget('preferences'), 0)
+            self.assertNotIn('_tags', json.loads(self.memory.export_json()))
+
+        def test_v3_combined_filters_and_legacy_bool(self):
+            self.memory.save('tasks', 'a', 'meeting')
+            self.memory.save('conversations', 'a', 'meeting')
+            self.assertIs(self.memory.forget('tasks', 'a', keyword='absent'), False)
+            self.assertIs(self.memory.forget('tasks', topic='a', keyword='MEET'), True)
+            self.assertIs(self.memory.forget('tasks', 'a'), False)
+            self.assertEqual(self.memory.recall('conversations', 'a'), 'meeting')
+
+        def test_v3_invalid_forget_preserves_store(self):
+            self.memory.save('tasks', 'keep', 'yes')
+            before = self.path.read_bytes()
+            for args in ({}, {'category': 'unknown'}, {'keyword': '  '},
+                         {'keyword': 3}, {'topic': ''}, {'topic': []},
+                         {'key': 'x', 'topic': 'y'}):
+                with self.subTest(args=args), self.assertRaises(ValueError):
+                    self.memory.forget(**args)
+                self.assertEqual(self.path.read_bytes(), before)
+
+        def test_v3_expiry_boundary_restart_and_metadata(self):
+            with patch.object(time, 'time', return_value=1000):
+                self.memory.save('tasks', 'short', 'secret', tags=['work'], expires_in=10)
+                self.memory.save('tasks', 'forever', 1)
+                snapshot = self.memory.export_json()
+            with patch.object(time, 'time', return_value=1009):
+                self.assertEqual(Memory(self.path).recall('tasks', 'short'), 'secret')
+            with patch.object(time, 'time', return_value=1010):
+                self.assertEqual(Memory(self.path).recall('tasks'), {'forever': 1})
+                with self.assertRaises(KeyError):
+                    self.memory.recall('tasks', 'short')
+                data = json.loads(self.path.read_text(encoding='utf-8'))
+                self.assertNotIn('_expires', data)
+                self.assertNotIn('_tags', data)
+                self.assertEqual(self.memory.import_json(snapshot), 1)
+                self.assertEqual(self.memory.recall('tasks'), {'forever': 1})
+
+        def test_v3_expiry_roundtrip_and_replacement(self):
+            with patch.object(time, 'time', return_value=1000):
+                self.memory.save('tasks', 'k', 1, expires_in=20)
+                snapshot = self.memory.export_json()
+                other = Memory(self.path.with_name('other.json'))
+                self.assertEqual(other.import_json(snapshot), 1)
+                self.assertEqual(other.export_json(), snapshot)
+                self.assertIs(other.forget('tasks', 'k'), True)
+                self.assertNotIn('_expires', json.loads(other.export_json()))
+                self.memory.save('tasks', 'k', 2)
+            with patch.object(time, 'time', return_value=2000):
+                self.assertEqual(self.memory.recall('tasks', 'k'), 2)
+                self.assertNotIn('_expires', json.loads(self.memory.export_json()))
+
+        def test_v3_invalid_expiry_and_incomplete_metadata(self):
+            self.memory.save('tasks', 'keep', 1)
+            before = self.path.read_bytes()
+            for expiry in (0, -1, True, '10', [], float('nan'), float('inf'), 10 ** 400):
+                with self.subTest(expiry=repr(expiry)), self.assertRaises(ValueError):
+                    self.memory.save('tasks', 'keep', 2, expires_in=expiry)
+                self.assertEqual(self.path.read_bytes(), before)
+            for metadata in ([], {'unknown': {}}, {'tasks': []},
+                             {'tasks': {'missing': 1000}}, {'tasks': {'keep': True}},
+                             {'tasks': {'keep': 'tomorrow'}}, {'tasks': {'keep': -1}}):
+                data = json.loads(before)
+                data['_expires'] = metadata
+                with self.subTest(metadata=metadata), self.assertRaises(ValueError):
+                    self.memory.import_json(json.dumps(data))
+                self.assertEqual(self.path.read_bytes(), before)
+            self.path.write_text('{"tasks":{},"_expires":', encoding='utf-8')
+            broken = self.path.read_bytes()
+            with self.assertRaises(ValueError):
+                self.memory.recall()
+            self.assertEqual(self.path.read_bytes(), broken)
+
+        def test_v3_delete_and_expiry_write_failures(self):
+            with patch.object(time, 'time', return_value=1000):
+                self.memory.save('tasks', 'k', 1, tags=['work'], expires_in=10)
+                before = self.path.read_bytes()
+                with patch.object(os, 'replace', side_effect=OSError('disk failure')):
+                    with self.assertRaises(OSError):
+                        self.memory.forget(keyword='k')
+                self.assertEqual(self.path.read_bytes(), before)
+            with patch.object(time, 'time', return_value=1010):
+                with patch.object(os, 'replace', side_effect=OSError('disk failure')):
+                    with self.assertRaises(OSError):
+                        self.memory.recall()
+                self.assertEqual(self.path.read_bytes(), before)
+                self.assertEqual(list(self.path.parent.iterdir()), [self.path])
+                self.assertEqual(self.memory.recall('tasks'), {})
 
     return unittest.TextTestRunner(verbosity=2).run(
         unittest.defaultTestLoader.loadTestsFromTestCase(MemoryTests)).wasSuccessful()
