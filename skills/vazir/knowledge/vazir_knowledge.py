@@ -1,6 +1,17 @@
 """Index and search local UTF-8 text offline, with line-level citations.
 
 Usage:
+v15 API: quiz(text, limit=5) or quiz(path="notes.md")
+python3 vazir_knowledge.py quiz --text "Water supports life." --limit 5
+Returns [{question, answer, citation}] (CLI: {"quiz": rows}). Blanks one
+whole keyword, keeps the answer separate and cites the physical source line.
+Frequency-ranked full sentences in source order; unfinished tails retained.
+Fences, duplicates, existing blanks and no-context rows skipped. Deterministic
+lexical practice only; punctuation splitting may split abbreviations/decimals.
+Empty input returns []; invalid inputs raise ValueError, I/O raises OSError;
+CLI errors exit nonzero. UTF-8 .txt/.md/.rst, MAX_BYTES; offline stdlib only.
+--test covers normal, messy, incomplete, Unicode, file/CLI and failure paths.
+
   v14 API: bullets(text, limit=5) or bullets(path="notes.md")
   python3 vazir_knowledge.py bullets --path notes.md --limit 5
   Returns [{text, citation}] in source order: frequency-ranked sentences
@@ -1603,6 +1614,7 @@ def _outline_selftest():
 
 
 def selftest():
+    _quiz_selftest()
     _bullets_selftest()
     _outline_selftest()
     _stats_selftest()
@@ -1773,6 +1785,146 @@ def _bullets_selftest():
         assert subprocess.run(cmd + ['--path', str(note)], capture_output=True).returncode != 0
 
 
+def quiz(text=None, limit=5, *, path=None):
+    """Return deterministic {question, answer, citation} fill-in-the-blank rows.
+
+    Rank full sentences by keyword frequency, emit in source order. Blank
+    one whole, non-stopword token occurring once in its sentence; preserve
+    its original spelling in answer. Skip fences, duplicates, existing
+    blanks and sentences without context. Unfinished tails are eligible.
+    Validation/file rules match bullets(); no randomness or network.
+    """
+    # Reuse established validation and bounded UTF-8 file loading semantics.
+    # bullets' display truncation must not affect quiz text or answer spans.
+    bullets(text, limit, path=path)
+    if path is not None:
+        with Path(path).open('rb') as stream:
+            data = stream.read(MAX_BYTES + 1)
+        if len(data) > MAX_BYTES:
+            raise ValueError('file exceeds 2,000,000 bytes')
+        try:
+            text = data.decode('utf-8-sig')
+        except UnicodeDecodeError as error:
+            raise ValueError('document is not valid UTF-8') from error
+    source = Path(path).name if path is not None else '<text>'
+    candidates, seen, fence = [], set(), None
+    for number, line in enumerate(text.removeprefix('\ufeff').splitlines(), 1):
+        line = line.strip()
+        marker = re.match(r'^([\x60]{3,}|~{3,})(.*)$', line)
+        if fence:
+            if marker and marker[1][0] == fence[0] and len(marker[1]) >= len(fence) and not marker[2].strip():
+                fence = None
+            continue
+        if marker:
+            fence = marker[1]
+            continue
+        line = re.sub(r'^#{1,6}\s+|^(?:[-*+] |\d+[.)]\s+)', '', line)
+        for sentence in re.findall(r'[^.!?।॥۔؟]+[.!?।॥۔؟]?', line):
+            sentence = ' '.join(sentence.split())
+            key = unicodedata.normalize('NFKC', sentence).casefold()
+            if key in seen or '____' in sentence:
+                continue
+            seen.add(key)
+            # Scan original characters so NFKC/casefold expansion never
+            # changes the offsets used to remove a word (e.g. Straße).
+            spans, start = [], None
+            for pos, char in enumerate(sentence + ' '):
+                if char.isalnum() or (start is not None and unicodedata.category(char).startswith('M')):
+                    if start is None:
+                        start = pos
+                elif start is not None:
+                    spans.append((start, pos, unicodedata.normalize('NFKC', sentence[start:pos]).casefold()))
+                    start = None
+            frequencies = Counter(term for _, _, term in spans)
+            eligible = [(a, b, term) for a, b, term in spans
+                        if frequencies[term] == 1 and term not in _STOPWORDS
+                        and sum(unicodedata.category(c).startswith('L') for c in term) >= 2]
+            if len(spans) >= 2 and eligible:
+                terms = [t for _, _, t in spans if t not in _STOPWORDS]
+                candidates.append((sentence, terms, eligible, number))
+    counts = Counter(t for _, terms, _, _ in candidates for t in terms)
+    ranked = sorted(range(len(candidates)), key=lambda i: (
+        -sum(counts[t] for t in candidates[i][1]) / len(candidates[i][1]), i))[:limit]
+    rows = []
+    for i in sorted(ranked):
+        sentence, _, eligible, number = candidates[i]
+        a, b, _ = min(eligible, key=lambda span: (-counts[span[2]], span[0]))
+        rows.append({'question': sentence[:a] + '____' + sentence[b:],
+                     'answer': sentence[a:b],
+                     'citation': Passage(source, number, number, '').citation()})
+    return rows
+
+
+def _quiz_selftest():
+    from unittest.mock import patch
+    import subprocess
+    normal = 'Water supports life. Water fills lakes.'
+    rows = quiz(normal)
+    assert rows == [
+        {'question': '____ supports life.', 'answer': 'Water', 'citation': '<text>:1'},
+        {'question': '____ fills lakes.', 'answer': 'Water', 'citation': '<text>:1'}]
+    assert quiz(normal, 1) == rows[:1]
+    assert quiz(normal) == quiz(normal)
+    messy = '\ufeff# Draft\r\n\r\n- Water supports life. Water supports life.\r\nनीति जरूरी है।\n~~~py\nHidden water\n~~~\nunfinished draft'
+    result = quiz(messy, 20)
+    assert [r['citation'] for r in result] == ['<text>:3', '<text>:4', '<text>:8']
+    assert result[-1]['question'] == '____ draft'
+    for sample in ('موسم اچھا ہے۔', 'Straße connects towns.', 'Cafe\u0301 serves tea.', 'Ｗａｔｅｒ supports life.'):
+        row = quiz(sample)[0]
+        assert row['question'].count('____') == 1
+        assert row['question'].replace('____', row['answer']) == sample
+    assert quiz('Water water flows.')[0]['answer'] == 'flows'
+    long = 'Water ' + 'the ' * 100 + 'flows.'
+    row = quiz(long)[0]
+    assert row['question'].replace('____', row['answer']) == long
+    assert len(row['question']) > 160
+    for empty in ('', ' \n\t', '!!! 123', 'the और اور', 'Water', 'water WATER', 'Water ____ flows.', '~~~\nWater flows.'):
+        assert quiz(empty) == []
+    def rejected(**kwargs):
+        try:
+            quiz(**kwargs)
+        except ValueError:
+            return
+        raise AssertionError('invalid quiz input accepted')
+    for bad in (None, 42, b'water', []):
+        rejected(text=bad)
+    for limit in (0, -1, True, 1.5, '2', None):
+        rejected(text='Water flows.', limit=limit)
+    rejected(text='x' * (MAX_BYTES + 1))
+    rejected(text='水' * (MAX_BYTES // 3 + 1))
+    rejected(path=42)
+    with tempfile.TemporaryDirectory() as temp:
+        note = Path(temp) / 'note.MD'
+        note.write_bytes(messy.encode('utf-8'))
+        expected = [dict(r, citation=r['citation'].replace('<text>', 'note.MD')) for r in result]
+        assert quiz(path=note, limit=20) == expected
+        assert quiz(path=str(note), limit=20) == expected
+        rejected(text='Water flows.', path=note)
+        for invalid in (Path(temp), Path(temp) / 'missing.txt', Path(temp) / 'note.csv'):
+            rejected(path=invalid)
+        with patch.object(Path, 'is_symlink', return_value=True):
+            rejected(path=note)
+        with patch.object(Path, 'open', side_effect=OSError('denied')):
+            try:
+                quiz(path=note)
+            except OSError:
+                pass
+            else:
+                raise AssertionError('quiz swallowed I/O failure')
+        cmd = [sys.executable, str(Path(__file__).resolve()), 'quiz']
+        for args, expected in ((['--text', normal], rows), (['--path', str(note), '--limit', '20'], expected)):
+            run = subprocess.run(cmd + args, capture_output=True, check=True, timeout=10)
+            assert json.loads(run.stdout) == {'quiz': expected}
+        for args in ([], ['--text', 'x', '--path', str(note)], ['--text', 'x', '--limit', '0'], ['--path', str(Path(temp) / 'missing.txt')]):
+            assert subprocess.run(cmd + args, capture_output=True, timeout=10).returncode != 0
+        for data in (b'\xff', b'x' * (MAX_BYTES + 1)):
+            note.write_bytes(data)
+            rejected(path=note)
+        assert subprocess.run(cmd + ['--path', str(note)], capture_output=True, timeout=10).returncode != 0
+        note.write_text('', encoding='utf-8')
+        assert quiz(path=note) == []
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--test', action='store_true')
@@ -1833,6 +1985,11 @@ def main():
     metrics_source = metrics.add_mutually_exclusive_group(required=True)
     metrics_source.add_argument('--text')
     metrics_source.add_argument('--path')
+    practice = commands.add_parser('quiz')
+    quiz_source = practice.add_mutually_exclusive_group(required=True)
+    quiz_source.add_argument('--text')
+    quiz_source.add_argument('--path')
+    practice.add_argument('--limit', type=int, default=5)
     points = commands.add_parser('bullets')
     point_source = points.add_mutually_exclusive_group(required=True)
     point_source.add_argument('--text')
@@ -1845,6 +2002,12 @@ def main():
     args = parser.parse_args()
     if args.test:
         selftest()
+    elif args.command == 'quiz':
+        try:
+            result = quiz(args.text, args.limit, path=args.path)
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
+        print(json.dumps({'quiz': result}, ensure_ascii=True))
     elif args.command in ('bullets', 'outline'):
         try:
             result = (bullets(args.text, args.limit, path=args.path)
