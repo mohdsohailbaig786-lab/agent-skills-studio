@@ -1,6 +1,16 @@
 """Index and search local UTF-8 text offline, with line-level citations.
 
 Usage:
+  v14 API: bullets(text, limit=5) or bullets(path="notes.md")
+  python3 vazir_knowledge.py bullets --path notes.md --limit 5
+  Returns [{text, citation}] in source order: frequency-ranked sentences
+  and short heading-like lines. Each point cites its physical source line.
+  Display capped at 160 characters with ellipsis; duplicate points and
+  fenced code skipped. Unfinished tails retained. Lexical extraction only;
+  abbreviations/decimals may split early. Empty input returns []; invalid
+  input raises ValueError, file I/O raises OSError, CLI exits nonzero.
+  UTF-8 .txt/.md/.rst, MAX_BYTES bound; offline stdlib. --test covers errors.
+
   v13 API: outline(text) or outline(path="notes.md")
   python3 vazir_knowledge.py outline --path notes.md
   Returns flat heading, level and citation rows (CLI: {"outline": rows}).
@@ -1593,6 +1603,8 @@ def _outline_selftest():
 
 
 def selftest():
+    _bullets_selftest()
+    _outline_selftest()
     _stats_selftest()
     _compare_selftest()
     _highlights_selftest()
@@ -1643,6 +1655,122 @@ def selftest():
         else:
             raise AssertionError('invalid limit accepted')
     print('PASS: Vazir knowledge selftests')
+
+
+
+def bullets(text=None, limit=5, *, path=None):
+    """Return short extractive points with physical source-line citations."""
+    if type(limit) is not int or limit < 1:
+        raise ValueError('limit must be a positive integer')
+    if (text is None) == (path is None):
+        raise ValueError('supply exactly one of text or path')
+    if path is not None:
+        if not isinstance(path, (str, Path)):
+            raise ValueError('path must be a string or Path')
+        document = Path(path)
+        if document.is_symlink() or document.suffix.lower() not in SUFFIXES:
+            raise ValueError('expected a regular .txt/.md/.rst document')
+        if not document.is_file():
+            raise ValueError('document does not exist or is not a regular file')
+        with document.open('rb') as stream:
+            data = stream.read(MAX_BYTES + 1)
+        if len(data) > MAX_BYTES:
+            raise ValueError('file exceeds 2,000,000 bytes')
+        try:
+            text = data.decode('utf-8-sig')
+        except UnicodeDecodeError as error:
+            raise ValueError('document is not valid UTF-8') from error
+    if not isinstance(text, str):
+        raise ValueError('text must be a string')
+    if len(text) > MAX_BYTES or len(text.encode('utf-8', errors='replace')) > MAX_BYTES:
+        raise ValueError('text exceeds 2,000,000 bytes')
+    source = Path(path).name if path is not None else '<text>'
+    candidates, seen, fence = [], set(), None
+    for number, line in enumerate(text.removeprefix('\ufeff').splitlines(), 1):
+        line = line.strip()
+        marker = re.match(r'^([`]{3,}|~{3,})(.*)$', line)
+        if fence:
+            if marker and marker[1][0] == fence[0] and len(marker[1]) >= len(fence) and not marker[2].strip():
+                fence = None
+            continue
+        if marker:
+            fence = marker[1]
+            continue
+        line = re.sub(r'^#{1,6}\s+|^(?:[-*+] |\d+[.)]\s+)', '', line)
+        line = re.sub(r'\s+#+\s*$', '', line)
+        for sentence in re.findall(r'[^.!?।॥۔؟]+[.!?।॥۔؟]?', line):
+            sentence = ' '.join(sentence.split())
+            terms = [t for t in tokens(sentence) if t not in _STOPWORDS
+                     and sum(unicodedata.category(c).startswith('L') for c in t) >= 2]
+            if len(sentence) > 160:
+                sentence = sentence[:157].rsplit(' ', 1)[0].rstrip() + '...'
+            key = unicodedata.normalize('NFKC', sentence).casefold()
+            if terms and key not in seen:
+                seen.add(key)
+                candidates.append((sentence, terms, number))
+    counts = Counter(t for _, terms, _ in candidates for t in terms)
+    ranked = sorted(range(len(candidates)), key=lambda i: (
+        -sum(counts[t] for t in candidates[i][1]) / len(candidates[i][1]), i))[:limit]
+    return [{'text': candidates[i][0],
+             'citation': Passage(source, candidates[i][2], candidates[i][2], '').citation()}
+            for i in sorted(ranked)]
+
+
+def _bullets_selftest():
+    import subprocess
+    from unittest.mock import patch
+    assert bullets('Cats nap. Water matters. Water flows.', 2) == [
+        {'text': 'Water matters.', 'citation': '<text>:1'},
+        {'text': 'Water flows.', 'citation': '<text>:1'}]
+    messy = '\ufeff# Plan\r\n\r\n- Water matters! Water matters!\r\nनीति जरूरी है।\n~~~py\nHidden water\n~~~\nunfinished draft'
+    rows = bullets(messy, 20)
+    assert [r['text'] for r in rows] == ['Plan', 'Water matters!', 'नीति जरूरी है।', 'unfinished draft']
+    assert [r['citation'] for r in rows] == ['<text>:1', '<text>:3', '<text>:4', '<text>:8']
+    assert bullets('موسم اچھا ہے۔')[0]['text'] == 'موسم اچھا ہے۔'
+    assert bullets('Draft\n~~~\nhidden') == [{'text': 'Draft', 'citation': '<text>:1'}]
+    assert bullets('water ' * 100)[0]['text'].endswith('...')
+    assert len(bullets('water ' * 100)[0]['text']) <= 160
+    for empty in ('', ' \n\t', '!!! 123', 'the और اور'):
+        assert bullets(empty) == []
+    def rejected(**kwargs):
+        try:
+            bullets(**kwargs)
+        except ValueError:
+            return
+        raise AssertionError('invalid bullets input accepted')
+    for bad in (None, 42, b'water', []):
+        rejected(text=bad)
+    for limit in (0, -1, True, 1.5, '2', None):
+        rejected(text='water', limit=limit)
+    rejected(text='x' * (MAX_BYTES + 1))
+    rejected(text='水' * (MAX_BYTES // 3 + 1))
+    rejected(path=42)
+    with tempfile.TemporaryDirectory() as temp:
+        note = Path(temp) / 'note.md'
+        note.write_text(messy, encoding='utf-8')
+        assert bullets(path=note, limit=20) == [dict(r, citation=r['citation'].replace('<text>', 'note.md')) for r in rows]
+        rejected(text='water', path=note)
+        rejected(path=Path(temp))
+        rejected(path=Path(temp) / 'missing.txt')
+        rejected(path=Path(temp) / 'note.csv')
+        with patch.object(Path, 'is_symlink', return_value=True):
+            rejected(path=note)
+        with patch.object(Path, 'open', side_effect=OSError('denied')):
+            try:
+                bullets(path=note)
+            except OSError:
+                pass
+            else:
+                raise AssertionError('bullets swallowed I/O failure')
+        cmd = [sys.executable, str(Path(__file__).resolve()), 'bullets']
+        result = subprocess.run(cmd + ['--text', 'Water flows.'], capture_output=True, check=True)
+        assert json.loads(result.stdout) == {'bullets': bullets('Water flows.')}
+        for args in ([], ['--text', 'x', '--path', str(note)], ['--text', 'x', '--limit', '0']):
+            assert subprocess.run(cmd + args, capture_output=True).returncode != 0
+        for data in (b'\xff', b'x' * (MAX_BYTES + 1)):
+            note.write_bytes(data)
+            rejected(path=note)
+        assert subprocess.run(cmd + ['--path', str(note)], capture_output=True).returncode != 0
 
 
 def main():
@@ -1705,9 +1833,25 @@ def main():
     metrics_source = metrics.add_mutually_exclusive_group(required=True)
     metrics_source.add_argument('--text')
     metrics_source.add_argument('--path')
+    points = commands.add_parser('bullets')
+    point_source = points.add_mutually_exclusive_group(required=True)
+    point_source.add_argument('--text')
+    point_source.add_argument('--path')
+    points.add_argument('--limit', type=int, default=5)
+    headings = commands.add_parser('outline')
+    heading_source = headings.add_mutually_exclusive_group(required=True)
+    heading_source.add_argument('--text')
+    heading_source.add_argument('--path')
     args = parser.parse_args()
     if args.test:
         selftest()
+    elif args.command in ('bullets', 'outline'):
+        try:
+            result = (bullets(args.text, args.limit, path=args.path)
+                      if args.command == 'bullets' else outline(args.text, path=args.path))
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
+        print(json.dumps({args.command: result}, ensure_ascii=True))
     elif args.command == 'stats':
         try:
             result = stats(args.text, path=args.path)
