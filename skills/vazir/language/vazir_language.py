@@ -27,6 +27,12 @@ heuristic, not calibrated; unknown/ambiguous input returns unknown/0.0.
 Urdu-script identifies Arabic-script text, not Urdu versus Arabic/Persian.
 Roman Urdu/Hindi are grouped; short, mixed or unseen vocabulary is unreliable.
 Default detect_language(text) and analyze retain their legacy string hints.
+V13 adds opt-in simplify(text) and CLI simplify "Utilize this purchase".
+Returns "Use this buy" (CLI: JSON string). Four explicit English words only:
+utilize -> use, purchase -> buy, approximately -> about, sufficient -> enough.
+Roman Urdu/Urdu and unknown words are not guessed or translated. Case and
+formatting are kept; empty input returns ''; non-strings raise TypeError.
+Offline stdlib-only; all previous APIs and Vazir routing remain unchanged.
 V12 adds opt-in fix_typos(text) and CLI fix-typos "teh tehk recieve".
 Returns "the theek receive" (CLI: JSON string). Small explicit allowlist only;
 unknown Roman Urdu words are not guessed. Ambiguous teh means English the.
@@ -66,6 +72,48 @@ from collections import Counter
 import json
 import re
 import unicodedata as ud
+
+
+def simplify(text):
+    """Replace only four explicit English words with easier words.
+
+    Example: simplify('Utilize this purchase') == 'Use this buy'.
+    Returns a string; empty input stays empty; non-strings raise TypeError.
+    Offline stdlib only. Unknown words, Roman Urdu and Urdu stay unchanged.
+    No translation, stemming or guessing: utilize/use, purchase/buy,
+    approximately/about and sufficient/enough are the entire allowlist.
+    Lower/title/upper case and formatting are retained; mixed case, URLs,
+    emails, paths, domains, identifiers and joined words are left alone.
+    This is opt-in and never changes analyze() or Vazir routing.
+    """
+    if not isinstance(text, str):
+        raise TypeError('text must be a string')
+    replacements = {
+        'utilize': 'use', 'purchase': 'buy',
+        'approximately': 'about', 'sufficient': 'enough',
+    }
+    pattern = re.compile(
+        r'(?:[A-Za-z][A-Za-z0-9+.-]*://|www\.)[^\s]+'
+        r'|[\w.+-]+@[\w.-]+\.[\w-]+'
+        r'|[\w./\\:-]*[/\\][\w./\\:-]*'
+        r'|(?:[\w-]+\.)+[A-Za-z]{2,}(?:[/?#][^\s]*)?'
+        r"|[\w\u0300-\u036f\u0900-\u097f\u0600-\u06ff]+(?:['’-][\w]+)*"
+    )
+
+    def replace(match):
+        word = match.group()
+        easy = replacements.get(word.lower())
+        if easy is None:
+            return word
+        if word.islower():
+            return easy
+        if word.isupper():
+            return easy.upper()
+        if word.istitle():
+            return easy.capitalize()
+        return word
+
+    return pattern.sub(replace, text)
 
 
 def fix_typos(text):
@@ -656,6 +704,43 @@ def search(query, documents):
 
 
 def selftest():
+    # V13: normal, messy, incomplete, unchanged-language and failure paths.
+    simplify_cases = (
+        ('utilize purchase approximately sufficient', 'use buy about enough'),
+        ('Utilize PURCHASE! Approximately Sufficient.', 'Use BUY! About Enough.'),
+        ('  utilize,\t purchase?!\n', '  use,\t buy?!\n'),
+        ('aap mujhe paani dein, kya haal hai?', 'aap mujhe paani dein, kya haal hai?'),
+        ('یہ کافی ہے، پانی خریدیں۔', 'یہ کافی ہے، پانی خریدیں۔'),
+        ('aap utilize karo؛ یہ purchase ہے', 'aap use karo؛ یہ buy ہے'),
+        ('', ''), ('utili purch...', 'utili purch...'),
+        ('xyz sesquipedalian purchases utilized', 'xyz sesquipedalian purchases utilized'),
+        ('uTiLiZe pUrChAsE', 'uTiLiZe pUrChAsE'),
+        ('purchase_id utilize2 repurchase pre-utilize purchase\'s',
+         'purchase_id utilize2 repurchase pre-utilize purchase\'s'),
+        ('utilizeپانی پانیpurchase utilize\u0301', 'utilizeپانی پانیpurchase utilize\u0301'),
+        ('https://example.invalid/purchase purchase@example.invalid /tmp/utilize',
+         'https://example.invalid/purchase purchase@example.invalid /tmp/utilize'),
+        ('www.purchase.invalid utilize.invalid C:\\purchase',
+         'www.purchase.invalid utilize.invalid C:\\purchase'),
+        ('🙂 purchase ۱۲۳، sufficient!', '🙂 buy ۱۲۳، enough!'),
+    )
+    preserved = (analyze, transliterate, romanize, detect_intent,
+                 detect_sentiment, sentiment_score, detect_language,
+                 clean_text, redact, tone_check, fix_typos)
+    for text, expected in simplify_cases:
+        before = [fn(text) for fn in preserved]
+        template_before = fill_template('Hi {name}', {'name': text})
+        assert simplify(text) == expected, (text, simplify(text))
+        assert simplify(simplify(text)) == expected
+        assert [fn(text) for fn in preserved] == before
+        assert fill_template('Hi {name}', {'name': text}) == template_before
+    for bad in (None, 1, True, 1.5, b'purchase', [], {}):
+        try:
+            simplify(bad)
+        except TypeError:
+            pass
+        else:
+            raise AssertionError('simplify must reject non-strings')
     # V12: opt-in typo fixes; normal, messy, incomplete and failure paths.
     typo_cases = (
         ('teh tehk recieve', 'the theek receive'),
@@ -1002,7 +1087,7 @@ def selftest():
                 raise AssertionError('invalid V2 input did not fail')
     import contextlib
     import io
-    for args in (['fix-typos'], ['fix-typos', 'a', 'b'], ['fill-template'], ['fill-template', '{name}', '{}'], ['fill-template', '{name', '{}'], ['fill-template', 'x', '[]'], ['fill-template', 'x', 'bad json'], [], ['romanize'], ['romanize', 'a', 'b'], ['intent'], ['transliterate'], ['sentiment'], ['sentiment', 'a', 'b'], ['unknown'], ['redact'], ['redact', 'a', 'b'], ['tone-check'], ['tone-check', 'a', 'b']):
+    for args in (['simplify'], ['simplify', 'a', 'b'], ['fix-typos'], ['fix-typos', 'a', 'b'], ['fill-template'], ['fill-template', '{name}', '{}'], ['fill-template', '{name', '{}'], ['fill-template', 'x', '[]'], ['fill-template', 'x', 'bad json'], [], ['romanize'], ['romanize', 'a', 'b'], ['intent'], ['transliterate'], ['sentiment'], ['sentiment', 'a', 'b'], ['unknown'], ['redact'], ['redact', 'a', 'b'], ['tone-check'], ['tone-check', 'a', 'b']):
         with contextlib.redirect_stderr(io.StringIO()):
             try:
                 main(args)
@@ -1010,7 +1095,9 @@ def selftest():
                 assert exc.code != 0
             else:
                 raise AssertionError('invalid CLI did not fail')
-    for args, expected in ((['fix-typos', 'teh tehk recieve'], 'the theek receive'),
+    for args, expected in ((['simplify', 'Utilize this purchase'], 'Use this buy'),
+                           (['simplify', ''], ''),
+                           (['fix-typos', 'teh tehk recieve'], 'the theek receive'),
                            (['fix-typos', ''], ''),
                            (['fill-template', 'Hi {name}', '{"name":"Sana","extra":1}'], 'Hi Sana'),
                            (['tone-check', 'aap'], 'formal'),
@@ -1029,14 +1116,14 @@ def selftest():
             main(args)
         assert json.loads(output.getvalue()) == expected
     assert analyze('achha')['sentiment'] == 'positive'
-    print('Vazir language v12 selftests PASS')
+    print('Vazir language v13 selftests PASS')
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--test', action='store_true')
     sub = parser.add_subparsers(dest='command')
-    for name in ('analyze', 'romanize', 'transliterate', 'intent', 'sentiment', 'detect-language', 'redact', 'tone-check', 'fix-typos'):
+    for name in ('analyze', 'romanize', 'transliterate', 'intent', 'sentiment', 'detect-language', 'redact', 'tone-check', 'fix-typos', 'simplify'):
         sub.add_parser(name).add_argument('text')
     fill = sub.add_parser('fill-template')
     fill.add_argument('template')
@@ -1065,6 +1152,8 @@ def main(argv=None):
         result = detect_sentiment(args.text)
     elif args.command == 'detect-language':
         result = detect_language(args.text, with_confidence=True)
+    elif args.command == 'simplify':
+        result = simplify(args.text)
     elif args.command == 'fix-typos':
         result = fix_typos(args.text)
     elif args.command == 'tone-check':
