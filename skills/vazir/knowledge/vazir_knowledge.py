@@ -1,6 +1,9 @@
 """Index and search local UTF-8 text offline, with line-level citations.
 
 Usage:
+  v8 API: glossary("Term: definition", limit=50) or glossary(path="notes.md")
+  python3 vazir_knowledge.py glossary --text "जल: पानी" --limit 50
+  Glossary returns [{term, definition}]; line-based, no inferred definitions.
   v7 folder API: index = build_index('./notes')
   index.search('refunds'); index.answer('refunds?'); index.summarize(limit=3)
   python3 vazir_knowledge.py folder ./notes answer --query 'refunds?' --limit 3
@@ -763,7 +766,143 @@ def _folder_selftest():
             assert broken.warnings and not broken.summarize()['sentences']
 
 
+
+def glossary(text=None, limit=50, *, path=None):
+    """Extract explicit Term: definition lines in Hindi, Urdu or English.
+
+    Supply text OR path= to one UTF-8 .txt/.md/.rst document, MAX_BYTES max.
+    Return a source-ordered list of {term, definition} dictionaries (up to
+    limit). ASCII/fullwidth colons are accepted; optional Markdown bullets
+    and emphasis around terms are removed. Exact duplicate pairs are omitted.
+    Blank/incomplete/non-definition lines are skipped; unfinished definitions
+    are retained, without inference, translation or multiline continuation.
+    Invalid arguments/documents raise ValueError; I/O errors remain OSError.
+    Offline, stdlib only. This is a line-pattern heuristic, not semantic NLP:
+    ordinary label/value lines may also be extracted. No folder expansion.
+    """
+    if type(limit) is not int or limit < 1:
+        raise ValueError('limit must be a positive integer')
+    if (text is None) == (path is None):
+        raise ValueError('supply exactly one of text or path')
+    if path is not None:
+        if not isinstance(path, (str, Path)):
+            raise ValueError('path must be a string or Path')
+        document = Path(path)
+        if document.is_symlink() or document.suffix.lower() not in SUFFIXES:
+            raise ValueError('expected a regular .txt/.md/.rst document')
+        if not document.is_file():
+            raise ValueError('document does not exist or is not a regular file')
+        with document.open('rb') as stream:
+            data = stream.read(MAX_BYTES + 1)
+        if len(data) > MAX_BYTES:
+            raise ValueError('file exceeds 2,000,000 bytes')
+        try:
+            text = data.decode('utf-8-sig')
+        except UnicodeDecodeError as error:
+            raise ValueError('document is not valid UTF-8') from error
+    if not isinstance(text, str):
+        raise ValueError('text must be a string')
+    if len(text) > MAX_BYTES or len(text.encode('utf-8', errors='replace')) > MAX_BYTES:
+        raise ValueError('text exceeds 2,000,000 bytes')
+    result, seen = [], set()
+    for line in text.lstrip('\ufeff').splitlines():
+        line = line.strip()
+        if line.startswith(('- ', '* ', '+ ', '• ')):
+            line = line[2:].strip()
+        positions = [pos for sep in (':', '：')
+                     if (pos := line.find(sep)) >= 0]
+        if not positions:
+            continue
+        pos = min(positions)
+        term = line[:pos].strip().strip('*_').strip()
+        definition = line[pos + 1:].strip()
+        pair = (term, definition)
+        if (not term or not definition or len(term) > 120
+                or not any(char.isalpha() for char in term)
+                or term.casefold() in {'http', 'https', 'ftp'}
+                or definition.startswith('//') or pair in seen):
+            continue
+        seen.add(pair)
+        result.append({'term': term, 'definition': definition})
+        if len(result) == limit:
+            break
+    return result
+
+
+def _glossary_selftest():
+    from unittest.mock import patch
+    assert glossary('API: Application programming interface') == [
+        {'term': 'API', 'definition': 'Application programming interface'}]
+    messy = ('\ufeff  - **जल** ： पानी।\r\n'
+             '* علم: جاننا\nAPI: first: second\nAPI: first: second\n'
+             'missing colon\nEmpty:   \n: missing term\n12:30\n'
+             'https://example.invalid\nTail: unfinished')
+    expected = [{'term': 'जल', 'definition': 'पानी।'},
+                {'term': 'علم', 'definition': 'جاننا'},
+                {'term': 'API', 'definition': 'first: second'},
+                {'term': 'Tail', 'definition': 'unfinished'}]
+    assert glossary(messy) == expected
+    assert glossary(messy, 2) == expected[:2]
+    assert glossary('Same: one\nSame: two') == [
+        {'term': 'Same', 'definition': 'one'},
+        {'term': 'Same', 'definition': 'two'}]
+    for empty in ('', '   ', 'Term:', ': definition', 'अधूरा', 'نامکمل'):
+        assert glossary(empty) == []
+    for bad in (0, -1, True, 1.5, '2', None):
+        try:
+            glossary('Term: definition', bad)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('invalid glossary limit accepted')
+    for bad in (None, 42, b'text', [], 'x' * (MAX_BYTES + 1),
+                '水' * (MAX_BYTES // 3 + 1)):
+        try:
+            glossary(bad)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('invalid glossary text accepted')
+    with tempfile.TemporaryDirectory() as temp:
+        root = Path(temp)
+        note = root / 'note.MD'
+        note.write_bytes(messy.encode('utf-8'))
+        assert glossary(path=note) == expected
+        for kwargs in ({}, {'path': 42}, {'text': 'x', 'path': note},
+                       {'path': root}, {'path': root / 'missing.txt'},
+                       {'path': root / 'note.csv'}):
+            try:
+                glossary(**kwargs)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError('invalid glossary source accepted')
+        with patch.object(Path, 'open', side_effect=OSError('denied')):
+            try:
+                glossary(path=note)
+            except OSError:
+                pass
+            else:
+                raise AssertionError('glossary swallowed I/O error')
+        with patch.object(Path, 'is_symlink', return_value=True):
+            try:
+                glossary(path=note)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError('glossary accepted symlink')
+        for data in (b'\xff', b'x' * (MAX_BYTES + 1)):
+            note.write_bytes(data)
+            try:
+                glossary(path=note)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError('invalid glossary document accepted')
+
+
 def selftest():
+    _glossary_selftest()
     _folder_selftest()
     _answer_selftest()
     _brief_selftest()
@@ -845,9 +984,20 @@ def main():
     folder.add_argument('operation', choices=('search', 'answer', 'summarize'))
     folder.add_argument('--query', default='')
     folder.add_argument('--limit', type=int, default=3)
+    terms = commands.add_parser('glossary')
+    term_source = terms.add_mutually_exclusive_group(required=True)
+    term_source.add_argument('--text')
+    term_source.add_argument('--path')
+    terms.add_argument('--limit', type=int, default=50)
     args = parser.parse_args()
     if args.test:
         selftest()
+    elif args.command == 'glossary':
+        try:
+            result = glossary(args.text, args.limit, path=args.path)
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
+        print(json.dumps({'glossary': result}, ensure_ascii=True))
     elif args.command == 'folder':
         try:
             index = build_index(args.path)
