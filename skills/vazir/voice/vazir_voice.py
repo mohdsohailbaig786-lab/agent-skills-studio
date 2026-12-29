@@ -1,26 +1,38 @@
 """Offline, approximate Hindi/Hinglish/English phoneme tokens and audible WAV cues.
 
+
   python3 vazir_voice.py tokens "Hello नमस्ते"
   python3 vazir_voice.py wav "Hello नमस्ते" greeting.wav
+  python3 vazir_voice.py wav "السلام علیکم" greeting.wav --voice ur
+  python3 vazir_voice.py wav "Hello" cues.wav --tones
   python3 vazir_voice.py --test
 
+
 Input is Unicode text (at most 1,000 characters before and after normalization).
-Tokens are JSON on stdout; WAV is mono 16-bit PCM at 16 kHz. This is a tone
-rendering of spelling-based tokens, not intelligible speech or recognition.
+Tokens are JSON on stdout. WAV uses optional offline eSpeak NG speech with
+Hindi (hi), Urdu (ur), or English (en); auto detects script, not language.
+Use --voice hi for Roman Hindi or --voice ur for Roman Urdu. If the engine
+is unavailable or fails, use the original mono 16-bit PCM tones at 16 kHz
+using approximate Roman cues for Urdu script. --tones forces v1. No recognition.
 Unsupported characters are boundaries; empty/tokenless input raises ValueError.
 Non-string input raises TypeError. CLI errors exit nonzero; WAV files are never
-overwritten. Python standard library only; no network, models or audio device.
+overwritten. No network, models or audio device. The Python API defaults
+to v1 tones; pass voice="auto", "hi", "ur", or "en" to opt into speech.
 """
+
 
 import argparse
 import io
 import json
 import math
 import re
+import shutil
 import struct
+import subprocess
 import unicodedata
 import wave
 from pathlib import Path
+
 
 CONSONANTS = dict(zip('कखगघङचछजझञटठडढणतथदधनपफबभमयरलवशषसह',
                       'k kh g gh ng ch chh j jh ny tt tth dd ddh nn t th d dh n p ph b bh m y r l v sh ssh s h'.split()))
@@ -36,8 +48,9 @@ RATE = 16000
 LIMIT = 1000
 
 
-def tokenize(text):
-    """Return spelling cues separated by <gap>; pronunciation is approximate."""
+
+
+def _normalize(text):
     if not isinstance(text, str):
         raise TypeError('text must be str')
     if len(text) > LIMIT:
@@ -45,6 +58,12 @@ def tokenize(text):
     text = unicodedata.normalize('NFKC', text).lower()
     if len(text) > LIMIT:
         raise ValueError('normalized text exceeds 1,000 characters')
+    return text
+
+
+def tokenize(text):
+    """Return spelling cues separated by <gap>; pronunciation is approximate."""
+    text = _normalize(text)
     out, i = [], 0
     while i < len(text):
         ch = text[i]
@@ -81,8 +100,21 @@ def tokenize(text):
     return out
 
 
-def synthesize(text):
+
+
+URDU_CUES = str.maketrans(dict(zip(
+    'اآبپتٹثجچحخدڈذرڑزژسشصضطظعغفقکگلمنںوہھءییےئؤةك',
+    'a aa b p t tt s j ch h kh d dd z r rr z zh s sh s z t z a gh f q k g l m n n o h h a y y e y o h k'.split(),
+)))
+
+
+def synthesize(text, *, voice=None):
     """Return WAV bytes without touching disk; invalid input fails before rendering."""
+    if voice is not None:
+        speech = _speech(text, voice)
+        if speech is not None:
+            return speech
+        text = _normalize(text).translate(URDU_CUES)
     tokens = tokenize(text)
     bank = {}
     for token in dict.fromkeys(tokens):
@@ -106,15 +138,58 @@ def synthesize(text):
     return output.getvalue()
 
 
-def write_wav(text, path):
+
+
+def _speech(text, voice):
+    text = _normalize(text)
+    if voice not in ('auto', 'hi', 'ur', 'en'):
+        raise ValueError('voice must be auto, hi, ur, or en')
+    if not any(char.isalpha() for char in text):
+        raise ValueError('no supported text tokens')
+    if voice == 'auto':
+        if re.search(r'[؀-ۿ]', text):
+            voice = 'ur'
+        elif re.search(r'[ऀ-ॿ]', text):
+            voice = 'hi'
+        else:
+            voice = 'en'
+    engine = shutil.which('espeak-ng')
+    if engine is None:
+        return None
+    try:
+        result = subprocess.run(
+            [engine, '-v', voice, '--stdout', '--stdin'],
+            input=text.encode('utf-8'), stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL, check=True, timeout=15,
+        )
+        # eSpeak streams a WAV with placeholder lengths; write a finite header.
+        with wave.open(io.BytesIO(result.stdout), 'rb') as source:
+            frames = source.readframes(len(result.stdout) // source.getsampwidth())
+            params = source.getparams()
+        if not frames or len(frames) % (params.nchannels * params.sampwidth):
+            return None
+        output = io.BytesIO()
+        with wave.open(output, 'wb') as wav:
+            wav.setparams(params)
+            wav.writeframes(frames)
+        return output.getvalue()
+    except (OSError, subprocess.SubprocessError, wave.Error, EOFError, ValueError):
+        return None
+
+
+def write_wav(text, path, *, voice=None):
     """Write WAV to a new file, never replacing an existing path."""
-    data = synthesize(text)
+    data = synthesize(text, voice=voice)
     with Path(path).open('xb') as output:
         output.write(data)
 
 
+
+
 def selftest():
     from tempfile import TemporaryDirectory
+    from unittest.mock import patch
+
 
     assert tokenize('Hello नमस्ते') == 'h e l o <gap> n a m a s t e'.split()
     assert tokenize('  ＫＹＡ??  है 🙂 ') == ['k', 'y', 'aa', '<gap>', 'h', 'ai']
@@ -136,6 +211,21 @@ def selftest():
             pass
         else:
             raise AssertionError('expected input rejection')
+    with patch.object(shutil, 'which', return_value=None), patch.object(subprocess, 'run') as run:
+        assert synthesize('a क्', voice='auto') == data
+        run.assert_not_called()
+        assert synthesize('سلام', voice='ur') == synthesize('slam')
+    with patch.object(shutil, 'which', return_value='/mock/espeak-ng'), patch.object(subprocess, 'run') as run:
+        run.return_value.stdout = data
+        for text, choice, expected in [('नमस्ते', 'auto', 'hi'), ('سلام', 'auto', 'ur'),
+                                       ('Hello', 'auto', 'en'), ('salaam', 'ur', 'ur')]:
+            assert synthesize(text, voice=choice) == data
+            assert run.call_args.args[0] == ['/mock/espeak-ng', '-v', expected, '--stdout', '--stdin']
+            assert run.call_args.kwargs['input'] == text.lower().encode('utf-8')
+        run.return_value.stdout = b'invalid wav'
+        assert synthesize('a क्', voice='hi') == data
+        run.side_effect = subprocess.TimeoutExpired('espeak-ng', 15)
+        assert synthesize('a क्', voice='hi') == data
     with TemporaryDirectory() as directory:
         path = Path(directory) / 'test.wav'
         write_wav('a क्', path)
@@ -149,6 +239,8 @@ def selftest():
     print('vazir_voice: PASS')
 
 
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--test', action='store_true')
@@ -157,6 +249,9 @@ def main():
     wav = commands.add_parser('wav')
     wav.add_argument('text')
     wav.add_argument('path')
+    mode = wav.add_mutually_exclusive_group()
+    mode.add_argument('--voice', choices=('auto', 'hi', 'ur', 'en'), default='auto')
+    mode.add_argument('--tones', action='store_true')
     args = parser.parse_args()
     if args.test and args.command is None:
         selftest()
@@ -167,9 +262,11 @@ def main():
         if args.command == 'tokens':
             print(json.dumps(tokenize(args.text)))
         else:
-            write_wav(args.text, args.path)
+            write_wav(args.text, args.path, voice=None if args.tones else args.voice)
     except (ValueError, OSError) as exc:
         parser.error(str(exc))
+
+
 
 
 if __name__ == '__main__':
