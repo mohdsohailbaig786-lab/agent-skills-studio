@@ -1,3 +1,4 @@
+<!-- Open Source Collection source: https://github.com/anthropics/skills ; credit: Anthropic and contributors ; upstream: 2c5958ecac7cee2b583967a2c4981d0f4a75c579 ; Apache-2.0 notice: see ANTHROPIC_APACHE_LICENSE.txt. Existing batch records retain their original provenance. -->
 # Toofan batches
 
 ## Batch 1 — Web research utilities
@@ -130,3 +131,27 @@ All six use the Python standard library, accept UTF-8 stdin and emit JSON. Run `
 Duplicate review: compared the Toofan batches 1–6 inventory and Signal Desk’s root, SKILLS.md and SKILLS-2.md.
 
 Validation: see the repository Skill selftests workflow for the run covering all six modules.
+
+
+## Open Source Collection
+
+Source: https://github.com/anthropics/skills ; credit: Anthropic and upstream contributors.
+Upstream commit: 2c5958ecac7cee2b583967a2c4981d0f4a75c579. License notice: Apache-2.0, AS IS, without warranties; full terms in [ANTHROPIC_APACHE_LICENSE.txt](ANTHROPIC_APACHE_LICENSE.txt). Rechecked both upstream skills/xlsx/LICENSE.txt and skills/pdf/LICENSE.txt at this commit on 2026-12-29.
+
+- [xlsx_cached_errors](xlsx_cached_errors.py) — Compact single-file rewrite of the error-inventory concept in [xlsx/scripts/recalc.py](https://github.com/anthropics/skills/blob/2c5958ecac7cee2b583967a2c4981d0f4a75c579/skills/xlsx/scripts/recalc.py). Counts formulas and cached error-typed cells from worksheet XML using stdlib ZIP/XML; no LibreOffice or openpyxl. Does not recalculate, read display sheet names, audit all Excel error-like strings or prove formula correctness. Part names identify worksheets. Rejects oversized/duplicate-member archives and DTD/entity XML; trusted-size files only.
+- [pdf_form_boxes](pdf_form_boxes.py) — Adapted from [pdf/scripts/check_bounding_boxes.py](https://github.com/anthropics/skills/blob/2c5958ecac7cee2b583967a2c4981d0f4a75c579/skills/pdf/scripts/check_bounding_boxes.py). Audits label/entry intersections and text-box height in saved upstream-format form_fields JSON. Added finite ordered-box/page/font validation and offline selftests. Touching edges are allowed; different pages are independent. Does not parse, render, fill or write PDF files; compares supplied coordinates only, capped at 1000 fields.
+
+Both modules start with usage/source/license/upstream-commit notices, have side-effect-free imports and selftest() / --test entry points. No network, keys or paid routes; Python standard library only. Tests cover normal, empty/edge and failure input; synthetic inputs only.
+
+Commands:
+
+```sh
+python3 skills/toofan/xlsx_cached_errors.py --test
+python3 skills/toofan/pdf_form_boxes.py --test
+```
+
+Validation: [Skill selftests run 52453701369](https://github.com/mohdsohailbaig786-lab/agent-skills-studio/actions/runs/52453701369), workflow skill-selftests.yml, conclusion success, tested commit [19317169f6223b779308fb15b7a4ac06f91ea8c4](https://github.com/mohdsohailbaig786-lab/agent-skills-studio/commit/19317169f6223b779308fb15b7a4ac06f91ea8c4). Tests ran in GitHub Actions, not locally.
+
+Duplicate review: compared BATCHES.md batches 1–7 and Toofan inventory, plus Signal Desk SKILLS.md/SKILLS-2.md and repository tree at 630783235053d6464c77212ba0df4827c944b057. Existing CSV formula-prefix audit is not XLSX cached-cell error inspection; HTML form inventory is not geometric PDF form-box validation. No matching document tools found in those inventories; no Signal Desk code copied.
+
+Scope: only skills/toofan changed; shared README, workflows, TEAM and other member folders untouched. Two small document subskills, not full upstream document suites. Optional docx/pptx not collected.
