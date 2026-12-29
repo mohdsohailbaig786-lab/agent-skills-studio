@@ -1,6 +1,14 @@
 """Index and search local UTF-8 text offline, with line-level citations.
 
 Usage:
+  v13 API: outline(text) or outline(path="notes.md")
+  python3 vazir_knowledge.py outline --path notes.md
+  Returns flat heading, level and citation rows (CLI: {"outline": rows}).
+  Markdown # headings and short isolated title-like lines; inferred titles
+  have level 1. This heuristic can mistake short prose for a heading.
+  Fenced code is skipped. Invalid input raises ValueError; file I/O raises
+  OSError; CLI errors exit nonzero. Offline stdlib, no network.
+
   v12 API: stats(text) or stats(path="notes.md")
   python3 vazir_knowledge.py stats --text "Water flows."
   Returns words, sentences, paragraphs, unique_words, reading_time_minutes
@@ -79,6 +87,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass
 import json
 import math
+import re
 from pathlib import Path
 import sys
 import tempfile
@@ -1486,6 +1495,101 @@ def _stats_selftest():
             run = subprocess.run(command + args, capture_output=True, text=True,
                                  check=False, timeout=10)
             assert run.returncode != 0
+
+
+def outline(text=None, *, path=None):
+    """Return a flat, source-ordered list of heading, level and citation rows."""
+    if (text is None) == (path is None):
+        raise ValueError('supply exactly one of text or path')
+    if path is not None:
+        if not isinstance(path, (str, Path)):
+            raise ValueError('path must be a string or Path')
+        document = Path(path)
+        if document.is_symlink() or document.suffix.lower() not in SUFFIXES:
+            raise ValueError('expected a regular .txt/.md/.rst document')
+        if not document.is_file():
+            raise ValueError('document does not exist or is not a regular file')
+        with document.open('rb') as stream:
+            data = stream.read(MAX_BYTES + 1)
+        if len(data) > MAX_BYTES:
+            raise ValueError('file exceeds 2,000,000 bytes')
+        try:
+            text = data.decode('utf-8-sig')
+        except UnicodeDecodeError as error:
+            raise ValueError('document is not valid UTF-8') from error
+    if not isinstance(text, str):
+        raise ValueError('text must be a string')
+    if len(text) > MAX_BYTES or len(text.encode('utf-8', errors='replace')) > MAX_BYTES:
+        raise ValueError('text exceeds 2,000,000 bytes')
+    source = Path(path).name if path is not None else '<text>'
+    lines = text.removeprefix('\ufeff').splitlines()
+    rows, fence = [], None
+    for i, line in enumerate(lines):
+        stripped = line.lstrip(' ')
+        indent = len(line) - len(stripped)
+        marker = re.match(r'^(\x60{3,}|~{3,})(.*)$', stripped) if indent <= 3 else None
+        if fence:
+            if marker and marker[1][0] == fence[0][0] and len(marker[1]) >= len(fence[0]) and not marker[2].strip():
+                fence = None
+            continue
+        if marker:
+            fence = marker
+            continue
+        if indent > 3 or stripped.startswith('\t'):
+            continue
+        explicit = re.fullmatch(r'(#{1,6})[ \t]+(.+)', stripped)
+        if explicit:
+            heading = re.sub(r'(?:^|[ \t]+)#+[ \t]*$', '', explicit[2]).strip()
+            level = len(explicit[1])
+        else:
+            heading = stripped.strip()
+            level = 1
+            # A conservative heuristic: short standalone labels, not prose wraps.
+            if ((i and lines[i - 1].strip()) or
+                    (i + 1 < len(lines) and lines[i + 1].strip()) or
+                    not heading or not heading[0].isalnum() or
+                    not any(c.isalpha() for c in heading) or len(heading) > 80 or
+                    len(heading.split()) > 8 or heading.endswith(tuple('.!?।॥۔؟')) or
+                    re.match(r'^\d+[.)]\s', heading)):
+                continue
+        if heading:
+            rows.append({'heading': heading, 'level': level,
+                         'citation': Passage(source, i + 1, i + 1, heading).citation()})
+    return rows
+
+
+def _outline_selftest():
+    import subprocess
+
+    def row(heading, level, line, source='<text>'):
+        return dict(heading=heading, level=level, citation=f'{source}:{line}')
+
+    assert outline('# Intro\nDetails here.\n## Methods ##') == [
+        row('Intro', 1, 1), row('Methods', 2, 3)]
+    messy = '\ufeff  ### اردو ###\r\n\r\nProject Scope\r\n\r\n~~~py\r\n# Hidden\r\n~~~\r\n    # Indented\r\nWrapped text\r\ncontinues here.'
+    assert outline(messy) == [row('اردو', 3, 1), row('Project Scope', 1, 3)]
+    assert outline('# Top\n~~~\n## Unclosed') == [row('Top', 1, 1)]
+    assert outline('##\n####### invalid\n# ###') == []
+    assert outline(' \n\t') == []
+    with tempfile.TemporaryDirectory() as root:
+        note = Path(root) / 'note.md'
+        note.write_text('\ufeff# First\n\nNext Section', encoding='utf-8')
+        assert outline(path=note) == [row('First', 1, 1, 'note.md'),
+                                      row('Next Section', 1, 3, 'note.md')]
+        bad = Path(root) / 'bad.md'
+        bad.write_bytes(b'\xff')
+        for kwargs in ({}, {'text': 4}, {'text': '', 'path': note},
+                       {'path': bad}, {'path': note.with_name('missing.md')},
+                       {'text': 'a' * (MAX_BYTES + 1)}):
+            try:
+                outline(**kwargs)
+            except ValueError:
+                continue
+            raise AssertionError('invalid outline input accepted')
+        cmd = [sys.executable, str(Path(__file__).resolve()), 'outline']
+        ok = subprocess.run(cmd + ['--path', str(note)], capture_output=True, check=True)
+        assert json.loads(ok.stdout) == {'outline': outline(path=note)}
+        assert subprocess.run(cmd + ['--path', str(bad)], capture_output=True).returncode != 0
 
 
 def selftest():
