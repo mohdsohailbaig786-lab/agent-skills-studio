@@ -100,3 +100,16 @@ All six modules use only the standard library and accept a JSON object with `val
 - `first_unique_index.py` — Return the first nonrepeating code point index, or null.
 
 The five new modules take a JSON object with `text` (up to 4096 Unicode code points), run offline with the standard library, and support `--test` with normal, messy and missing-input cases. Invalid input exits 2.
+
+## Open Source Collection
+
+Six offline integer math skills adapted from [more-itertools recipes](https://github.com/more-itertools/more-itertools/blob/a49d0c5db3087f8788b0c0c9cf11769e1240850d/more_itertools/recipes.py), [MIT license](https://github.com/more-itertools/more-itertools/blob/a49d0c5db3087f8788b0c0c9cf11769e1240850d/LICENSE), upstream commit `a49d0c5db3087f8788b0c0c9cf11769e1240850d`. Each module preserves the MIT notice and includes deterministic normal, messy, and missing-input selftests.
+
+- [polynomial_eval.py](polynomial_eval.py) — Evaluate descending integer coefficients at an integer point.
+- [polynomial_derivative.py](polynomial_derivative.py) — Differentiate descending integer coefficients; constants return [0].
+- [linear_convolution.py](linear_convolution.py) — Compute full discrete linear convolution of two integer vectors.
+- [matrix_transpose.py](matrix_transpose.py) — Swap rows and columns of a nonempty rectangular integer matrix.
+- [matrix_multiply.py](matrix_multiply.py) — Multiply compatible nonempty rectangular integer matrices.
+- [nth_combination.py](nth_combination.py) — Select a lexicographic combination by zero-based position, without enumeration.
+
+Run `python3 skills/parwaaz/<module>.py --test`. Arrays and matrix axes are bounded to 64 and integer magnitude to 10^9; combination ordering is by input position, so repeated values may yield identical value lists. No packages, network, or keys are needed. See [skill-selftests.yml runs](https://github.com/mohdsohailbaig786-lab/agent-skills-studio/actions/workflows/skill-selftests.yml) for CI status.
