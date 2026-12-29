@@ -11,7 +11,13 @@
   python3 vazir_voice.py --test
 
 
-Input is Unicode text (at most 1,000 characters before and after normalization).
+v4 expands numbers/dates before speech and tone rendering (stdlib only).
+Auto detects Hindi/Urdu scripts, otherwise English; --voice hi/ur selects
+Roman Hindi/Urdu number cues (15 -> pandrah; 2026 -> do hazaar chhabbis).
+Dates: YYYY-MM-DD or day-first DD/MM/YYYY / DD-MM-YYYY, validated calendar;
+invalid/incomplete numeric dates raise ValueError. Numeric punctuation grouping
+and alphanumeric identifiers are left uninterpreted. No new dependencies.
+Input is Unicode text (at most 1,000 characters before/after expansion).
 Tokens are JSON on stdout. WAV uses optional offline eSpeak NG speech with
 Hindi (hi), Urdu (ur), or English (en); auto detects script, not language.
 Use --voice hi for Roman Hindi or --voice ur for Roman Urdu. If the engine
@@ -67,9 +73,148 @@ def _normalize(text):
     return text
 
 
+
+# v4: deliberately bounded, deterministic speech text expansion (stdlib only).
+_SMALL_EN = ('zero one two three four five six seven eight nine ten eleven twelve '
+             'thirteen fourteen fifteen sixteen seventeen eighteen nineteen').split()
+_SMALL_HI = ('shunya ek do teen chaar paanch chhah saat aath nau das gyarah barah terah chaudah pandrah solah satrah atharah unnis '
+             'bees ikkis bais teis chaubis pachchis chhabbis sattais atthais untis '
+             'tees ikattis battis taintis chauntis paintis chhattis saintis adtis untalis '
+             'chalis iktalis bayalis taintalis chawalis paintalis chhiyalis saintalis adtalis unchas '
+             'pachas ikyavan bavan tirpan chauvan pachpan chhappan sattavan atthavan unsath '
+             'saath iksath baasath tirsath chaunsath painsath chhiyasath sadsath adsath unhattar '
+             'sattar ikhattar bahattar tihattar chauhattar pachhattar chhihattar satattar athattar unasi '
+             'assi ikyasi bayasi tirasi chaurasi pachasi chhiyasi sattasi atthasi navasi '
+             'nabbe ikyanve baanve tiranve chauranve pachanve chhiyanve sattanve atthanve ninyanve').split()
+
+
+def _voice_for(text, voice):
+    if voice not in (None, 'auto', 'hi', 'ur', 'en'):
+        raise ValueError('voice must be auto, hi, ur, or en')
+    if voice not in (None, 'auto'):
+        return voice
+    if re.search(r'[؀-ۿ]', text):
+        return 'ur'
+    if re.search(r'[ऀ-ॿ]', text):
+        return 'hi'
+    # Roman Hindi/Urdu needs --voice hi/ur, just as speech did before v4.
+    return 'en'
+
+
+def _integer_words(n, language):
+    if language == 'en':
+        if n < 20:
+            return _SMALL_EN[n]
+        if n < 100:
+            return ('twenty thirty forty fifty sixty seventy eighty ninety'.split()[n // 10 - 2]
+                    + (' ' + _SMALL_EN[n % 10] if n % 10 else ''))
+        scales = ((1000000000, 'billion'), (1000000, 'million'),
+                  (1000, 'thousand'), (100, 'hundred'))
+    else:
+        if n < 100:
+            return ('sifar' if language == 'ur' and n == 0 else _SMALL_HI[n])
+        scales = ((10000000, 'crore'), (100000, 'lakh'), (1000, 'hazaar'), (100, 'sau'))
+    for scale, word in scales:
+        if n >= scale:
+            return (_integer_words(n // scale, language) + ' ' + word
+                    + (' ' + _integer_words(n % scale, language) if n % scale else ''))
+
+
+def expand_numbers(text, voice='auto'):
+    """Expand decimal digits and dates before rendering; returns normalized text.
+
+    Auto: script-based hi/ur, otherwise English; hi/ur words are Roman cues.
+    ISO YYYY-MM-DD and day-first DD/MM/YYYY or DD-MM-YYYY dates use real
+    calendar validation and cardinal day/month/year. Ambiguous slash dates
+    are always day-first. Invalid/incomplete numeric dates fail closed.
+    Signed integers, decimal fractions, Unicode decimal digits and leading
+    zero identifiers work; >9 digits are read digit-by-digit. Grouped numbers,
+    scientific notation and numbers glued to letters are not interpreted.
+    Both original and expanded text must fit LIMIT. No I/O or external engine.
+    """
+    from datetime import date
+    text = _normalize(text)
+    language = _voice_for(text, voice)
+    text = ''.join(str(unicodedata.decimal(c)) if c.isdecimal() else c for c in text)
+
+    def number(raw):
+        sign = ''
+        if raw[:1] in ('-', '+'):
+            sign = ({'en': 'minus', 'hi': 'minus', 'ur': 'minus'}[language]
+                    if raw[0] == '-' else 'plus') + ' '
+            raw = raw[1:]
+        whole, dot, fraction = raw.partition('.')
+        if len(whole) > 9 or (len(whole) > 1 and whole[0] == '0'):
+            words = ' '.join(_integer_words(int(c), language) for c in whole)
+        else:
+            words = _integer_words(int(whole), language)
+        if dot:
+            words += (' point ' if language == 'en' else ' dashamlav ' if language == 'hi' else ' ashariya ')
+            words += ' '.join(_integer_words(int(c), language) for c in fraction)
+        return sign + words
+
+    def replace(match):
+        raw = match.group()
+        if '/' in raw or '-' in raw[1:]:
+            sep = '/' if '/' in raw else '-'
+            parts = raw.split(sep)
+            if len(parts) != 3 or not all(parts):
+                raise ValueError('incomplete numeric date')
+            if len(parts[0]) == 4 and sep == '-':
+                year, month, day = map(int, parts)
+            elif len(parts[2]) == 4:
+                day, month, year = map(int, parts)
+            else:
+                raise ValueError('date requires four-digit year')
+            date(year, month, day)
+            months = ('january february march april may june july august september october november december'
+                      if language == 'en' else
+                      'janvari farvari march april mai june july agast sitambar aktubar navambar disambar').split()
+            return number(str(day)) + ' ' + months[month - 1] + ' ' + number(str(year))
+        return number(raw)
+
+    # Match complete date-shaped runs first: never read half an invalid date.
+    pattern = r'(?<![\w.,/+-])(?:[0-9]+(?:[/-][0-9]*)+|[+-]?[0-9]+(?:\.[0-9]+)?)(?![\w,/+-]|\.[0-9])'
+    result = re.sub(pattern, replace, text)
+    if len(result) > LIMIT:
+        raise ValueError('expanded text exceeds 1,000 characters')
+    return result
+
+
+def _text_selftest():
+    assert len(_SMALL_HI) == 100
+    assert expand_numbers('15 2026', 'hi') == 'pandrah do hazaar chhabbis'
+    assert expand_numbers('15 2026', 'ur') == 'pandrah do hazaar chhabbis'
+    assert expand_numbers('15.') == 'fifteen.'
+    assert expand_numbers('15 2026') == 'fifteen two thousand twenty six'
+    assert expand_numbers('१५ ۲۰۲۶', 'hi') == 'pandrah do hazaar chhabbis'
+    assert expand_numbers('2026-12-29') == 'twenty nine december two thousand twenty six'
+    assert expand_numbers('29/12/2026', 'hi') == 'untis disambar do hazaar chhabbis'
+    assert expand_numbers('29-02-2024', 'ur') == 'untis farvari do hazaar chaubis'
+    assert expand_numbers('  -15 +2 001 1.05  ') == '  minus fifteen plus two zero zero one one point zero five  '
+    assert expand_numbers('Hello नमस्ते!') == 'hello नमस्ते!'
+    assert expand_numbers('v4 1,000 2e3') == 'v4 1,000 2e3'
+    assert expand_numbers(expand_numbers('15')) == expand_numbers('15')
+    assert tokenize('15') == tokenize('fifteen')
+    for value, choice, error in [('31/02/2026', 'en', ValueError),
+                                  ('2026-12-', 'hi', ValueError),
+                                  ('15/08', 'ur', ValueError),
+                                  ('2026-02-29', 'en', ValueError),
+                                  ('15', 'xx', ValueError),
+                                  (None, 'en', TypeError),
+                                  ('9 ' * 500, 'en', ValueError)]:
+        try:
+            expand_numbers(value, choice)
+        except error:
+            pass
+        else:
+            raise AssertionError('expected text expansion rejection')
+    print('vazir_voice v4 text: PASS (numbers, dates, Unicode, messy, incomplete, failures)')
+
+
 def tokenize(text):
     """Return spelling cues separated by <gap>; pronunciation is approximate."""
-    text = _normalize(text)
+    text = expand_numbers(text).translate(URDU_CUES)
     out, i = [], 0
     while i < len(text):
         ch = text[i]
@@ -116,6 +261,7 @@ URDU_CUES = str.maketrans(dict(zip(
 
 def synthesize(text, *, voice=None):
     """Return WAV bytes without touching disk; invalid input fails before rendering."""
+    text = expand_numbers(text, voice)
     if voice is not None:
         speech = _speech(text, voice)
         if speech is not None:
@@ -392,7 +538,7 @@ def selftest():
         assert wav.getnframes() == 2400
         assert any(wav.readframes(1120))
         assert wav.readframes(640) == bytes(1280)
-    for value, error in [('', ValueError), ('🙂् 123', ValueError), ('a' * 1001, ValueError),
+    for value, error in [('', ValueError), ('🙂्', ValueError), ('a' * 1001, ValueError),
                          ('ﬃ' * 400, ValueError), (None, TypeError)]:
         try:
             synthesize(value)
@@ -415,6 +561,12 @@ def selftest():
         assert synthesize('a क्', voice='hi') == data
         run.side_effect = subprocess.TimeoutExpired('espeak-ng', 15)
         assert synthesize('a क्', voice='hi') == data
+    with patch.object(shutil, 'which', return_value='/mock/espeak-ng'), patch.object(subprocess, 'run') as run:
+        run.return_value.stdout = data
+        assert synthesize('15 2026', voice='hi') == data
+        assert run.call_args.kwargs['input'] == b'pandrah do hazaar chhabbis'
+    with patch.object(shutil, 'which', return_value=None):
+        assert synthesize('15', voice='ur') == synthesize('pandrah')
     with TemporaryDirectory() as directory:
         path = Path(directory) / 'test.wav'
         write_wav('a क्', path)
@@ -425,6 +577,7 @@ def selftest():
         else:
             raise AssertionError('overwrote existing output')
         assert path.read_bytes() == data
+    _text_selftest()
     _wav_selftest()
     print('vazir_voice: PASS')
 
