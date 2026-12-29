@@ -1,4 +1,4 @@
-"""Vazir Vision v7: offline OCR for a single scanned page or image.
+"""Vazir Vision v8: offline OCR for a single scanned page or image.
 
 
 
@@ -27,6 +27,13 @@ width/height describe that image, not the original camera coordinates.
 Padding that would exceed 16 MP skips tilt correction. Heavy skew, arbitrary
 90-degree rotation without EXIF and perspective distortion are not corrected.
 Runtime needs local Pillow, Tesseract 5 and the selected language data.
+Both 0 and 180-degree orientations are tried with the selected OCR languages.
+A 180-degree candidate wins only with >=2 words, >=6 characters, confidence
+>=50 and a >=10 point character-weighted confidence gain; ties, blank and
+ambiguous text keep the prepared orientation. This heuristic can miss short
+or difficult text. Boxes/layout come from the winning OCR pass, not a remap.
+Each pass has a 30-second timeout (up to 60 seconds total OCR); a failure in
+either pass is an explicit error. All processing stays in memory.
 No network, credentials or paid API. No input or OCR text is written to disk.
 Blank OCR is successful with a warning. Invalid input or unavailable OCR
 returns a JSON error and exits 2. PDF, handwriting and complex layouts are
@@ -350,14 +357,61 @@ def parse_layout(tsv, width, height):
 
 
 
+def rotate_half_turn(png):
+    """Lossless pixel permutation of the already bounded, normalized PNG."""
+    from PIL import Image
+
+    try:
+        with Image.open(io.BytesIO(png)) as image:
+            output = io.BytesIO()
+            turned = image.transpose(Image.Transpose.ROTATE_180)
+            turned.save(output, format='PNG')
+            return output.getvalue()
+    except (OSError, ValueError) as exc:
+        raise VisionError('Cannot rotate normalized image') from exc
+
+
+def orientation_score(result):
+    """Character-weighted confidence of validated words; no script assumptions."""
+    words = [word for line in result['lines'] for word in line['words']]
+    letters = sum(len(word['text']) for word in words)
+    score = (sum(len(word['text']) * word['confidence'] for word in words)
+             / letters if letters else 0.0)
+    return score, len(words), letters
+
+
+def prefer_half_turn(original, turned):
+    """Require meaningful text and a clear confidence gain; ties keep the input.
+
+    Confidence is only a heuristic, not proof of orientation. Blank, short or
+    ambiguous text stays unchanged. No Latin-only dictionary/RTL reordering.
+    """
+    before, _, _ = orientation_score(original)
+    after, words, letters = orientation_score(turned)
+    return words >= 2 and letters >= 6 and after >= 50 and after >= before + 10
+
+
 def analyze(path, lang='eng', *, cleanup=True):
-    """Recognize a local page using a bounded, shell-free subprocess."""
+    """Compare 0/180-degree OCR and return boxes in the chosen orientation."""
     if not re.fullmatch(r'[a-zA-Z0-9_]{1,24}(?:\+[a-zA-Z0-9_]{1,24}){0,3}', lang):
         raise VisionError('Invalid OCR language code')
     aliases = {'hi': 'hin', 'ur': 'urd'}
     lang = '+'.join(aliases.get(code.lower(), code) for code in lang.split('+'))
     warnings = []
     png, size = prepare(path, cleanup=cleanup, warnings=warnings)
+    original = recognize(png, size, lang)
+    turned = recognize(rotate_half_turn(png), size, lang)
+    if prefer_half_turn(original, turned):
+        result = turned
+        warnings.append('Upside-down photo corrected (180 degrees)')
+    else:
+        result = original
+    result['warnings'] = warnings + result['warnings']
+    return result
+
+
+def recognize(png, size, lang):
+    """One bounded, shell-free local OCR pass, with the existing error contract."""
     try:
         proc = subprocess.run(['tesseract', 'stdin', 'stdout', '-l', lang, '--psm', '3', 'tsv'],
                               input=png, capture_output=True, check=True, timeout=30)
@@ -369,16 +423,9 @@ def analyze(path, lang='eng', *, cleanup=True):
         raise VisionError('Cannot start local Tesseract') from exc
     try:
         result = parse_layout(proc.stdout.decode('utf-8'), *size)
-        result['warnings'] = warnings + result['warnings']
         return result
     except UnicodeError as exc:
         raise VisionError('OCR output is not UTF-8') from exc
-
-
-
-
-
-
 
 
 def selftest():
@@ -592,11 +639,13 @@ def selftest():
     second = '5\t1\t1\t1\t1\t2\t7\t2\t5\t3\t80\tworld\n'
     third = '5\t1\t1\t1\t2\t1\t1\t8\t4\t3\t70\tNext\n'
     fixture = header + first + second + third
-    with patch(__name__ + '.prepare', return_value=(b'png', (20, 20))) as prep, patch.object(
+    with patch(__name__ + '.prepare', return_value=(b'png', (20, 20))) as prep, patch(__name__ + '.rotate_half_turn',
+            return_value=b'png180') as rotate, patch.object(
             subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, fixture.encode())) as run:
         result = analyze('unused.png')
         prep.assert_called_once_with('unused.png', cleanup=True, warnings=[])
-        assert run.call_args.kwargs['input'] == b'png'
+        assert [call.kwargs['input'] for call in run.call_args_list] == [b'png', b'png180']
+        rotate.assert_called_once_with(b'png')
         assert result['text'] == 'Hello world\nNext'
         assert result['lines'][0]['box'] == [1,2,11,3]
         assert result['lines'][0]['words'][0]['confidence'] == 95.2
@@ -636,7 +685,59 @@ def selftest():
     assert parse_layout(header, 20, 20)['warnings'] == ['No text recognized']
     expect_error(lambda: parse_layout('garbage', 20, 20))
     expect_error(lambda: analyze('unused.png', '--invalid'))
-    print('Vazir Vision selftest PASS (mocked OCR)')
+    # v8: normal, upside-down, ties, blank, messy and incomplete candidates.
+    normal = parse_layout(fixture, 20, 20)
+    weak_tsv = fixture.replace('95.2', '20').replace('\t80\t', '\t15\t').replace('\t70\t', '\t10\t')
+    weak = parse_layout(weak_tsv, 20, 20)
+    blank = parse_layout(header, 20, 20)
+    assert prefer_half_turn(weak, normal)
+    assert not prefer_half_turn(normal, weak)
+    assert not prefer_half_turn(normal, normal)
+    assert not prefer_half_turn(blank, blank)
+    assert not prefer_half_turn(blank, parse_layout(header + first, 20, 20))
+    assert not prefer_half_turn(blank, weak)
+    assert not prefer_half_turn(normal, parse_layout(
+        fixture.replace('95.2', '99').replace('\t80\t', '\t99\t'), 20, 20))
+    messy_turned = header + first + second + '5\t1\n'
+    assert prefer_half_turn(weak, parse_layout(messy_turned, 20, 20))
+    assert not prefer_half_turn(normal, parse_layout(
+        header + first.replace('95.2', 'nan') + '5\t1\n', 20, 20))
+    with patch(__name__ + '.prepare', return_value=(b'png', (20, 20))), patch(
+            __name__ + '.rotate_half_turn', return_value=b'png180'), patch.object(
+                subprocess, 'run') as run:
+        def response(text):
+            return subprocess.CompletedProcess([], 0, text.encode('utf-8'))
+        run.side_effect = [response(weak_tsv), response(messy_turned)]
+        result = analyze('unused.png', 'hin+urd+eng', cleanup=False)
+        assert result['text'] == 'Hello world'
+        assert result['warnings'] == ['Upside-down photo corrected (180 degrees)',
+                                      'Skipped 1 malformed word rows']
+        assert result['width'] == result['height'] == 20
+        assert result['lines'][0]['box'] == [1, 2, 11, 3]
+        assert result['blocks'][0]['box'] == [1, 2, 11, 3]
+        assert [c.kwargs['input'] for c in run.call_args_list] == [b'png', b'png180']
+        assert all(c.args[0][4] == 'hin+urd+eng' and c.kwargs['timeout'] == 30
+                   for c in run.call_args_list)
+        for bad in (response('incomplete'), subprocess.TimeoutExpired('tesseract', 30),
+                    FileNotFoundError(), subprocess.CalledProcessError(1, 'tesseract'),
+                    subprocess.CompletedProcess([], 0, b'\xff')):
+            run.side_effect = [response(fixture), bad]
+            expect_error(lambda: analyze('unused.png'))
+        run.side_effect = [response(fixture)]
+        with patch(__name__ + '.rotate_half_turn', side_effect=VisionError('rotate')):
+            expect_error(lambda: analyze('unused.png'))
+    # The PNG helper must use an exact half-turn, with no resize/interpolation.
+    image_api = SimpleNamespace(open=MagicMock(), Transpose=SimpleNamespace(ROTATE_180=3))
+    with patch.dict(sys.modules, {'PIL': SimpleNamespace(Image=image_api)}):
+        image = image_api.open.return_value.__enter__.return_value
+        image.transpose.return_value.save.side_effect = (
+            lambda stream, **kwargs: stream.write(b'rotated'))
+        assert rotate_half_turn(b'png') == b'rotated'
+        image.transpose.assert_called_once_with(3)
+        image.transpose.return_value.save.assert_called_once()
+        image_api.open.side_effect = OSError('decode')
+        expect_error(lambda: rotate_half_turn(b'bad'))
+    print('Vazir Vision selftest PASS (mocked OCR; 0/180 orientation)')
 
 
 
