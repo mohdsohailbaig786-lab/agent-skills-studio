@@ -23,6 +23,10 @@ within each category; equal scores retain insertion order. Exact-key recall and
 the grouped category order are unchanged. Legacy records have importance 1.
 Replacing without importance resets to 1. Snapshots retain importance metadata;
 forget and expiry remove it. Invalid scores are rejected without modifying data.
+V5: stats() returns total live records, per-category counts, normalized tag
+record counts, importance counts for scores 1..5, and expired records pruned by
+this call (not a cumulative history). Empty categories/scores have zero counts.
+Example: m.stats()['total']. Normal validation and atomic expiry cleanup apply.
 Inputs: a caller-owned path, a category, a nonblank string key and a strict
 JSON value. Category-only recall returns a key/value mapping. Save replaces
 an existing key; forget returns whether a key was removed. Missing keys
@@ -107,11 +111,12 @@ class Memory:
     def __init__(self, path):
         self.path = Path(path)
 
-    def _read(self):
+    def _read(self, *, with_expired=False):
         try:
             handle = self.path.open('rb')
         except FileNotFoundError:
-            return {category: {} for category in CATEGORIES}
+            data = {category: {} for category in CATEGORIES}
+            return (data, 0) if with_expired else data
         with handle:
             raw = handle.read(MAX_STORE_BYTES + 1)
         if len(raw) > MAX_STORE_BYTES:
@@ -121,9 +126,10 @@ class Memory:
             self._validate(data)
         except (ValueError, RecursionError) as exc:
             raise ValueError('Invalid memory store; not overwritten') from exc
-        if self._prune(data):
+        expired = self._prune(data)
+        if expired:
             self._write(data)
-        return data
+        return (data, expired) if with_expired else data
 
     @staticmethod
     def _validate(data):
@@ -252,6 +258,28 @@ class Memory:
     def _set_tags(data, category, key, tags):
         Memory._set_metadata(data, '_tags', category, key, tags or None)
 
+    def stats(self):
+        """Return live totals and the expired count pruned by this call.
+
+        Categories include empty buckets; tags count live records per normalized
+        label, and importance includes every score 1..5 (legacy defaults to 1).
+        Expired is not historical: earlier operations may already have pruned it.
+        Uses normal validation and atomic expiry cleanup; errors propagate.
+        """
+        data, expired = self._read(with_expired=True)
+        categories = {cat: len(data[cat]) for cat in CATEGORIES}
+        tags = {}
+        importance = {score: 0 for score in range(1, 6)}
+        for cat in CATEGORIES:
+            for key in data[cat]:
+                score = data.get('_importance', {}).get(cat, {}).get(key, 1)
+                importance[score] += 1
+                for tag in data.get('_tags', {}).get(cat, {}).get(key, ()):
+                    tags[tag] = tags.get(tag, 0) + 1
+        return {'total': sum(categories.values()), 'categories': categories,
+                'tags': dict(sorted(tags.items())), 'importance': importance,
+                'expired': expired}
+
     def recall(self, category=None, key=None, *, keyword=None, tags=()):
         if category is not None or key is not None:
             self._category(category)
@@ -339,6 +367,89 @@ def selftest():
             directory = self.enterContext(tempfile.TemporaryDirectory())
             self.path = Path(directory) / 'memory.json'
             self.memory = Memory(self.path)
+
+        def test_v5_stats_empty_legacy_and_detached(self):
+            expected = {'total': 0, 'categories': dict.fromkeys(CATEGORIES, 0),
+                        'tags': {}, 'importance': dict.fromkeys(range(1, 6), 0),
+                        'expired': 0}
+            self.assertEqual(self.memory.stats(), expected)
+            self.assertFalse(self.path.exists())
+            data = {cat: {} for cat in CATEGORIES}
+            data['tasks']['old'] = {'nested': [None, True, 'हिंदी']}
+            self.path.write_text(json.dumps(data), encoding='utf-8')
+            before = self.path.read_bytes()
+            result = self.memory.stats()
+            self.assertEqual(result['total'], 1)
+            self.assertEqual(result['categories'], dict(preferences=0, conversations=0, tasks=1))
+            self.assertEqual(result['importance'], {1: 1, 2: 0, 3: 0, 4: 0, 5: 0})
+            result['categories']['tasks'] = 100
+            self.assertEqual(self.memory.stats()['categories']['tasks'], 1)
+            self.assertEqual(self.path.read_bytes(), before)
+
+        def test_v5_stats_messy_tags_and_roundtrip(self):
+            for score in range(1, 6):
+                self.memory.save(CATEGORIES[(score - 1) % 3], str(score),
+                                 [None, {'text': 'Plan'}], importance=score,
+                                 tags=[' Work ', 'WORK', 'हिंदी'])
+            before = self.path.read_bytes()
+            result = self.memory.stats()
+            self.assertEqual(result, {'total': 5,
+                'categories': dict(preferences=2, conversations=2, tasks=1),
+                'tags': {'work': 5, 'हिंदी': 5},
+                'importance': dict.fromkeys(range(1, 6), 1), 'expired': 0})
+            self.assertEqual(self.path.read_bytes(), before)
+            other = Memory(self.path.with_name('copy.json'))
+            other.import_json(self.memory.export_json())
+            self.assertEqual(other.stats(), result)
+            self.memory.save('preferences', '1', 'replacement')
+            self.assertEqual(self.memory.stats()['tags']['work'], 4)
+            self.memory.forget('tasks')
+            self.assertEqual(self.memory.stats()['importance'][3], 0)
+            self.assertEqual(self.memory.recall('conversations', keyword='plan',
+                                              tags=['work']),
+                             {'5': [None, {'text': 'Plan'}], '2': [None, {'text': 'Plan'}]})
+
+        def test_v5_stats_expiry_boundary_and_restart(self):
+            with patch.object(time, 'time', return_value=1000):
+                self.memory.save('tasks', 'short', 1, tags=['gone'],
+                                 importance=5, expires_in=10)
+                self.memory.save('preferences', 'keep', 2, importance=2)
+            with patch.object(time, 'time', return_value=1009):
+                self.assertEqual(self.memory.stats()['total'], 2)
+                self.assertEqual(self.memory.stats()['expired'], 0)
+            with patch.object(time, 'time', return_value=1010):
+                result = Memory(self.path).stats()
+                self.assertEqual(result, {'total': 1,
+                    'categories': dict(preferences=1, conversations=0, tasks=0),
+                    'tags': {}, 'importance': {1: 0, 2: 1, 3: 0, 4: 0, 5: 0},
+                    'expired': 1})
+                self.assertEqual(self.memory.stats()['expired'], 0)
+                data = json.loads(self.path.read_text(encoding='utf-8'))
+                self.assertNotIn('_tags', data)
+                self.assertNotIn('_expires', data)
+                self.assertEqual(data['_importance'], {'preferences': {'keep': 2}})
+
+        def test_v5_stats_corrupt_incomplete_and_io_failures(self):
+            for raw in (b'', b'{"tasks":', b'{"tasks":{}}', b'\xff',
+                        b' ' * (MAX_STORE_BYTES + 1)):
+                self.path.write_bytes(raw)
+                with self.subTest(raw=raw[:30]), self.assertRaises(ValueError):
+                    self.memory.stats()
+                self.assertEqual(self.path.read_bytes(), raw)
+            self.path.unlink()
+            with patch.object(time, 'time', return_value=1000):
+                self.memory.save('tasks', 'short', 1, expires_in=10, importance=5)
+            before = self.path.read_bytes()
+            with patch.object(time, 'time', return_value=1010):
+                with patch.object(os, 'replace', side_effect=OSError('disk failure')):
+                    with self.assertRaises(OSError):
+                        self.memory.stats()
+                self.assertEqual(self.path.read_bytes(), before)
+                self.assertEqual(list(self.path.parent.iterdir()), [self.path])
+                self.assertEqual(self.memory.stats()['expired'], 1)
+            with patch.object(Path, 'open', side_effect=PermissionError('denied')):
+                with self.assertRaises(PermissionError):
+                    self.memory.stats()
 
         def test_v4_rank_filter_restart_and_ties(self):
             for category in CATEGORIES:
