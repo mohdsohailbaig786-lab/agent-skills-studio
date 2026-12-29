@@ -9,12 +9,16 @@ Examples:
 Inputs are Unicode strings. Commands emit JSON. Empty/tokenless queries give
 no results; invalid CLI usage exits nonzero, and invalid API types raise
 TypeError. No dependencies, network, files, or models are required. Script
-counts are not language identification. Romanization is lossy, not translation.
+counts are not language identification. V2 adds conservative language hints,
+normalized Roman spellings, Urdu transliteration and heuristic intent; all old
+analyze keys and search scoring remain unchanged. Try transliterate "Kya haal hai?"
+or intent "pani lao?". Intent labels: sawal, command, statement. Romanization is lossy, not translation.
 """
 
 import argparse
 from collections import Counter
 import json
+import re
 import unicodedata as ud
 
 
@@ -36,6 +40,8 @@ ALIASES = [
     ('namaste', 'نمستے', 'नमस्ते'), ('khoj', 'تلاش', 'तलाश', 'talash'),
 ]
 FOLD = str.maketrans({'ي': 'ی', 'ك': 'ک', 'ى': 'ی', 'ـ': '',
+                      'ة': 'ہ', 'ۀ': 'ہ', '\u2066': '', '\u2067': '', '\u2068': '', '\u2069': '',
+                      '\u202a': '', '\u202b': '', '\u202c': '', '\ufeff': '',
                       '\u200c': '', '\u200d': '', '\u200e': '', '\u200f': ''})
 
 
@@ -46,6 +52,124 @@ def normalize(text):
     text = ud.normalize('NFKC', text).casefold().translate(FOLD)
     return ''.join(c for c in text if not (ud.category(c).startswith('M')
                    and 'ARABIC' in ud.name(c, '')))
+
+
+# Conservative word aliases: do not collapse arbitrary repeated Latin letters.
+ROMAN_WORDS = {
+    'ap': 'aap', 'aap': 'aap', 'mein': 'main', 'mai': 'main',
+    'mujhey': 'mujhe', 'mujhay': 'mujhe', 'mje': 'mujhe',
+    'nhi': 'nahi', 'nahin': 'nahi', 'han': 'haan',
+    'kyun': 'kyon', 'kyu': 'kyon', 'q': 'kyon',
+    'kesay': 'kaise', 'kaisey': 'kaise', 'kese': 'kaise',
+    'btao': 'batao', 'bataiye': 'bataye', 'plz': 'please',
+    'kr': 'kar', 'kro': 'karo', 'kren': 'karen',
+}
+ROMAN_URDU = {
+    'aap': 'آپ', 'main': 'میں', 'mujhe': 'مجھے', 'nahi': 'نہیں',
+    'haan': 'ہاں', 'kyon': 'کیوں', 'kaise': 'کیسے', 'batao': 'بتاؤ',
+    'bataye': 'بتائیں', 'please': 'پلیز', 'kar': 'کر', 'karo': 'کرو',
+    'karen': 'کریں', 'hai': 'ہے', 'hain': 'ہیں', 'ho': 'ہو',
+    'hun': 'ہوں', 'hoon': 'ہوں', 'tum': 'تم', 'ye': 'یہ', 'yeh': 'یہ',
+    'woh': 'وہ', 'wo': 'وہ', 'aur': 'اور', 'ka': 'کا', 'ki': 'کی',
+    'ke': 'کے', 'ko': 'کو', 'se': 'سے', 'par': 'پر', 'kahan': 'کہاں',
+    'kab': 'کب', 'kaun': 'کون', 'kitna': 'کتنا', 'likho': 'لکھو',
+    'khol': 'کھول', 'kholo': 'کھولو', 'padho': 'پڑھو', 'bhejo': 'بھیجو',
+    'chalao': 'چلاؤ', 'band': 'بند', 'kijiye': 'کیجیے', 'do': 'دو',
+    'mujh': 'مجھ', 'acha': 'اچھا', 'achha': 'اچھا', 'theek': 'ٹھیک',
+}
+for _group in ALIASES:
+    _urdu = next((w for w in _group if any('ARABIC' in ud.name(c, '')
+                                         for c in w)), None)
+    if _urdu:
+        for _word in _group:
+            if _word.isascii():
+                ROMAN_URDU[_word] = _urdu
+
+
+def normalize_roman(text):
+    """Canonicalize known Roman spellings, retaining punctuation and unknown words."""
+    return re.sub(r'[a-z]+', lambda m: ROMAN_WORDS.get(m[0], m[0]), normalize(text))
+
+
+def detect_script(text):
+    """Script hint, not language ID; Arabic letters need not actually be Urdu."""
+    scripts = set()
+    for c in normalize(text):
+        if ud.category(c).startswith('L'):
+            name = ud.name(c, '')
+            scripts.add(next((label for prefix, label in
+                             (('LATIN', 'roman'), ('ARABIC', 'urdu'),
+                              ('DEVANAGARI', 'devanagari'))
+                             if name.startswith(prefix)), 'other'))
+    return next(iter(scripts)) if len(scripts) == 1 else 'mixed' if scripts else 'unknown'
+
+
+def detect_language(text):
+    """Conservative heuristic; English-only Latin text remains unknown."""
+    script = detect_script(text)
+    if script == 'urdu':
+        return 'urdu-script'
+    if script == 'devanagari':
+        return 'devanagari'
+    words = tokens(normalize_roman(text))
+    if any(w in ROMAN_URDU and w != 'please' for w in words):
+        return 'roman-hinglish-urdu' if script == 'roman' else 'mixed'
+    return 'mixed' if script == 'mixed' else 'unknown'
+
+
+# Longest digraph first; a deterministic lossy fallback, not a dictionary/model.
+ROMAN_LETTERS = dict(zip('abcdefghijklmnopqrstuvwxyz',
+                         'ا ب ک د ے ف گ ہ ی ج ک ل م ن و پ ق ر س ت و و و کس ی ز'.split()))
+ROMAN_DIGRAPHS = {'kh': 'خ', 'gh': 'غ', 'sh': 'ش', 'ch': 'چ',
+                  'th': 'تھ', 'dh': 'دھ', 'ph': 'پھ', 'bh': 'بھ',
+                  'aa': 'ا', 'ee': 'ی', 'ii': 'ی', 'oo': 'و', 'ai': 'ے',
+                  'au': 'و', 'zh': 'ژ'}
+
+
+def transliterate(text):
+    """Roman to Urdu: known words then lossy digraphs; keep non-Latin text.
+
+    Unknown English/name tokens also use the fallback. This is transliteration,
+    not translation or reliable spelling recovery; numbers/punctuation survive.
+    """
+    def word(match):
+        value = match[0]
+        if value in ROMAN_URDU:
+            return ROMAN_URDU[value]
+        out, i = [], 0
+        while i < len(value):
+            pair = value[i:i + 2]
+            if pair in ROMAN_DIGRAPHS:
+                out.append(ROMAN_DIGRAPHS[pair])
+                i += 2
+            else:
+                out.append(ROMAN_LETTERS[value[i]])
+                i += 1
+        return ''.join(out)
+    return re.sub(r'[a-z]+', word, normalize_roman(text))
+
+
+def detect_intent(text):
+    """Return sawal, command or statement. Questions take precedence.
+
+    Punctuation/questions are heuristic; fragments default to statement.
+    Quoted speech, negation and indirect requests need contextual understanding.
+    """
+    normalized = normalize_roman(text)
+    words = tokens(normalized)
+    questions = {'kya', 'kia', 'kyon', 'kaise', 'kaisa', 'kahan', 'kab',
+                 'kaun', 'kitna', 'what', 'why', 'how', 'where', 'when',
+                 'کیا', 'کیوں', 'کیسے', 'کیسا', 'کہاں', 'کب', 'کون', 'کتنا',
+                 'क्या', 'कैसे', 'कहाँ', 'कब', 'कौन'}
+    commands = {'karo', 'karen', 'batao', 'bataye', 'likho', 'kholo',
+                'padho', 'bhejo', 'chalao', 'kijiye', 'please',
+                'بتاؤ', 'بتائیں', 'کرو', 'کریں', 'لکھو', 'کھولو', 'بھیجو',
+                'करो', 'बताओ', 'लिखो', 'खोलो'}
+    if '?' in normalized or '؟' in normalized or (words and words[0] in questions):
+        return 'sawal'
+    if any(w in commands for w in words):
+        return 'command'
+    return 'statement'
 
 
 def tokens(text):
@@ -103,7 +227,10 @@ def analyze(text):
             counts[next((s.lower() for s in ('LATIN', 'DEVANAGARI', 'ARABIC')
                          if name.startswith(s)), 'other')] += 1
     return {'tokens': words, 'keys': [_key(w) for w in words],
-            'scripts': dict(counts), 'romanized': romanize(text)}
+            'scripts': dict(counts), 'romanized': romanize(text),
+            'normalized': normalize_roman(text), 'script': detect_script(text),
+            'language_hint': detect_language(text), 'urdu': transliterate(text),
+            'intent': detect_intent(text)}
 
 
 def search(query, documents):
@@ -148,14 +275,70 @@ def selftest():
         except TypeError:
             continue
         raise AssertionError('invalid input did not fail')
-    print('Vazir language selftests PASS')
+    # V2 normal, messy, incomplete and failure paths; legacy checks above stay.
+    assert normalize_roman('  AAP mujhey PAANI plz!  ') == '  aap mujhe paani please!  '
+    assert normalize(normalize('كِتاب‏')) == 'کتاب'
+    assert normalize_roman(normalize_roman('MJE NHI')) == 'mujhe nahi'
+    assert detect_script('ABC') == 'roman'
+    assert detect_script('آج کا موسم') == 'urdu'
+    assert detect_script('Kal موسم') == 'mixed'
+    assert detect_script('123 !!!') == 'unknown'
+    assert detect_script('नमस्ते') == 'devanagari'
+    assert detect_script('中文') == 'other'
+    assert detect_language('Hello world') == 'unknown'
+    assert detect_language('AAP kaise hain') == 'roman-hinglish-urdu'
+    assert detect_language('یہ كتاب') == 'urdu-script'
+    assert transliterate('KYA paani hai?') == 'کیا پانی ہے?'
+    assert transliterate('  SALAAM، دنیا 123!') == '  سلام، دنیا 123!'
+    assert transliterate('khghshch') == 'خغشچ'
+    assert transliterate('xyz') == 'کسیز'
+    assert transliterate('') == ''
+    assert transliterate('??? ۱۲۳') == '??? ۱۲۳'
+    assert transliterate('नमस्ते') == 'नमस्ते'
+    assert detect_intent('KYA haal hai') == 'sawal'
+    assert detect_intent('آپ کیسے ہیں؟') == 'sawal'
+    assert detect_intent('btao?') == 'sawal'
+    assert detect_intent('plz kitab kholo') == 'command'
+    assert detect_intent('لکھو') == 'command'
+    for text in ('', '!!!', 'mujhe...', 'kal', 'aaj mausam acha hai'):
+        assert detect_intent(text) == 'statement'
+    result = analyze('Kal موسم कैसा?')
+    assert set(('tokens', 'keys', 'scripts', 'romanized')).issubset(result)
+    assert result['intent'] == 'sawal' and result['script'] == 'mixed'
+    assert analyze('')['tokens'] == []
+    assert analyze('')['urdu'] == ''
+    for fn in (normalize_roman, detect_script, detect_language, transliterate, detect_intent):
+        for bad in (None, 1, b'abc', [], {}):
+            try:
+                fn(bad)
+            except TypeError:
+                pass
+            else:
+                raise AssertionError('invalid V2 input did not fail')
+    import contextlib
+    import io
+    for args in ([], ['intent'], ['transliterate'], ['unknown']):
+        with contextlib.redirect_stderr(io.StringIO()):
+            try:
+                main(args)
+            except SystemExit as exc:
+                assert exc.code != 0
+            else:
+                raise AssertionError('invalid CLI did not fail')
+    for args, expected in ((['transliterate', 'salam'], 'سلام'),
+                           (['intent', 'Kya?'], 'sawal')):
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            main(args)
+        assert json.loads(output.getvalue()) == expected
+    print('Vazir language v2 selftests PASS')
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--test', action='store_true')
     sub = parser.add_subparsers(dest='command')
-    for name in ('analyze', 'romanize'):
+    for name in ('analyze', 'romanize', 'transliterate', 'intent'):
         sub.add_parser(name).add_argument('text')
     find = sub.add_parser('search')
     find.add_argument('query')
@@ -170,6 +353,10 @@ def main(argv=None):
         result = analyze(args.text)
     elif args.command == 'romanize':
         result = romanize(args.text)
+    elif args.command == 'transliterate':
+        result = transliterate(args.text)
+    elif args.command == 'intent':
+        result = detect_intent(args.text)
     else:
         parser.error('specify a command or --test')
     print(json.dumps(result, ensure_ascii=False))
