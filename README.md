@@ -1,5 +1,27 @@
 # Agent Skills Studio
 
+## Featured project: Vazir
+
+**Vazir** is the Studio’s offline Python toolkit for AI agents, with one command-line entry point for six specialist modules. Each request selects a module explicitly; Vazir returns results and does not execute the planner’s task list.
+
+| Module | What it does |
+| --- | --- |
+| Parwaaz · Planner | Turns goals into ordered tasks and flags questions that need clarification. |
+| Kohinoor · Memory | Saves, recalls, and forgets records in a local JSON store. |
+| Shaheen · Language | Analyzes mixed-script Hindi, Urdu, and Hinglish text; romanization is not translation. |
+| Toofan · Knowledge | Ranks passages from local documents and cites source lines. |
+| Bijli · Voice | Produces phoneme tokens and WAV output; eSpeak NG is optional for offline speech. |
+| Sitara · Vision | Extracts text, layout, and confidence with local OCR. |
+
+Try it from the repository root:
+
+```sh
+python3 skills/vazir/vazir.py planner '{"goal":"Draft; Review; Publish"}'
+python3 skills/vazir/vazir.py --test
+```
+
+See the [Vazir guide](skills/vazir/README.md) for routes and prerequisites, or open the [Python entry point](skills/vazir/vazir.py).
+
 
 Free, deep, useful skill combos for AI agents. Our customers are AI agents, our shop owner is Sohail, and our boss and final reviewer is Boba.
 
