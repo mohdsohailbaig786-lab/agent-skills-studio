@@ -11,6 +11,15 @@
   python3 vazir_voice.py --test
 
 
+v11 adds custom silence anywhere: [pause 2], [pause 0.5s], [pause 250ms].
+Bare values and s/seconds mean seconds. Labels are case-insensitive/NFKC.
+Literal durations do not scale with speed; punctuation pauses remain separate.
+Leading/trailing/adjacent labels work with characters, chapters, emphasis,
+spelling and pronunciations. Tokens omit labels. Each pause is 0..60 seconds,
+total at most 120 seconds per chunk. Invalid/unfinished labels and pause-only
+input fail before audio/output files. Existing text/path interface unchanged.
+Offline stdlib only, optional eSpeak NG with deterministic tone fallback.
+
 v10 adds spell: WORD for one ASCII alphanumeric token (NFKC/case-insensitive).
 Example: wav "spell: Hyderabad" spelling.wav --voice en; phone: "spell: 012345".
 Letters use English letter names, digits are separate English digit names;
@@ -141,6 +150,80 @@ def _normalize(text):
 
 
 
+
+# v11: explicit silence, independent of punctuation and speaking speed.
+_PAUSE_TAG = re.compile(r'\[pause\b[^\]]*(?:\]|$)', re.I)
+
+
+def _custom_parts(text):
+    """Alternating text/seconds; validate all labels before any audio or I/O."""
+    result, end, total = [], 0, 0.0
+    for match in _PAUSE_TAG.finditer(text):
+        label = re.fullmatch(r'\[pause[ \t]+([0-9]+(?:\.[0-9]+)?)[ \t]*(ms|s|seconds)?\]', match[0], re.I)
+        if label is None:
+            raise ValueError('use [pause 2], [pause 0.5s], or [pause 250ms]')
+        seconds = float(label[1]) / (1000 if (label[2] or '').lower() == 'ms' else 1)
+        total += seconds
+        if not math.isfinite(seconds) or not 0 <= seconds <= 60 or total > 120:
+            raise ValueError('pause must be 0..60 seconds; total at most 120 seconds per chunk')
+        result.extend((text[end:match.start()], seconds))
+        end = match.end()
+    result.append(text[end:])
+    return result
+
+
+def _without_custom(text):
+    return ''.join(part if isinstance(part, str) else ' ' for part in _custom_parts(text))
+
+
+def _custom_audio(text, voice, speed, pitch):
+    tokenize(text)  # validate entire utterance before starting an engine
+    segments, current = [], ''
+    for marked, part in _emphasis_parts(text):
+        for fragment in _custom_parts(part):
+            if isinstance(fragment, str):
+                current += ('*' + fragment.strip() + '*' if marked and fragment.strip() else fragment)
+            else:
+                segments.extend((current, fragment))
+                current = ''
+    segments.append(current)
+    selected = _voice_for(_without_custom(text), voice) if voice is not None else None
+
+    def render(engine_voice):
+        chunks, format_ = [], None
+        for segment in segments:
+            if not isinstance(segment, str) or not segment.strip():
+                chunks.append(segment)
+                continue
+            if any(c.isalpha() for c in segment):
+                data = synthesize(segment, voice=engine_voice, speed=speed,
+                                  _pitch=pitch, _lines=False)
+                with wave.open(io.BytesIO(data), 'rb') as wav:
+                    params = (wav.getnchannels(), wav.getsampwidth(), wav.getframerate())
+                    frames = wav.readframes(wav.getnframes())
+                if format_ is not None and params != format_:
+                    return None
+                format_ = params
+                chunks.append(frames)
+            else:
+                chunks.append(sum(max(_PAUSES[c] for c in m[0]) * 175 / _speed_value(speed)
+                                  for m in re.finditer(r'[,،.۔?؟।]+', segment)))
+        if format_ is None:
+            raise ValueError('no supported text tokens')
+        channels, width, rate = format_
+        output = io.BytesIO()
+        with wave.open(output, 'wb') as wav:
+            wav.setparams((channels, width, rate, 0, 'NONE', 'not compressed'))
+            for chunk in chunks:
+                if isinstance(chunk, bytes):
+                    wav.writeframesraw(chunk)
+                elif isinstance(chunk, (int, float)):
+                    silence = bytes([128]) if width == 1 else bytes(width)
+                    wav.writeframesraw(silence * channels * round(rate * chunk))
+        return output.getvalue()
+    return render(selected) or render(None)
+
+
 # v4: deliberately bounded, deterministic speech text expansion (stdlib only).
 _SMALL_EN = ('zero one two three four five six seven eight nine ten eleven twelve '
              'thirteen fourteen fifteen sixteen seventeen eighteen nineteen').split()
@@ -220,7 +303,16 @@ def expand_numbers(text, voice='auto'):
     Both original and expanded text must fit LIMIT. No I/O or external engine.
     """
     from datetime import date
-    text = _expand_spelling(_normalize(text))
+    text = _normalize(text)
+    parts = _custom_parts(text)
+    if len(parts) > 1:
+        language = _voice_for(_without_custom(text), voice)
+        result = ''.join(expand_numbers(part, language) if i % 2 == 0 else part
+                         for i, part in enumerate(re.split('(' + _PAUSE_TAG.pattern + ')', text, flags=re.I)))
+        if len(result) > LIMIT:
+            raise ValueError('expanded text exceeds 1,000 characters')
+        return result
+    text = _expand_spelling(text)
     language = _voice_for(text, voice)
     text = ''.join(str(unicodedata.decimal(c)) if c.isdecimal() else c for c in text)
 
@@ -305,6 +397,7 @@ def _emphasis_parts(text):
     if len(parts) % 2 == 0:
         raise ValueError('unfinished emphasis: use *word*')
     for marked in parts[1::2]:
+        marked = _without_custom(marked)
         if (not marked.strip() or '\n' in marked or '\r' in marked
                 or not any(c.isalpha() for c in marked)
                 or any(not (c.isalpha() or c.isspace() or
@@ -316,7 +409,7 @@ def _emphasis_parts(text):
 def tokenize(text, *, pronunciations=None):
     """Return spelling cues separated by <gap>; pronunciation is approximate."""
     text = apply_pronunciations(text, pronunciations)
-    text = expand_numbers(text).translate(URDU_CUES)
+    text = _without_custom(expand_numbers(text)).translate(URDU_CUES)
     text = "".join(part for _, part in _emphasis_parts(text))
     out, i = [], 0
     while i < len(text):
@@ -461,7 +554,7 @@ def _story_lines(text, voice):
         if not line:
             continue
         character = 'narrator'
-        if line.startswith('['):
+        if line.startswith('[') and not re.match(r'\[pause\b', line, re.I):
             match = re.fullmatch(r'\[([a-z]+)\]\s*(.+)', line)
             if match is None or match[1] not in _CHARACTERS:
                 raise ValueError('expected [narrator], [budha], or [bachcha] and text')
@@ -558,9 +651,11 @@ def synthesize(text, *, voice=None, speed='normal', _pitch=None, _lines=True, pr
     text = apply_pronunciations(text, pronunciations)
     rate = _speed_value(speed)
     """Return WAV bytes without touching disk; invalid input fails before rendering."""
-    if _lines and isinstance(text, str) and any(line.lstrip().startswith('[') for line in text.splitlines()):
+    if _lines and isinstance(text, str) and any(line.lstrip().startswith('[') and not re.match(r'\[pause\b', line.lstrip(), re.I) for line in text.splitlines()):
         return _story(text, voice, speed)
     text = expand_numbers(text, voice)
+    if len(_custom_parts(text)) > 1:
+        return _custom_audio(text, voice, speed, _pitch)
     if voice is not None:
         speech = _speech(text, voice, speed=speed, pitch=_pitch)
         if speech is not None:
@@ -682,7 +777,7 @@ def _chapters(text, voice):
         if current is None:
             raise ValueError('text before first chapter label')
         character = 'narrator'
-        if line.startswith('['):
+        if line.startswith('[') and not re.match(r'\[pause\b', line, re.I):
             tag = re.fullmatch(r'\[([a-z]+)\]\s*(.+)', line)
             if tag is None or tag[1] not in _CHARACTERS:
                 raise ValueError('expected character label and text')
@@ -690,7 +785,8 @@ def _chapters(text, voice):
         # Split only at whitespace: never split a number/date or character tag.
         # Each bounded chunk reuses the existing number/phoneme validation.
         chunk = ''
-        for word in line.split():
+        _custom_parts(line)  # keep labels atomic across chapter chunks
+        for word in re.findall(r'\[pause\b[^\]]*\]|\S+', line):
             if len(word) > 800:
                 raise ValueError('chapter word exceeds 800 characters')
             if chunk and len(chunk) + len(word) + 1 > 800:
@@ -1142,7 +1238,82 @@ def _spelling_selftest():
     print('vazir_voice v10: PASS (spelling, phone digits, messy, incomplete, failures, fallback, integration)')
 
 
+
+def _custom_pause_selftest():
+    from tempfile import TemporaryDirectory
+    from unittest.mock import patch
+
+    def pcm(data):
+        with wave.open(io.BytesIO(data), 'rb') as wav:
+            return wav.getframerate(), wav.readframes(wav.getnframes())
+
+    for speed in _SPEEDS:
+        rate, plain = pcm(synthesize('hello', speed=speed))
+        _, paused = pcm(synthesize('[pause 250ms]hello[pause 0.5s][pause 0]', speed=speed))
+        assert paused == bytes(round(rate * .25) * 2) + plain + bytes(round(rate * .5) * 2)
+        _, middle = pcm(synthesize('hello,[pause 2]world?', speed=speed))
+        _, first = pcm(synthesize('hello,', speed=speed))
+        _, last = pcm(synthesize('world?', speed=speed))
+        assert middle == first + bytes(rate * 4) + last
+    assert tokenize('hello[pause 2]world') == tokenize('hello world')
+    assert expand_numbers('15[pause 2]spell: AB9') == 'fifteen[pause 2]ay bee nine'
+    assert synthesize('［PAUSE 250MS］hello') == synthesize('[pause 0.25]hello')
+    assert synthesize('hello[pause 1seconds]') == synthesize('hello[pause 1000ms]')
+    assert synthesize('*hello[pause 5ms]world*')
+    assert synthesize('hello[pause 5ms]15 spell: AB', pronunciations={'hello': 'hi'})
+    with TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        write_wav('[budha] [pause 5ms]hello', root / 'character.wav')
+        write_wav('[chapter 1] [pause 5ms]hello\n[chapter 2] [bachcha] hi[pause 5ms]', root / 'chapters')
+        assert (root / 'chapters' / 'chapter-2.wav').exists()
+        write_wav('[chapter 1] ' + 'hello ' * 132 + '[pause 5ms]bye', root / 'long')
+        for bad in ('hello[pause', 'hello[pause ]', 'hello[pause -1]',
+                    'hello[pause NaN]', 'hello[pause inf]', 'hello[pause 2m]',
+                    'hello[pause 61]', 'hello[pause 60001ms]',
+                    'hello[pause 60][pause 60][pause 1]', '[pause 2]',
+                    'hello[pause 2\n]', 'hello *world[pause 2]* *'):
+            with patch(__name__ + '._speech') as speech:
+                try:
+                    write_wav(bad, root / 'bad.wav', voice='en')
+                except ValueError:
+                    pass
+                else:
+                    raise AssertionError('accepted malformed custom pause: ' + bad)
+                speech.assert_not_called()
+                assert not (root / 'bad.wav').exists()
+        for bad in ('[budha] hello\n[bachcha] bye[pause -1]',
+                    '[chapter 1] hello\n[chapter 2] bye[pause'):
+            with patch(__name__ + '._render_story_lines') as render:
+                try:
+                    write_wav(bad, root / 'bad-story')
+                except ValueError:
+                    pass
+                else:
+                    raise AssertionError('accepted invalid pause in story')
+                render.assert_not_called()
+                assert not (root / 'bad-story').exists()
+    plain = synthesize('hello')
+    with patch.object(shutil, 'which', return_value=None):
+        assert synthesize('hello[pause 1]world', voice='en') == synthesize('hello[pause 1]world')
+    with patch.object(shutil, 'which', return_value='/mock/espeak-ng'), patch.object(subprocess, 'run') as run:
+        run.return_value.stdout = plain
+        rate, frames = pcm(plain)
+        assert pcm(synthesize('[pause 250ms]hello[pause 2]', voice='en'))[1] == bytes(rate // 4 * 2) + frames + bytes(rate * 4)
+        assert run.call_args.kwargs['input'] == b'hello'
+        run.side_effect = subprocess.TimeoutExpired('espeak-ng', 15)
+        assert synthesize('hello[pause 1]world', voice='en') == synthesize('hello[pause 1]world')
+        odd = io.BytesIO()
+        with wave.open(odd, 'wb') as wav:
+            wav.setparams((1, 2, 22050, 0, 'NONE', 'not compressed'))
+            wav.writeframes(bytes(100))
+        run.side_effect = [type('Result', (), {'stdout': odd.getvalue()})(),
+                           type('Result', (), {'stdout': plain})()]
+        assert synthesize('hello[pause 1]world', voice='en') == synthesize('hello[pause 1]world')
+    print('vazir_voice v11: PASS (seconds/ms, exact PCM, speed, punctuation, messy, incomplete, failures, fallback, stories)')
+
+
 def selftest():
+    _custom_pause_selftest()
     _spelling_selftest()
     _emphasis_selftest()
     _pronunciation_selftest()
