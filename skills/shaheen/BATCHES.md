@@ -4,6 +4,11 @@
 
 Six prompt skills; example checks are manual.
 
+
+## Batch 1
+
+Six prompt skills; example checks are manual.
+
 - [constraint_ledger](constraint_ledger.md)
 - [acceptance_cases](acceptance_cases.md)
 - [workstream_splitter](workstream_splitter.md)
@@ -94,3 +99,23 @@ Six standalone language prompt skills. The examples are manual checks, not execu
 - [conditional_direction_check](conditional_direction_check.md)
 - [reported_certainty_check](reported_certainty_check.md)
 - [sequence_dependency_check](sequence_dependency_check.md)
+
+
+## Open Source Collection
+
+Six small offline Python utilities adapted from [mahmoud/boltons](https://github.com/mahmoud/boltons), BSD-3-Clause, Copyright (c) 2013 Mahmoud Hashemi. Pinned upstream commit: [d31d821d56c8f7756af9c30a864077f2e5855321](https://github.com/mahmoud/boltons/commit/d31d821d56c8f7756af9c30a864077f2e5855321); source: boltons/strutils.py. Full BSD notice is retained in every module.
+
+- [find_hashtags](find_hashtags.py): Extract Unicode hashtag words, excluding URL anchors; not social metadata generation.
+- [a10n](a10n.py): Build numeronym abbreviations such as internationalization -> i18n; not transliteration.
+- [strip_ansi](strip_ansi.py): Remove complete ANSI escape sequences; not a terminal emulator or general sanitizer.
+- [unwrap_text](unwrap_text.py): Join hard-wrapped lines while retaining paragraph breaks; not sentence segmentation.
+- [human_readable_list](human_readable_list.py): Render a sequence using an Oxford comma and conjunction; not grammatical parallelism repair.
+- [ellipsize](ellipsize.py): Bound preview text length with an ellipsis; not summarization.
+
+Each module begins with usage, input/output, failure and network documentation and supports selftest() / --test. New deterministic normal, messy, incomplete and failure checks are included; no network or third-party packages are needed.
+
+Novelty: reviewed Shaheen batches 1–7, the six existing Python utilities, and Signal Desk SKILLS.md, SKILLS-2.md and file inventory. These functions extract hashtags (not generate social metadata), abbreviate numeronyms (not romanize), strip ANSI (not strip punctuation), unwrap hard-wrapped paragraphs (not repair sentence boundaries), format a human-readable list (not repair grammatical parallelism), and truncate a bounded preview (not summarize).
+
+Limitations: regex hashtags are not a full social-platform parser; numeronyms count code points; ANSI stripping preserves incomplete escapes and is not a security sanitizer; unwrapping preserves empty paragraphs; list formatting is English-default and does not validate every argument; ellipsize may hard-cut an oversized token.
+
+Validation: skill-selftests.yml executes these --test cases on push; consult the Actions run for the exact commit. Green Python tests do not validate the older manual prompt examples.
