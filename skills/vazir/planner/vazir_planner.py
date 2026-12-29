@@ -19,7 +19,12 @@ priority or handoffs; invalid dates raise ValueError.
 Call queue.progress() for finished, remaining and total task counts and percent.
 Active/blocked tasks count as remaining; empty plans report 0.0 percent.
 This read-only snapshot never assigns work or changes deadlines or handoffs.
-No network or third-party packages. Run vazir_planner.py --test for checks.
+Call queue.overdue(today="2026-12-29") for detached overdue records with
+calendar days_late, optional member (from a structured task's member field;
+null for missing/blank/nontext values), and a re-plan suggestion. Suggestions
+name unfinished prerequisites first or propose reviewing a deadline of today
+for unblocked work; they are not estimates or automatic changes. Invalid today
+raises ValueError. No network or third-party packages. Run vazir_planner.py --test for checks.
 """
 
 import argparse
@@ -113,6 +118,9 @@ class PlannerQueue:
     def __init__(self, goal, tasks=None):
         result = plan(goal, tasks)
         self.questions = result["questions"]
+        self._members = {task["id"].strip(): task["member"].strip()
+                         for task in (tasks or ())
+                         if isinstance(task.get("member"), str) and task["member"].strip()}
         positions = ({task["id"].strip(): i for i, task in enumerate(tasks)}
                      if tasks is not None else
                      {task["id"]: i for i, task in enumerate(result["tasks"])})
@@ -166,6 +174,18 @@ class PlannerQueue:
             "next_up": copy(next_task) if next_task is not None else None,
         }
 
+    def overdue(self, today=None):
+        """Report late unfinished tasks and advisory, dependency-safe next steps."""
+        day = date.today() if today is None else _date(today, "today")
+        rows = self.deadline_status(day.isoformat())["overdue"]
+        for task in rows:
+            blocked = [dep for dep in task["depends_on"] if dep not in self._done]
+            suggestion = ({"action": "finish_prerequisites", "task_ids": blocked} if blocked else
+                          {"action": "review_deadline", "suggested_due_date": day.isoformat()})
+            task.update(days_late=(day - date.fromisoformat(task["due_date"])).days,
+                        member=self._members.get(task["id"]), suggestion=suggestion)
+        return rows
+
     def complete(self, task_id):
         """Mark the active task successful and immediately assign the next one."""
         if self._active is None or task_id != self._active["id"]:
@@ -178,6 +198,33 @@ class PlannerQueue:
 def selftest():
     """Run the offline planner tests and fail if any assertion fails."""
     class PlannerTests(unittest.TestCase):
+        def test_overdue_normal_and_messy(self):
+            queue = PlannerQueue("Release", [
+                {"id": "qa", "title": "QA", "due_date": " 2026-12-27 ", "member": " Toofan "},
+                {"id": "ship", "title": "Ship", "due_date": "2026-12-28", "depends_on": ["qa"]},
+                {"id": "docs", "title": "Docs", "due_date": "2026-12-29"},
+            ])
+            before = queue.deadline_status("2026-12-29")
+            self.assertEqual(queue.assign()["id"], "qa")
+            qa, ship = queue.overdue(" 2026-12-29 ")
+            self.assertEqual((qa["member"], qa["days_late"]), ("Toofan", 2))
+            self.assertEqual(qa["suggestion"]["suggested_due_date"], "2026-12-29")
+            self.assertEqual((ship["member"], ship["days_late"]), (None, 1))
+            self.assertEqual(ship["suggestion"], {"action": "finish_prerequisites", "task_ids": ["qa"]})
+            ship["suggestion"]["task_ids"].clear()
+            ship["depends_on"].clear()
+            self.assertEqual(queue.deadline_status("2026-12-29"), before)
+            queue.complete("qa")
+            self.assertEqual([t["id"] for t in queue.overdue("2026-12-29")], ["ship"])
+
+        def test_overdue_incomplete_and_failure(self):
+            queue = PlannerQueue("Undivided goal")
+            self.assertEqual(queue.overdue("2026-12-29"), [])
+            self.assertEqual(PlannerQueue("Draft; Review").overdue("2026-12-29"), [])
+            with self.assertRaisesRegex(ValueError, "today"):
+                queue.overdue("2026-02-30")
+            self.assertTrue(queue.questions)
+
         def test_progress_normal_and_snapshot(self):
             queue = PlannerQueue("Draft; Review; Ship")
             initial = {"finished": 0, "remaining": 3, "total": 3, "percent": 0.0}
