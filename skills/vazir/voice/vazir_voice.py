@@ -5,6 +5,9 @@
   python3 vazir_voice.py wav "Hello नमस्ते" greeting.wav
   python3 vazir_voice.py wav "السلام علیکم" greeting.wav --voice ur
   python3 vazir_voice.py wav "Hello" cues.wav --tones
+  python3 vazir_voice.py suno recording.wav
+  python3 vazir_voice.py trim recording.wav clip.wav --start 1 --end 3
+  python3 vazir_voice.py normalize recording.wav normalized.wav
   python3 vazir_voice.py --test
 
 
@@ -16,7 +19,10 @@ is unavailable or fails, use the original mono 16-bit PCM tones at 16 kHz
 using approximate Roman cues for Urdu script. --tones forces v1. No recognition.
 Unsupported characters are boundaries; empty/tokenless input raises ValueError.
 Non-string input raises TypeError. CLI errors exit nonzero; WAV files are never
-overwritten. No network, models or audio device. The Python API defaults
+overwritten. Offline WAV analysis supports integer PCM (8/16/24/32-bit, up to 8 channels,
+64 MiB). suno emits JSON duration, RMS/peak loudness and silence segments;
+trim/normalize create new WAV files. No transcription. Invalid/truncated WAV
+raises ValueError; missing/existing paths raise OSError. No network, models or audio device. The Python API defaults
 to v1 tones; pass voice="auto", "hi", "ur", or "en" to opt into speech.
 """
 
@@ -186,6 +192,189 @@ def write_wav(text, path, *, voice=None):
 
 
 
+
+def _number(value, name, low, high):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(name + ' must be a finite number')
+    if not math.isfinite(value) or not low <= value <= high:
+        raise ValueError(name + ' out of range')
+    return value
+
+
+def read_wav(path):
+    """Read bounded integer PCM WAV; reject incomplete/unsupported data.
+
+    Returns (wave params, raw frames). At most 64 MiB, 8 channels,
+    8/16/24/32-bit little-endian PCM. No codecs or network required.
+    """
+    path = Path(path)
+    if path.stat().st_size > 64 * 1024 * 1024:
+        raise ValueError('WAV exceeds 64 MiB')
+    try:
+        with wave.open(str(path), 'rb') as source:
+            params = source.getparams()
+            if (params.comptype != 'NONE' or params.sampwidth not in (1, 2, 3, 4)
+                    or not 1 <= params.nchannels <= 8 or params.framerate <= 0):
+                raise ValueError('unsupported PCM WAV')
+            size = params.nframes * params.nchannels * params.sampwidth
+            if size > 64 * 1024 * 1024:
+                raise ValueError('WAV frames exceed 64 MiB')
+            frames = source.readframes(params.nframes)
+            if len(frames) != size:
+                raise ValueError('incomplete WAV frames')
+    except (wave.Error, EOFError) as exc:
+        raise ValueError('invalid or unsupported WAV') from exc
+    return params, frames
+
+
+def _samples(frames, width):
+    for offset in range(0, len(frames), width):
+        sample = int.from_bytes(frames[offset:offset + width], 'little', signed=width != 1)
+        yield sample - 128 if width == 1 else sample
+
+
+def analyze_wav(path, *, silence_threshold=0.01, min_silence=0.1):
+    """Return duration, peak/RMS amplitude, dBFS and silence [start,end) seconds.
+
+    Amplitudes are fractions of digital full scale, not perceptual LUFS.
+    Silence requires ALL channels below threshold for min_silence seconds.
+    Zero amplitude dBFS is None (JSON null). Empty WAV is valid.
+    """
+    _number(silence_threshold, 'silence_threshold', 0, 1)
+    _number(min_silence, 'min_silence', 0, 86400)
+    params, frames = read_wav(path)
+    scale = 2 ** (8 * params.sampwidth - 1)
+    peak, squares, start = 0, 0, None
+    segments = []
+    samples = iter(_samples(frames, params.sampwidth))
+    minimum = max(1, math.ceil(min_silence * params.framerate))
+    for index in range(params.nframes):
+        level = 0
+        for _ in range(params.nchannels):
+            sample = next(samples)
+            level = max(level, abs(sample))
+            squares += sample * sample
+        peak = max(peak, level)
+        if level / scale <= silence_threshold:
+            if start is None:
+                start = index
+        elif start is not None:
+            if index - start >= minimum:
+                segments.append([start / params.framerate, index / params.framerate])
+            start = None
+    if start is not None and params.nframes - start >= minimum:
+        segments.append([start / params.framerate, params.nframes / params.framerate])
+    count = params.nframes * params.nchannels
+    rms = math.sqrt(squares / count) / scale if count else 0.0
+    return dict(duration=params.nframes / params.framerate,
+                sample_rate=params.framerate, channels=params.nchannels,
+                sample_width=params.sampwidth, frames=params.nframes,
+                peak=peak / scale, rms=rms,
+                rms_dbfs=20 * math.log10(rms) if rms else None,
+                silence_segments=segments)
+
+
+# 'suno' is audio measurement, not speech recognition or transcription.
+suno = analyze_wav
+
+
+def edit_wav(path, output, *, start=0, end=None, normalize=False, target_peak=0.95):
+    """Trim [start,end) in seconds (floor to frames), optionally peak-normalize.
+
+    Retains rate/channels/width. New output only; no resampling or metadata
+    preservation. Rejects invalid ranges rather than silently clamping them.
+    """
+    params, frames = read_wav(path)
+    duration = params.nframes / params.framerate
+    end = duration if end is None else end
+    _number(start, 'start', 0, duration)
+    _number(end, 'end', start, duration)
+    _number(target_peak, 'target_peak', 0.000001, 1)
+    if not isinstance(normalize, bool):
+        raise ValueError('normalize must be bool')
+    first = int(start * params.framerate)
+    last = params.nframes if end == duration else int(end * params.framerate)
+    stride = params.nchannels * params.sampwidth
+    frames = frames[first * stride:last * stride]
+    if normalize:
+        width = params.sampwidth
+        scale = 2 ** (8 * width - 1)
+        peak = max((abs(x) for x in _samples(frames, width)), default=0)
+        if peak:
+            gain = (scale - 1) * target_peak / peak
+            data = bytearray()
+            for sample in _samples(frames, width):
+                value = max(-scale, min(scale - 1, round(sample * gain)))
+                data.extend((value + 128 if width == 1 else value).to_bytes(
+                    width, 'little', signed=width != 1))
+            frames = bytes(data)
+    # Validate and render before exclusively creating the destination.
+    buffer = io.BytesIO()
+    with wave.open(buffer, 'wb') as wav:
+        wav.setparams(params)
+        wav.writeframes(frames)
+    with Path(output).open('xb') as destination:
+        destination.write(buffer.getvalue())
+
+
+def _wav_selftest():
+    from tempfile import TemporaryDirectory
+
+    def reject(call, errors=(ValueError,)):
+        try:
+            call()
+        except errors:
+            return
+        raise AssertionError('expected WAV rejection')
+
+    with TemporaryDirectory() as directory:
+        root = Path(directory)
+        src = root / 'messy name नमस्ते.wav'
+        for width in (1, 2, 3, 4):
+            scale = 2 ** (width * 8 - 1)
+            values = [0, 0, scale // 2, -scale // 2, 0, 0]
+            frames = b''.join((v + 128 if width == 1 else v).to_bytes(
+                width, 'little', signed=width != 1) for v in values for _ in range(2))
+            with wave.open(str(src), 'wb') as wav:
+                wav.setparams((2, width, 10, 0, 'NONE', 'not compressed'))
+                wav.writeframes(frames)
+            info = suno(src, min_silence=0.2)
+            assert info['duration'] == 0.6 and info['peak'] == 0.5
+            assert abs(info['rms'] - math.sqrt(1 / 12)) < 1e-10
+            assert info['silence_segments'] == [[0.0, 0.2], [0.4, 0.6]]
+            out = root / ('trim%d.wav' % width)
+            edit_wav(src, out, start=0.2, end=0.4, normalize=True, target_peak=0.8)
+            result = suno(out)
+            assert result['frames'] == 2 and result['channels'] == 2
+            assert abs(result['peak'] - 0.8) <= 2 / scale
+            reject(lambda: edit_wav(src, out), (FileExistsError,))
+            reject(lambda: edit_wav(src, src), (FileExistsError,))
+            assert read_wav(src)[1] == frames
+        for kwargs in ({'start': -1}, {'end': 2}, {'start': 0.4, 'end': 0.1},
+                       {'start': float('nan')}, {'target_peak': 0}, {'normalize': 'yes'}):
+            reject(lambda: edit_wav(src, root / 'bad.wav', **kwargs))
+            assert not (root / 'bad.wav').exists()
+        for kwargs in ({'silence_threshold': -1}, {'min_silence': float('inf')},
+                       {'silence_threshold': True}):
+            reject(lambda: suno(src, **kwargs))
+        reject(lambda: suno(root / 'missing.wav'), (FileNotFoundError,))
+        for data in (b'', b'not a wave', src.read_bytes()[:-1]):
+            bad = root / 'incomplete.wav'
+            bad.write_bytes(data)
+            reject(lambda: suno(bad))
+        with wave.open(str(src), 'wb') as wav:
+            wav.setparams((1, 1, 10, 0, 'NONE', 'not compressed'))
+            wav.writeframes(bytes([128] * 10))
+        quiet = root / 'quiet.wav'
+        edit_wav(src, quiet, normalize=True)
+        assert suno(quiet)['rms_dbfs'] is None
+        assert suno(quiet)['silence_segments'] == [[0.0, 1.0]]
+        empty = root / 'empty.wav'
+        edit_wav(src, empty, start=0.5, end=0.5)
+        assert suno(empty)['duration'] == 0 and suno(empty)['silence_segments'] == []
+    print('vazir_voice WAV: PASS (PCM widths, stereo, silence, trim, normalize, failures)')
+
+
 def selftest():
     from tempfile import TemporaryDirectory
     from unittest.mock import patch
@@ -236,6 +425,7 @@ def selftest():
         else:
             raise AssertionError('overwrote existing output')
         assert path.read_bytes() == data
+    _wav_selftest()
     print('vazir_voice: PASS')
 
 
@@ -252,6 +442,17 @@ def main():
     mode = wav.add_mutually_exclusive_group()
     mode.add_argument('--voice', choices=('auto', 'hi', 'ur', 'en'), default='auto')
     mode.add_argument('--tones', action='store_true')
+    for name in ('suno', 'analyze', 'trim', 'normalize'):
+        command = commands.add_parser(name)
+        command.add_argument('path')
+        if name in ('suno', 'analyze'):
+            command.add_argument('--silence-threshold', type=float, default=0.01)
+            command.add_argument('--min-silence', type=float, default=0.1)
+        else:
+            command.add_argument('output')
+            command.add_argument('--start', type=float, default=0)
+            command.add_argument('--end', type=float)
+            command.add_argument('--target-peak', type=float, default=0.95)
     args = parser.parse_args()
     if args.test and args.command is None:
         selftest()
@@ -261,6 +462,12 @@ def main():
     try:
         if args.command == 'tokens':
             print(json.dumps(tokenize(args.text)))
+        elif args.command in ('suno', 'analyze'):
+            print(json.dumps(suno(args.path, silence_threshold=args.silence_threshold,
+                                  min_silence=args.min_silence), allow_nan=False))
+        elif args.command in ('trim', 'normalize'):
+            edit_wav(args.path, args.output, start=args.start, end=args.end,
+                     normalize=args.command == 'normalize', target_peak=args.target_peak)
         else:
             write_wav(args.text, args.path, voice=None if args.tones else args.voice)
     except (ValueError, OSError) as exc:
