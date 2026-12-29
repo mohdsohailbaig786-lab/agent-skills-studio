@@ -8,6 +8,7 @@ Usage:
 Input is one .txt/.md/.rst file or a directory of such files. Output is
 JSON with ranked passages, scores, relative source paths and inclusive
 1-based line ranges, plus warnings for unreadable or oversized files.
+Each hit includes a display-ready citation (e.g. docs/policy.md:3-4).
 A bad root exits nonzero; empty/no-match queries return no hits. Only
 regular, non-symlink files are indexed. No network or dependencies.
 The index is in-memory, lexical only; lines over 4,000 characters are
@@ -48,6 +49,12 @@ class Passage:
     end_line: int
     text: str
 
+    def citation(self):
+        """Format the source and inclusive line range for display."""
+        if self.start_line == self.end_line:
+            return f'{self.source}:{self.start_line}'
+        return f'{self.source}:{self.start_line}-{self.end_line}'
+
 
 class KnowledgeIndex:
     def __init__(self, passages, warnings):
@@ -75,7 +82,8 @@ class KnowledgeIndex:
                  'start_line': self.passages[i].start_line,
                  'end_line': self.passages[i].end_line,
                  'text': self.passages[i].text,
-                 'score': round(scores[i], 6)} for i in ranked]
+                 'score': round(scores[i], 6),
+                 'citation': self.passages[i].citation()} for i in ranked]
 
 
 def _passages(source, lines):
@@ -143,7 +151,11 @@ def selftest():
         hit = hits[0]
         assert (hit['source'], hit['start_line'], hit['end_line']) == ('docs/policy.md', 3, 4)
         assert hit['text'] == 'Refund policy: 30 days.\nReturn receipt.'
-        assert index.search('नीति')[0]['start_line'] == 6
+        assert hit['citation'] == 'docs/policy.md:3-4'
+        assert index.search('नीति')[0]['citation'] == 'docs/policy.md:6'
+        assert index.search('policy nonexistent')[0]['citation'].startswith(
+            index.search('policy nonexistent')[0]['source'] + ':')
+        assert index.search('uniqueignored') == []
         assert index.search('policy nonexistent')[0]['source'] in {'docs/policy.md', 'noise.txt'}
         assert not index.search('?!') and not index.search('uniqueignored')
         assert {w['source'] for w in index.warnings} == {'broken.txt', 'large.txt'}
