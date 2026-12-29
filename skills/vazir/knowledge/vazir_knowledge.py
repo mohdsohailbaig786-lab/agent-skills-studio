@@ -1,6 +1,9 @@
 """Index and search local UTF-8 text offline, with line-level citations.
 
 Usage:
+  v10 API: highlights(text, limit=3) or highlights(path="notes.md", limit=3)
+  python3 vazir_knowledge.py highlights --path notes.md --limit 3
+  Returns ranked [{text, score, citation}]; keyword-frequency sums, stable ties.
   v9 API: timeline("1947 Independence.\n2020-05-01 Launch")
   python3 vazir_knowledge.py timeline --path notes.md --limit 50
   Timeline returns [{date, event}]; yearless dates sort last, no inferred years.
@@ -1064,7 +1067,127 @@ def _timeline_selftest():
                 raise AssertionError('invalid timeline document accepted')
 
 
+def highlights(text=None, limit=3, *, path=None):
+    """Return keyword-frequency-ranked lines with text, score and citation.
+
+    Supply text OR path= to one UTF-8 .txt/.md/.rst document. Scores sum
+    document keyword frequencies for every keyword occurrence on the line.
+    Ties keep source order; output is ranked, not reordered into source order.
+    Blank/stopword-only lines are omitted; unfinished lines remain intact.
+    Empty input returns []; invalid inputs raise ValueError and I/O errors
+    propagate as OSError. Input is bounded to MAX_BYTES; offline stdlib only.
+    """
+    if type(limit) is not int or limit < 1:
+        raise ValueError('limit must be a positive integer')
+    if (text is None) == (path is None):
+        raise ValueError('supply exactly one of text or path')
+    if path is not None:
+        if not isinstance(path, (str, Path)):
+            raise ValueError('path must be a string or Path')
+        document = Path(path)
+        if document.is_symlink() or document.suffix.lower() not in SUFFIXES:
+            raise ValueError('expected a regular .txt/.md/.rst document')
+        if not document.is_file():
+            raise ValueError('document does not exist or is not a regular file')
+        with document.open('rb') as stream:
+            data = stream.read(MAX_BYTES + 1)
+        if len(data) > MAX_BYTES:
+            raise ValueError('file exceeds 2,000,000 bytes')
+        try:
+            text = data.decode('utf-8-sig')
+        except UnicodeDecodeError as error:
+            raise ValueError('document is not valid UTF-8') from error
+    if not isinstance(text, str):
+        raise ValueError('text must be a string')
+    if len(text) > MAX_BYTES or len(text.encode('utf-8', errors='replace')) > MAX_BYTES:
+        raise ValueError('text exceeds 2,000,000 bytes')
+    counts = Counter(term for term in tokens(text)
+                     if term not in _STOPWORDS
+                     and sum(unicodedata.category(c).startswith('L') for c in term) >= 2)
+    source = Path(path).name if path is not None else '<text>'
+    ranked = []
+    for number, line in enumerate(text.splitlines(), 1):
+        line = line.lstrip('\ufeff').strip()
+        score = sum(counts[term] for term in tokens(line))
+        if score:
+            ranked.append({'text': line, 'score': score,
+                           'citation': Passage(source, number, number, line).citation()})
+    return sorted(ranked, key=lambda row: -row['score'])[:limit]
+
+
+def _highlights_selftest():
+    assert highlights('water water\nsoil\nwater', 2) == [
+        {'text': 'water water', 'score': 6, 'citation': '<text>:1'},
+        {'text': 'water', 'score': 3, 'citation': '<text>:3'}]
+    assert [row['text'] for row in highlights('zebra\napple')] == ['zebra', 'apple']
+    messy = ' \ufeffＤＲＡＦＴ draft...\r\n\r\n\tunfinished draft'
+    assert highlights(messy, 1) == [
+        {'text': 'ＤＲＡＦＴ draft...', 'score': 6, 'citation': '<text>:1'}]
+    assert highlights('नीति नीति\nموسم موسم', 2)[1]['citation'] == '<text>:2'
+    assert highlights('unfinished tail')[0]['text'] == 'unfinished tail'
+    for empty in ('', ' \r\n\t', 'the और اور\n123 !!!'):
+        assert highlights(empty) == []
+    assert len(highlights('alpha\nbeta', 10)) == 2
+    for kwargs in ({}, {'text': 42}, {'text': b'water'}, {'text': []},
+                   {'text': 'water', 'path': 'note.md'}, {'path': 42},
+                   {'text': 'x' * (MAX_BYTES + 1)},
+                   {'text': 'जल' * (MAX_BYTES // 3)}):
+        try:
+            highlights(**kwargs)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('invalid highlights input accepted')
+    for limit in (0, -1, True, 1.5, '2', None):
+        try:
+            highlights('water', limit)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('invalid highlights limit accepted')
+    from unittest.mock import patch
+    with tempfile.TemporaryDirectory() as temp:
+        root = Path(temp)
+        note = root / 'note.MD'
+        note.write_bytes(b'\xef\xbb\xbfwater\r\n\r\nwater water')
+        assert highlights(path=note, limit=1) == [
+            {'text': 'water water', 'score': 6, 'citation': 'note.MD:3'}]
+        for kwargs in ({'path': root}, {'path': root / 'missing.txt'},
+                       {'path': root / 'bad.csv'}):
+            try:
+                highlights(**kwargs)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError('invalid highlights path accepted')
+        with patch.object(Path, 'is_symlink', return_value=True):
+            try:
+                highlights(path=note)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError('highlights accepted symlink')
+        with patch.object(Path, 'open', side_effect=OSError('denied')):
+            try:
+                highlights(path=note)
+            except OSError:
+                pass
+            else:
+                raise AssertionError('highlights swallowed I/O error')
+        note.write_text('', encoding='utf-8')
+        assert highlights(path=note) == []
+        for data in (b'\xff', b'x' * (MAX_BYTES + 1)):
+            note.write_bytes(data)
+            try:
+                highlights(path=note)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError('invalid highlights document accepted')
+
+
 def selftest():
+    _highlights_selftest()
     _timeline_selftest()
     _glossary_selftest()
     _folder_selftest()
@@ -1158,9 +1281,20 @@ def main():
     event_source.add_argument('--text')
     event_source.add_argument('--path')
     events.add_argument('--limit', type=int, default=50)
+    marks = commands.add_parser('highlights')
+    mark_source = marks.add_mutually_exclusive_group(required=True)
+    mark_source.add_argument('--text')
+    mark_source.add_argument('--path')
+    marks.add_argument('--limit', type=int, default=3)
     args = parser.parse_args()
     if args.test:
         selftest()
+    elif args.command == 'highlights':
+        try:
+            result = highlights(args.text, args.limit, path=args.path)
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
+        print(json.dumps({'highlights': result}, ensure_ascii=True))
     elif args.command == 'timeline':
         try:
             result = timeline(args.text, args.limit, path=args.path)
