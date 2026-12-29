@@ -4,6 +4,14 @@ Usage:
   python3 vazir_knowledge.py search ./notes "refund policy" --limit 5
   python3 vazir_knowledge.py --test
   API: build_index(path).search("refund policy")
+  API: keywords("climate climate and water", limit=5)
+  API: keywords(path="notes.md")
+  python3 vazir_knowledge.py keywords --text "climate and water"
+
+Keywords accepts text or one UTF-8 document and returns normalized Hindi,
+Urdu and English words, ranked by frequency then alphabetical tie-break.
+Stopwords, numbers and one-letter fragments are omitted. Invalid keyword
+inputs raise ValueError; file errors raise OSError (CLI exits nonzero).
 
 Input is one .txt/.md/.rst file or a directory of such files. Output is
 JSON with ranked passages, scores, relative source paths and inclusive
@@ -134,7 +142,105 @@ def build_index(path):
     return KnowledgeIndex(passages, warnings)
 
 
+# Deliberately small stopword lists: lexical topics, not translation or stemming.
+_STOPWORDS = frozenset('''a an the and or but of to in on for with is are was were
+be been being this that these those it its as at by from not you your we our i
+है हैं था थी थे और या का की के को में से पर एक यह वह भी तो लिए
+ہے ہیں تھا تھی تھے اور یا کا کی کے کو میں سے پر ایک یہ وہ بھی تو لیے'''.split())
+
+
+def keywords(text=None, limit=10, *, path=None):
+    """Return up to limit normalized keywords, frequency first then alphabetic.
+
+    Supply Unicode text OR path= to one UTF-8 .txt/.md/.rst document.
+    Empty/stopword-only input returns []; invalid inputs raise ValueError.
+    File I/O errors propagate as OSError. No network, stemming or translation.
+    """
+    if type(limit) is not int or limit < 1:
+        raise ValueError('limit must be a positive integer')
+    if (text is None) == (path is None):
+        raise ValueError('supply exactly one of text or path')
+    if path is not None:
+        if not isinstance(path, (str, Path)):
+            raise ValueError('path must be a string or Path')
+        document = Path(path)
+        if document.is_symlink() or document.suffix.lower() not in SUFFIXES:
+            raise ValueError('expected a regular .txt/.md/.rst document')
+        if not document.is_file():
+            raise ValueError('document does not exist or is not a regular file')
+        with document.open('rb') as stream:
+            data = stream.read(MAX_BYTES + 1)
+        if len(data) > MAX_BYTES:
+            raise ValueError('file exceeds 2,000,000 bytes')
+        try:
+            text = data.decode('utf-8-sig')
+        except UnicodeDecodeError as error:
+            raise ValueError('document is not valid UTF-8') from error
+    if not isinstance(text, str):
+        raise ValueError('text must be a string')
+    if len(text) > MAX_BYTES or len(text.encode('utf-8', errors='replace')) > MAX_BYTES:
+        raise ValueError('text exceeds 2,000,000 bytes')
+    counts = Counter(term for term in tokens(text)
+                     if term not in _STOPWORDS
+                     and sum(unicodedata.category(c).startswith('L') for c in term) >= 2)
+    return sorted(counts, key=lambda term: (-counts[term], term))[:limit]
+
+
+def _keywords_selftest():
+    assert keywords('The climate climate and water!') == ['climate', 'water']
+    assert keywords('नीति नीति और शिक्षा') == ['नीति', 'शिक्षा']
+    assert keywords('موسم موسم اور تعلیم') == ['موسم', 'تعلیم']
+    assert keywords('  ＡＩ ai...\nwater 123 _ ! ', 1) == ['ai']
+    assert keywords('draft... climate? incomplete cli') == ['cli', 'climate', 'draft', 'incomplete']
+    for empty in ('', '  !!! 123 ', 'the और اور'):
+        assert keywords(empty) == []
+    assert keywords('zebra apple') == keywords('apple zebra') == ['apple', 'zebra']
+    for bad in (None, 42, b'water', ['water']):
+        try:
+            keywords(bad)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('invalid keyword input accepted')
+    for limit in (0, -1, True, 1.5, '2'):
+        try:
+            keywords('water', limit)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('invalid keyword limit accepted')
+    with tempfile.TemporaryDirectory() as temp:
+        root = Path(temp)
+        note = root / 'note.md'
+        note.write_bytes('\ufeffClimate\r\nclimate और नीति'.encode('utf-8'))
+        assert keywords(path=note) == ['climate', 'नीति']
+        note.write_text('', encoding='utf-8')
+        assert keywords(path=note) == []
+        for data in (b'\xff', b'x' * (MAX_BYTES + 1)):
+            note.write_bytes(data)
+            try:
+                keywords(path=note)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError('invalid document accepted')
+        for path in (root, root / 'missing.txt', root / 'note.csv'):
+            try:
+                keywords(path=path)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError('invalid document path accepted')
+        try:
+            keywords('text', path=note)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('ambiguous input accepted')
+
+
 def selftest():
+    _keywords_selftest()
     with tempfile.TemporaryDirectory() as temp:
         root = Path(temp)
         (root / 'docs').mkdir()
@@ -185,9 +291,20 @@ def main():
     search.add_argument('path')
     search.add_argument('query')
     search.add_argument('--limit', type=int, default=5)
+    topics = commands.add_parser('keywords')
+    source = topics.add_mutually_exclusive_group(required=True)
+    source.add_argument('--text')
+    source.add_argument('--path')
+    topics.add_argument('--limit', type=int, default=10)
     args = parser.parse_args()
     if args.test:
         selftest()
+    elif args.command == 'keywords':
+        try:
+            result = keywords(args.text, args.limit, path=args.path)
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
+        print(json.dumps({'keywords': result}, ensure_ascii=True))
     elif args.command == 'search':
         try:
             index = build_index(args.path)
