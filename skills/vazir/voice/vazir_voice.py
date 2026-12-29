@@ -11,6 +11,11 @@
   python3 vazir_voice.py --test
 
 
+v17 adds [sad] for softer, slower, lower-pitched delivery; switches with
+[shout]/[whisper] and resets at newline. Piper rate/pitch/gain, eSpeak
+parameters and deterministic tone approximations are covered by mocked tests.
+No new arguments, dependencies, downloads or demo renders.
+
 v16 adds [shout] for the rest of a line, switching with [whisper]; newline
 restores normal voice. Shout raises bounded pitch/gain in Piper, eSpeak
 amplitude/pitch, and tone pitch/gain. Empty/malformed tags fail before I/O.
@@ -262,9 +267,9 @@ def _custom_audio(text, voice, speed, pitch, whisper=False):
     return render(selected) or render(None)
 
 
-# Line-local delivery tags: False=normal, True=whisper, "shout"=loud.
+# Line-local delivery tags: False=normal, True=whisper, "shout"=loud, "sad"=soft/slow/low.
 # Keep the existing private whisper plumbing and public interface compatible.
-_WHISPER_TAG = re.compile(r'\[(?:whisper|shout)\b[^\]\n]*(?:\]|$)', re.I | re.M)
+_WHISPER_TAG = re.compile(r'\[(?:whisper|shout|sad)\b[^\]\n]*(?:\]|$)', re.I | re.M)
 
 
 def _whisper_parts(text):
@@ -272,16 +277,16 @@ def _whisper_parts(text):
     for line in text.splitlines(keepends=True):
         end, quiet = 0, False
         for match in _WHISPER_TAG.finditer(line):
-            if match[0].lower() not in ('[whisper]', '[shout]'):
-                raise ValueError('use [whisper] or [shout] followed by spoken text')
+            if match[0].lower() not in ('[whisper]', '[shout]', '[sad]'):
+                raise ValueError('use [whisper], [shout] or [sad] followed by spoken text')
             fragment = line[end:match.start()]
             if quiet and not any(c.isalnum() for c in _without_custom(fragment)):
-                raise ValueError('empty whisper section')
+                raise ValueError('empty delivery section')
             parts.append((quiet, fragment))
-            end, quiet = match.end(), ('shout' if match[0].lower() == '[shout]' else True)
+            end, quiet = match.end(), ({'[shout]': 'shout', '[sad]': 'sad'}.get(match[0].lower(), True))
         fragment = line[end:]
         if quiet and not any(c.isalnum() for c in _without_custom(fragment)):
-            raise ValueError('empty whisper section')
+            raise ValueError('empty delivery section')
         parts.append((quiet, fragment))
     return parts
 
@@ -695,7 +700,7 @@ def _story_lines(text, voice):
         if not line:
             continue
         character = 'narrator'
-        if line.startswith('[') and not re.match(r'\[(?:pause|whisper|shout)\b', line, re.I):
+        if line.startswith('[') and not re.match(r'\[(?:pause|whisper|shout|sad)\b', line, re.I):
             match = re.fullmatch(r'\[([a-z]+)\]\s*(.+)', line)
             if match is None or match[1] not in _CHARACTERS:
                 raise ValueError('expected [narrator], [budha], or [bachcha] and text')
@@ -792,7 +797,7 @@ def synthesize(text, *, voice=None, speed='normal', _pitch=None, _lines=True, pr
     text = apply_pronunciations(text, pronunciations)
     rate = _speed_value(speed)
     """Return WAV bytes without touching disk; invalid input fails before rendering."""
-    if _lines and isinstance(text, str) and any(line.lstrip().startswith('[') and not re.match(r'\[(?:pause|whisper|shout)\b', line.lstrip(), re.I) for line in text.splitlines()):
+    if _lines and isinstance(text, str) and any(line.lstrip().startswith('[') and not re.match(r'\[(?:pause|whisper|shout|sad)\b', line.lstrip(), re.I) for line in text.splitlines()):
         return _story(text, voice, speed)
     text = expand_numbers(text, voice)
     if _WHISPER_TAG.search(text):
@@ -816,16 +821,16 @@ def synthesize(text, *, voice=None, speed='normal', _pitch=None, _lines=True, pr
             bank[token] = bytes(2 * round(640 * 175 / rate))
             continue
         voiced = token in {'a', 'aa', 'i', 'ee', 'u', 'oo', 'e', 'ai', 'o', 'au', 'ri', 'uh'}
-        length = round((1120 if voiced else 640) * 175 / rate * (1.3 if emphasized else 1) * (0.65 if _whisper is True else 1))
+        length = round((1120 if voiced else 640) * 175 / rate * (1.3 if emphasized else 1) * (0.65 if _whisper is True else 1.25 if _whisper == 'sad' else 1))
         frequency = 180 + sum((i + 1) * ord(c) for i, c in enumerate(token)) % 380
-        tone_pitch = max(0, (50 if _pitch is None else _pitch) - 20) if _whisper is True else min(99, (50 if _pitch is None else _pitch) + 15) if _whisper == 'shout' else _pitch
+        tone_pitch = max(0, (50 if _pitch is None else _pitch) - 20) if _whisper is True else min(99, (50 if _pitch is None else _pitch) + 15) if _whisper == 'shout' else max(0, (50 if _pitch is None else _pitch) - 15) if _whisper == 'sad' else _pitch
         if tone_pitch is not None:
             frequency *= 2 ** ((tone_pitch - 50) / 50)
         signal = bytearray(2 * length)
         for j in range(length):
             phase = math.tau * frequency * j / RATE
             envelope = min(1.0, j / 96, (length - 1 - j) / 96)
-            sample = (9500 if emphasized else 6500) * (0.25 if _whisper is True else 1.65 if _whisper == 'shout' else 1) * envelope * (math.sin(phase) + 0.25 * math.sin(2 * phase))
+            sample = (9500 if emphasized else 6500) * (0.25 if _whisper is True else 1.65 if _whisper == 'shout' else 0.55 if _whisper == 'sad' else 1) * envelope * (math.sin(phase) + 0.25 * math.sin(2 * phase))
             struct.pack_into('<h', signal, 2 * j, int(sample))
         bank[key] = signal
     output = io.BytesIO()
@@ -897,7 +902,7 @@ def _neural(parts, voice, rate, pitch, whisper):
                 if not part.strip():
                     continue
                 shift = 2 ** (((50 if pitch is None else pitch) - 50 +
-                               (5 if marked else 0) - (12 if whisper is True else -15 if whisper == 'shout' else 0)) / 100)
+                               (5 if marked else 0) - (12 if whisper is True else -15 if whisper == 'shout' else 15 if whisper == 'sad' else 0)) / 100)
                 subprocess.run([engine, '--model', str(model), '--config', str(config),
                                 '--output_file', str(output), '--length_scale',
                                 str(175 / rate * shift)],
@@ -916,7 +921,7 @@ def _neural(parts, voice, rate, pitch, whisper):
                 pcm = _breath_pcm(pcm)
                 samples = struct.unpack('<' + str(count) + 'h', pcm)
                 step = hz * shift / 22050
-                gain = (1.22 if marked else 1) * (0.25 if whisper is True else 1.65 if whisper == 'shout' else 1)
+                gain = (1.22 if marked else 1) * (0.25 if whisper is True else 1.65 if whisper == 'shout' else 0.55 if whisper == 'sad' else 1)
                 for i in range(max(1, round(count / step))):
                     at = min(count - 1, i * step)
                     left = int(at)
@@ -971,6 +976,8 @@ def _speech(text, voice, *, speed='normal', pitch=None, whisper=False):
         else:
             voice = 'en'
     parts = _emphasis_parts(text)
+    if whisper == 'sad':
+        rate = max(1, round(rate * 0.8))
     neural = _neural(parts, voice, rate, pitch, whisper)
     if neural is not None:
         return neural
@@ -982,6 +989,8 @@ def _speech(text, voice, *, speed='normal', pitch=None, whisper=False):
                        for marked, part in parts)
     if whisper == 'shout':
         pitch = min(99, (50 if pitch is None else pitch) + 15)
+    elif whisper == 'sad':
+        pitch = max(0, (50 if pitch is None else pitch) - 15)
     elif whisper:
         pitch = max(0, (50 if pitch is None else pitch) - 20)
     engine = shutil.which('espeak-ng')
@@ -989,7 +998,7 @@ def _speech(text, voice, *, speed='normal', pitch=None, whisper=False):
         return None
     try:
         result = subprocess.run(
-            [engine, '-v', voice, '--stdout', '--stdin'] + (['-a', '200'] if whisper == 'shout' else ['-a', '25'] if whisper else []) + (['-m'] if markup else []) +
+            [engine, '-v', voice, '--stdout', '--stdin'] + (['-a', '200'] if whisper == 'shout' else ['-a', '55'] if whisper == 'sad' else ['-a', '25'] if whisper else []) + (['-m'] if markup else []) +
             ([] if speed == 'normal' and pitch is None else ['-s', str(rate)]) +
             ([] if pitch is None else ['-p', str(pitch)]),
             input=text.encode('utf-8'), stdout=subprocess.PIPE,
@@ -1047,7 +1056,7 @@ def _chapters(text, voice):
         if current is None:
             raise ValueError('text before first chapter label')
         character = 'narrator'
-        if line.startswith('[') and not re.match(r'\[(?:pause|whisper|shout)\b', line, re.I):
+        if line.startswith('[') and not re.match(r'\[(?:pause|whisper|shout|sad)\b', line, re.I):
             tag = re.fullmatch(r'\[([a-z]+)\]\s*(.+)', line)
             if tag is None or tag[1] not in _CHARACTERS:
                 raise ValueError('expected character label and text')
@@ -1058,17 +1067,17 @@ def _chapters(text, voice):
         quiet = False
         _whisper_parts(line)
         _custom_parts(line)  # keep labels atomic across chapter chunks
-        for word in re.findall(r'\[(?:whisper|shout)\]|\[pause\b[^\]]*\]|\S+', line):
+        for word in re.findall(r'\[(?:whisper|shout|sad)\]|\[pause\b[^\]]*\]|\S+', line):
             if len(word) > 800:
                 raise ValueError('chapter word exceeds 800 characters')
-            if word in ('[whisper]', '[shout]'):
-                if chunk and chunk not in ('[whisper]', '[shout]'):
+            if word in ('[whisper]', '[shout]', '[sad]'):
+                if chunk and chunk not in ('[whisper]', '[shout]', '[sad]'):
                     expanded = expand_numbers(chunk, voice)
                     tokenize(expanded)
                     chapters[current].append((character, expanded))
                 chunk, quiet = word, word
                 continue
-            if chunk and chunk not in ('[whisper]', '[shout]') and len(chunk) + len(word) + 1 > 800:
+            if chunk and chunk not in ('[whisper]', '[shout]', '[sad]') and len(chunk) + len(word) + 1 > 800:
                 expanded = expand_numbers(chunk, voice)
                 tokenize(expanded)
                 chapters[current].append((character, expanded))
@@ -1834,7 +1843,88 @@ def _shout_selftest():
     print('vazir_voice v16: PASS (shout/whisper, tones, mocked engines, chapters, messy, incomplete, failures)')
 
 
+def _sad_selftest():
+    from tempfile import TemporaryDirectory
+    from unittest.mock import patch
+    import os
+
+    def pcm(data):
+        with wave.open(io.BytesIO(data), 'rb') as wav:
+            return wav.readframes(wav.getnframes())
+
+    peak = lambda data: max(abs(x[0]) for x in struct.iter_unpack('<h', pcm(data)))
+    plain = synthesize('hello')
+    loud = synthesize('[sad] hello')
+    quiet = synthesize('[whisper] hello')
+    assert peak(plain) > peak(loud) > peak(quiet)
+    assert len(pcm(loud)) > len(pcm(plain))
+    assert pcm(synthesize('[sad] hello [shout] hello [whisper] hello')) == pcm(loud) + pcm(synthesize('[shout] hello')) + pcm(quiet)
+    assert loud == synthesize('［ＳＡＤ］ HELLO')
+    assert tokenize('[sad] 15 spell: AB') == tokenize('fifteen spell: AB')
+    assert pcm(synthesize('[sad] hello [whisper] hello')) == pcm(loud) + pcm(quiet)
+    assert pcm(synthesize('[whisper] hello [sad] hello')) == pcm(quiet) + pcm(loud)
+    assert pcm(synthesize('[sad] hello\nhello')) == pcm(loud) + pcm(plain)
+    assert synthesize('[budha] [sad] hello') == synthesize('[sad] hello', speed='slow', _pitch=30)
+    assert synthesize('[sad] hello', pronunciations={'hello': 'namaste'}) == synthesize('[sad] namaste')
+    for speed in _SPEEDS:
+        base = synthesize('[sad] *hello* [pause 0] spell: AB', speed=speed)
+        paused = synthesize('[sad] *hello* [pause 250ms] spell: AB', speed=speed)
+        assert len(pcm(paused)) - len(pcm(base)) == 2 * round(RATE * 0.25)
+    with patch(__name__ + '._neural', return_value=None), patch.object(shutil, 'which', return_value='/mock/espeak-ng'), patch.object(subprocess, 'run') as run:
+        run.return_value.stdout = plain
+        synthesize('[sad] hello [whisper] hello [shout] hello', voice='en')
+        commands = [call.args[0] for call in run.call_args_list]
+        assert commands[0][commands[0].index('-a') + 1] == '55'
+        assert commands[0][commands[0].index('-p') + 1] == '35'
+        assert commands[0][commands[0].index('-s') + 1] == '140'
+        assert commands[1][commands[1].index('-a') + 1] == '25'
+        assert commands[2][commands[2].index('-a') + 1] == '200'
+        assert commands[2][commands[2].index('-p') + 1] == '65'
+        assert all(b'sad' not in c.kwargs['input'] for c in run.call_args_list)
+        run.side_effect = subprocess.TimeoutExpired('espeak-ng', 15)
+        assert synthesize('[sad] hello', voice='en') == loud
+    with TemporaryDirectory() as directory:
+        root = Path(directory)
+        model = root / 'voice.onnx'
+        model.touch()
+        Path(str(model) + '.json').touch()
+        scales = []
+        def render(args, **kwargs):
+            scales.append(float(args[args.index('--length_scale') + 1]))
+            with wave.open(args[args.index('--output_file') + 1], 'wb') as wav:
+                wav.setparams((1, 2, RATE, 0, 'NONE', 'not compressed'))
+                wav.writeframes(struct.pack('<h', 2000) * 2000)
+        with patch.dict(os.environ, {'VAZIR_PIPER_MODEL_EN': str(model)}), patch.object(shutil, 'which', return_value='piper'), patch.object(subprocess, 'run', side_effect=render):
+            normal = _speech('hello', 'en')
+            saddened = _speech('hello', 'en', whisper='sad')
+            whispered = _speech('hello', 'en', whisper=True)
+            shouted = _speech('hello', 'en', whisper='shout')
+            assert peak(shouted) > peak(normal)
+            assert math.isclose(scales[1] / scales[0], 1.25 * 2 ** (-15 / 100))
+            assert peak(normal) > peak(saddened) > peak(whispered)
+            assert len(pcm(saddened)) > len(pcm(normal))
+        lines = _chapters('[chapter 1] [sad] ' + 'hello ' * 180, None)[1]
+        assert len(lines) > 1 and all(line.startswith('[sad]') for _, line in lines)
+        paths = write_chapters('[chapter 1] [sad] hello\n[chapter 2] [whisper] hello', root / 'book')
+        assert paths[0].read_bytes() == loud and paths[1].read_bytes() == quiet
+        for bad in ('[sad]', '[sad', '[sad 2] hello', '[sad] ???',
+                    '[sad] [pause 2]', '[sad] hello [whisper]',
+                    '[whisper] [sad] hello', '[sad] spell:',
+                    '[sad] 2026-12-', '*hello [sad] world*'):
+            with patch.object(subprocess, 'run') as run:
+                try:
+                    write_wav(bad, root / 'bad.wav', voice='en')
+                except ValueError:
+                    pass
+                else:
+                    raise AssertionError('invalid sad accepted: ' + bad)
+                run.assert_not_called()
+                assert not (root / 'bad.wav').exists()
+    print('vazir_voice v17: PASS (sad/shout/whisper, tones, mocked engines, chapters, messy, incomplete, failures)')
+
+
 def selftest():
+    _sad_selftest()
     _shout_selftest()
     _natural_selftest()
     _neural_selftest()
