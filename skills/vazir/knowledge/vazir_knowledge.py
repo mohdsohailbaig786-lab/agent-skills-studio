@@ -1,6 +1,18 @@
 """Index and search local UTF-8 text offline, with line-level citations.
 
 Usage:
+  v7 folder API: index = build_index('./notes')
+  index.search('refunds'); index.answer('refunds?'); index.summarize(limit=3)
+  python3 vazir_knowledge.py folder ./notes answer --query 'refunds?' --limit 3
+  python3 vazir_knowledge.py folder ./notes summarize --limit 3
+  python3 vazir_knowledge.py folder ./notes search --query 'refunds'
+  Folder answer/summary return text, citations, sentence attribution and warnings.
+  A single recursive in-memory index covers .txt/.md/.rst files; relative paths
+  disambiguate duplicate basenames. Per-file failures remain warnings. Empty
+  folders give empty results; invalid roots/arguments fail nonzero in the CLI.
+  Existing text/single-file APIs and CLI commands retain their return shapes.
+  Offline stdlib only; lexical extraction, not generated answers. Each file
+  has the existing size/line limits below; total folder size is not bounded.
   API: answer(text, question) or answer(question="refunds?", path="notes.md")
   python3 vazir_knowledge.py answer --text "Refunds take 30 days." --question "Refunds?"
   python3 vazir_knowledge.py search ./notes "refund policy" --limit 5
@@ -108,6 +120,71 @@ class KnowledgeIndex:
                  'text': self.passages[i].text,
                  'score': round(scores[i], 6),
                  'citation': self.passages[i].citation()} for i in ranked]
+
+
+    def answer(self, question, limit=3):
+        """Extract up to limit matching sentences across indexed documents.
+
+        Return {answer, citations, sentences, warnings}; each sentence has a
+        filename/line citation. No inference; empty/no-match gives no sentences.
+        """
+        # Reuse the single-document validator and lexical question semantics.
+        answer('', question)
+        query = ' '.join(keywords(question, limit=MAX_BYTES))
+        hits = self.search(query, max(1, len(self.passages)))
+        if type(limit) is not int or limit < 1:
+            raise ValueError('limit must be a positive integer')
+        rows = []
+        for hit in hits:
+            result = answer(hit['text'], question)
+            if result['answer']:
+                line = hit['start_line'] + int(result['citation'].rsplit(':', 1)[1]) - 1
+                rows.append({'text': result['answer'], 'citation':
+                             Passage(hit['source'], line, line, '').citation()})
+                if len(rows) == limit:
+                    break
+        return {'answer': ' '.join(row['text'] for row in rows),
+                'citations': [row['citation'] for row in rows],
+                'sentences': rows, 'warnings': self.warnings}
+
+    def summarize(self, limit=3):
+        """Frequency-ranked sentences across the index, with source/line citations.
+
+        Rank globally, emit in document order; duplicates within one source
+        are omitted. Same text in different files retains separate attribution.
+        Limits and sentence boundaries follow summarize(); warnings are retained.
+        """
+        if type(limit) is not int or limit < 1:
+            raise ValueError('limit must be a positive integer')
+        candidates, seen = [], set()
+        for passage in self.passages:
+            for offset, line in enumerate(passage.text.splitlines()):
+                pending, sentences = [], []
+                for char in line:
+                    pending.append(char)
+                    if char in '.!?।॥۔؟':
+                        sentences.append(''.join(pending))
+                        pending = []
+                if pending:
+                    sentences.append(''.join(pending))
+                for sentence in sentences:
+                    sentence = ' '.join(sentence.lstrip('\ufeff').split())
+                    terms = [term for term in tokens(sentence) if term not in _STOPWORDS
+                             and sum(unicodedata.category(c).startswith('L') for c in term) >= 2]
+                    key = (passage.source, unicodedata.normalize('NFKC', sentence).casefold())
+                    if terms and key not in seen:
+                        seen.add(key)
+                        number = passage.start_line + offset
+                        candidates.append((sentence, terms,
+                            Passage(passage.source, number, number, '').citation()))
+        counts = Counter(term for _, terms, _ in candidates for term in terms)
+        ranked = sorted(range(len(candidates)), key=lambda i: (
+            -sum(counts[t] for t in candidates[i][1]) / len(candidates[i][1]), i))[:limit]
+        rows = [{'text': candidates[i][0], 'citation': candidates[i][2]}
+                for i in sorted(ranked)]
+        return {'summary': ' '.join(row['text'] for row in rows),
+                'citations': [row['citation'] for row in rows],
+                'sentences': rows, 'warnings': self.warnings}
 
 
 def _passages(source, lines):
@@ -632,7 +709,62 @@ def _answer_selftest():
             else:
                 raise AssertionError('I/O error swallowed')
 
+def _folder_selftest():
+    from unittest.mock import patch
+    with tempfile.TemporaryDirectory() as temp:
+        root = Path(temp)
+        (root / 'nested').mkdir()
+        (root / 'policy.md').write_bytes(b'\xef\xbb\xbfRefunds take 30 days.\r\n\r\nUnfinished refund')
+        (root / 'nested' / 'policy.md').write_text('Refunds need receipts.\nनीति अधूरी', encoding='utf-8')
+        (root / 'third.RST').write_text('Refunds require approval!', encoding='utf-8')
+        (root / 'ignored.csv').write_text('uniqueignored', encoding='utf-8')
+        (root / 'bad.txt').write_bytes(b'\xff')
+        (root / 'empty.txt').write_text('', encoding='utf-8')
+        index = build_index(root)
+        result = index.answer('refunds', limit=10)
+        assert {row['citation'].rsplit(':', 1)[0] for row in result['sentences']} == {
+            'policy.md', 'nested/policy.md', 'third.RST'}
+        assert 'policy.md:1' in result['citations']
+        assert 'nested/policy.md:1' in result['citations']
+        summary = index.summarize(20)
+        assert 'Unfinished refund' in summary['summary']
+        assert 'policy.md:3' in summary['citations']
+        assert 'nested/policy.md:2' in summary['citations']
+        assert summary['warnings'] == index.warnings
+        assert result['warnings'] == index.warnings
+        assert index.warnings[0]['source'] == 'bad.txt'
+        assert not index.answer('uniqueignored')['sentences']
+        assert not index.answer('?!')['citations']
+        assert len(index.summarize(1)['sentences']) == 1
+        assert index.summarize(20) == summary
+        for method in (index.summarize, lambda n: index.answer('refunds', n)):
+            for bad in (0, -1, True, 1.5, '2', None):
+                try:
+                    method(bad)
+                except ValueError:
+                    pass
+                else:
+                    raise AssertionError('invalid folder limit accepted')
+        for bad in (None, 42, b'refunds', 'x' * (MAX_BYTES + 1)):
+            try:
+                index.answer(bad)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError('invalid folder question accepted')
+        empty = build_index(root / 'empty.txt')
+        assert not empty.answer('refunds')['answer']
+        assert not empty.summarize()['summary']
+        # Reusing the index never reopens the files.
+        with patch.object(Path, 'open', side_effect=OSError('denied')):
+            assert index.summarize(20) == summary
+            assert index.answer('refunds', 10) == result
+            broken = build_index(root / 'policy.md')
+            assert broken.warnings and not broken.summarize()['sentences']
+
+
 def selftest():
+    _folder_selftest()
     _answer_selftest()
     _brief_selftest()
     _keywords_selftest()
@@ -708,9 +840,26 @@ def main():
     qa_source.add_argument('--text')
     qa_source.add_argument('--path')
     qa.add_argument('--question', required=True)
+    folder = commands.add_parser('folder')
+    folder.add_argument('path')
+    folder.add_argument('operation', choices=('search', 'answer', 'summarize'))
+    folder.add_argument('--query', default='')
+    folder.add_argument('--limit', type=int, default=3)
     args = parser.parse_args()
     if args.test:
         selftest()
+    elif args.command == 'folder':
+        try:
+            index = build_index(args.path)
+            if args.operation == 'search':
+                result = {'hits': index.search(args.query, args.limit), 'warnings': index.warnings}
+            elif args.operation == 'answer':
+                result = index.answer(args.query, args.limit)
+            else:
+                result = index.summarize(args.limit)
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
+        print(json.dumps(result, ensure_ascii=True))
     elif args.command == 'answer':
         try:
             result = answer(args.text, args.question, path=args.path)
