@@ -17,6 +17,12 @@ or pass None to keep indefinitely (also clears a replaced key's old expiry).
 Expired records, tags and expiry metadata are atomically removed on the next
 store operation, not by a background scheduler. Legacy records never expire.
 Snapshots preserve absolute Unix expiry times; importing drops expired records.
+V4: save(..., importance=1) accepts an integer from 1 (default) to 5.
+Recall/filter searches return key/value mappings ordered by descending importance
+within each category; equal scores retain insertion order. Exact-key recall and
+the grouped category order are unchanged. Legacy records have importance 1.
+Replacing without importance resets to 1. Snapshots retain importance metadata;
+forget and expiry remove it. Invalid scores are rejected without modifying data.
 Inputs: a caller-owned path, a category, a nonblank string key and a strict
 JSON value. Category-only recall returns a key/value mapping. Save replaces
 an existing key; forget returns whether a key was removed. Missing keys
@@ -90,6 +96,11 @@ def _tags(tags):
     return result
 
 
+def _importance(score):
+    if type(score) is not int or not 1 <= score <= 5:
+        raise ValueError('Importance must be an integer from 1 to 5')
+
+
 class Memory:
     """Read and update one size-limited local store, with atomic replacement."""
 
@@ -116,7 +127,7 @@ class Memory:
 
     @staticmethod
     def _validate(data):
-        if type(data) is not dict or set(data) - {'_tags', '_expires'} != set(CATEGORIES):
+        if type(data) is not dict or set(data) - {'_tags', '_expires', '_importance'} != set(CATEGORIES):
             raise ValueError('Invalid memory store categories')
         if any(type(bucket) is not dict for bucket in (data[c] for c in CATEGORIES)):
             raise ValueError('Invalid memory category')
@@ -139,6 +150,15 @@ class Memory:
                 if type(tags) is not list or not tags or tags != _tags(tags):
                     raise ValueError('Invalid stored tags')
 
+        importance = data.get('_importance', {})
+        if type(importance) is not dict or set(importance) - set(CATEGORIES):
+            raise ValueError('Invalid importance categories')
+        for category, entries in importance.items():
+            if type(entries) is not dict or set(entries) - set(data[category]):
+                raise ValueError('Invalid importance references')
+            for score in entries.values():
+                _importance(score)
+
         expiry = data.get('_expires', {})
         if type(expiry) is not dict or set(expiry) - set(CATEGORIES):
             raise ValueError('Invalid expiry categories')
@@ -153,7 +173,7 @@ class Memory:
     @staticmethod
     def _drop(data, category, key):
         del data[category][key]
-        for name in ('_tags', '_expires'):
+        for name in ('_tags', '_expires', '_importance'):
             Memory._set_metadata(data, name, category, key, None)
 
     @staticmethod
@@ -187,7 +207,7 @@ class Memory:
         if category not in CATEGORIES:
             raise ValueError('Expected preferences, conversations or tasks')
 
-    def save(self, category, key, value, *, tags=(), expires_in=None):
+    def save(self, category, key, value, *, tags=(), expires_in=None, importance=1):
         self._category(category)
         _validate_key(key)
         raw = _encode(value)
@@ -200,6 +220,7 @@ class Memory:
         if type(value) is not type(normalized) or value != normalized:
             raise ValueError('Value must round-trip as JSON without conversion')
         labels = _tags(tags)
+        _importance(importance)
         deadline = None
         if expires_in is not None:
             if (type(expires_in) not in (int, float) or expires_in <= 0
@@ -212,6 +233,8 @@ class Memory:
         data[category][key] = normalized
         self._set_tags(data, category, key, labels)
         self._set_metadata(data, '_expires', category, key, deadline)
+        self._set_metadata(data, '_importance', category, key,
+                           importance if importance != 1 else None)
         self._write(data)
 
     @staticmethod
@@ -246,8 +269,10 @@ class Memory:
                 or keyword in _encode(value).decode('utf-8').casefold())
 
         def bucket(cat):
-            return {name: value for name, value in data[cat].items()
-                    if matches(cat, name, value)}
+            scores = data.get('_importance', {}).get(cat, {})
+            names = sorted(data[cat], key=lambda name: -scores.get(name, 1))
+            return {name: data[cat][name] for name in names
+                    if matches(cat, name, data[cat][name])}
 
         if key is not None:
             _validate_key(key)
@@ -314,6 +339,112 @@ def selftest():
             directory = self.enterContext(tempfile.TemporaryDirectory())
             self.path = Path(directory) / 'memory.json'
             self.memory = Memory(self.path)
+
+        def test_v4_rank_filter_restart_and_ties(self):
+            for category in CATEGORIES:
+                self.memory.save(category, 'legacy', 'plan', tags=['work'])
+                self.memory.save(category, 'high', {'plan': 'हिन्दी'},
+                                 tags=[' Work ', 'work'], importance=5)
+                self.memory.save(category, 'tie', 'PLAN', tags=['work'], importance=5)
+                self.memory.save(category, 'middle', 'plan', tags=['home'], importance=3)
+            other = Memory(self.path)
+            for category in CATEGORIES:
+                self.assertEqual(list(other.recall(category)),
+                                 ['high', 'tie', 'middle', 'legacy'])
+                self.assertEqual(list(other.recall(category, keyword=' PLAN ', tags=['WORK'])),
+                                 ['high', 'tie', 'legacy'])
+                self.assertEqual(other.recall(category, 'high'), {'plan': 'हिन्दी'})
+                with self.assertRaises(KeyError):
+                    other.recall(category, 'high', tags=['home'])
+            grouped = other.recall(keyword='plan', tags=['work'])
+            self.assertEqual(list(grouped), list(CATEGORIES))
+            for bucket in grouped.values():
+                self.assertEqual(list(bucket), ['high', 'tie', 'legacy'])
+
+        def test_v4_legacy_replacement_and_roundtrip(self):
+            legacy = {cat: {} for cat in CATEGORIES}
+            legacy['tasks'] = {'first': 1, 'second': 2}
+            self.path.write_text(json.dumps(legacy), encoding='utf-8')
+            self.assertEqual(list(self.memory.recall('tasks')), ['first', 'second'])
+            self.memory.save('tasks', 'second', 2, importance=4)
+            snapshot = self.memory.export_json()
+            other = Memory(self.path.with_name('other.json'))
+            self.assertEqual(other.import_json(snapshot), 2)
+            self.assertEqual(other.export_json(), snapshot)
+            self.assertEqual(list(other.recall('tasks')), ['second', 'first'])
+            other.save('tasks', 'second', 3)
+            self.assertNotIn('_importance', json.loads(other.export_json()))
+            self.assertEqual(list(other.recall('tasks')), ['first', 'second'])
+            other.save('tasks', 'first', 1, importance=2)
+            other.save('tasks', 'second', 3, importance=1)
+            self.assertEqual(other.recall('tasks', 'second'), 3)
+
+        def test_v4_invalid_scores_preserve_bytes(self):
+            self.memory.save('tasks', 'keep', 'plan', importance=5)
+            before = self.path.read_bytes()
+            for score in (None, True, False, 0, 6, -1, 3.0, '5', [], {},
+                          float('nan'), float('inf')):
+                with self.subTest(score=score), self.assertRaises(ValueError):
+                    self.memory.save('tasks', 'keep', 'changed', importance=score)
+                self.assertEqual(self.path.read_bytes(), before)
+
+        def test_v4_messy_snapshots_and_corrupt_store(self):
+            self.memory.save('tasks', 'keep', 'plan', importance=5)
+            before = self.path.read_bytes()
+            for metadata in (None, [], {'unknown': {}}, {'tasks': []},
+                             {'tasks': {'missing': 4}}, {'tasks': {'keep': True}},
+                             {'tasks': {'keep': 6}}, {'tasks': {'keep': '5'}}):
+                data = json.loads(before)
+                data['_importance'] = metadata
+                broken = json.dumps(data)
+                with self.subTest(metadata=metadata):
+                    with self.assertRaises(ValueError):
+                        self.memory.import_json(broken)
+                    self.assertEqual(self.path.read_bytes(), before)
+                    self.path.write_text(broken, encoding='utf-8')
+                    raw = self.path.read_bytes()
+                    with self.assertRaises(ValueError):
+                        self.memory.recall()
+                    with self.assertRaises(ValueError):
+                        self.memory.save('tasks', 'new', 1)
+                    self.assertEqual(self.path.read_bytes(), raw)
+                    self.path.write_bytes(before)
+            partial = before.decode('utf-8')[:-1]
+            with self.assertRaises(ValueError):
+                self.memory.import_json(partial)
+            self.assertEqual(self.path.read_bytes(), before)
+
+        def test_v4_forget_and_expiry_cleanup(self):
+            with patch.object(time, 'time', return_value=1000):
+                self.memory.save('tasks', 'short', 'plan', tags=['work'],
+                                 expires_in=10, importance=5)
+                self.memory.save('tasks', 'keep', 2, importance=3)
+                snapshot = self.memory.export_json()
+            with patch.object(time, 'time', return_value=1010):
+                self.assertEqual(self.memory.recall('tasks'), {'keep': 2})
+                data = json.loads(self.memory.export_json())
+                self.assertEqual(data['_importance'], {'tasks': {'keep': 3}})
+                self.assertNotIn('_tags', data)
+                self.assertNotIn('_expires', data)
+                self.assertEqual(self.memory.import_json(snapshot), 1)
+                self.assertIs(self.memory.forget('tasks', 'keep'), True)
+                self.assertNotIn('_importance', json.loads(self.memory.export_json()))
+            self.memory.save('tasks', 'bulk', 'plan', importance=4)
+            self.assertEqual(self.memory.forget(keyword='PLAN'), 1)
+            self.assertNotIn('_importance', json.loads(self.memory.export_json()))
+
+        def test_v4_failed_write_preserves_rank_and_metadata(self):
+            self.memory.save('tasks', 'keep', 1, importance=5)
+            before = self.path.read_bytes()
+            with patch.object(os, 'replace', side_effect=OSError('disk failure')):
+                with self.assertRaises(OSError):
+                    self.memory.save('tasks', 'keep', 2, importance=2)
+                with self.assertRaises(OSError):
+                    self.memory.forget('tasks', 'keep')
+                with self.assertRaises(OSError):
+                    self.memory.import_json(before.decode('utf-8'))
+            self.assertEqual(self.path.read_bytes(), before)
+            self.assertEqual(list(self.path.parent.iterdir()), [self.path])
 
         def test_round_trip(self):
             for category, value in zip(CATEGORIES, ['हिन्दी', ['hello'], {'done': False}]):
