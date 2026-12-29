@@ -6,6 +6,11 @@ plan("Release", [{"id": "qa", "title": "Test", "priority": 10},
                  {"id": "ship", "title": "Publish", "depends_on": ["qa"]}])
 Returns a JSON-compatible goal, ordered task records and planning questions.
 An undivided goal needs clarification; invalid graphs raise ValueError.
+For a live in-memory handoff, use queue = PlannerQueue("Draft; Review"),
+then task = queue.assign() and task = queue.complete(task["id"]) after success.
+Both methods return a task record or None; queue.questions holds clarifications.
+Invalid completion raises ValueError without advancing. Do not call complete
+for failed work. The caller executes tasks; the queue runs no background worker.
 No network or third-party packages. Run vazir_planner.py --test for checks.
 """
 
@@ -82,6 +87,41 @@ def plan(goal, tasks=None):
     return {"goal": goal, "tasks": ordered, "questions": []}
 
 
+class PlannerQueue:
+    """Assign one task at a time; completion immediately returns the next task."""
+
+    def __init__(self, goal, tasks=None):
+        result = plan(goal, tasks)
+        self.questions = result["questions"]
+        positions = ({task["id"].strip(): i for i, task in enumerate(tasks)}
+                     if tasks is not None else
+                     {task["id"]: i for i, task in enumerate(result["tasks"])})
+        self._pending = sorted(result["tasks"],
+                               key=lambda task: (-task["priority"], positions[task["id"]]))
+        self._done = set()
+        self._active = None
+
+    def assign(self):
+        """Return the active task or assign the highest-priority ready task."""
+        if self._active is None:
+            for index, task in enumerate(self._pending):
+                if self._done.issuperset(task["depends_on"]):
+                    self._active = self._pending.pop(index)
+                    break
+        if self._active is None:
+            return None
+        task = self._active
+        return dict(task, depends_on=task["depends_on"][:])
+
+    def complete(self, task_id):
+        """Mark the active task successful and immediately assign the next one."""
+        if self._active is None or task_id != self._active["id"]:
+            raise ValueError("completion must name the active task")
+        self._done.add(self._active["id"])
+        self._active = None
+        return self.assign()
+
+
 def selftest():
     """Run the offline planner tests and fail if any assertion fails."""
     class PlannerTests(unittest.TestCase):
@@ -125,6 +165,47 @@ def selftest():
                 plan("Goal", [{"id": "a", "title": "A", "priority": True}])
             with self.assertRaisesRegex(ValueError, "duplicate"):
                 plan("Goal", [{"id": "a", "title": "A"}, {"id": "a", "title": "B"}])
+
+        def test_queue_handoff(self):
+            queue = PlannerQueue("Release", [
+                {"id": "ship", "title": "Ship", "priority": 99, "depends_on": ["qa"]},
+                {"id": "docs", "title": "Docs", "priority": 1},
+                {"id": "qa", "title": "QA", "priority": 2},
+                {"id": "notes", "title": "Notes", "priority": 1}])
+            self.assertEqual(queue.assign()["id"], "qa")
+            self.assertEqual(queue.complete("qa")["id"], "ship")
+            self.assertEqual(queue.complete("ship")["id"], "docs")
+            self.assertEqual(queue.complete("docs")["id"], "notes")
+            self.assertIsNone(queue.complete("notes"))
+            self.assertIsNone(queue.assign())
+
+        def test_queue_messy_steps(self):
+            queue = PlannerQueue(" 1. Draft ; ;\n - Review ")
+            first = queue.assign()
+            first["id"] = "changed"
+            self.assertEqual(queue.assign()["id"], "step-1")
+            next_task = queue.complete("step-1")
+            self.assertEqual(next_task["title"], "Review")
+            next_task["depends_on"].clear()
+            self.assertEqual(queue.assign()["depends_on"], ["step-1"])
+
+        def test_queue_incomplete(self):
+            queue = PlannerQueue("Improve onboarding")
+            self.assertTrue(queue.questions)
+            self.assertIsNone(queue.assign())
+
+        def test_queue_rejects_invalid_completion(self):
+            queue = PlannerQueue("Draft; Review")
+            with self.assertRaisesRegex(ValueError, "active task"):
+                queue.complete("step-1")
+            queue.assign()
+            with self.assertRaisesRegex(ValueError, "active task"):
+                queue.complete("step-2")
+            self.assertEqual(queue.assign()["id"], "step-1")
+            queue.complete("step-1")
+            with self.assertRaisesRegex(ValueError, "active task"):
+                queue.complete("step-1")
+            self.assertEqual(queue.assign()["id"], "step-2")
 
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(PlannerTests)
     if not unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful():
