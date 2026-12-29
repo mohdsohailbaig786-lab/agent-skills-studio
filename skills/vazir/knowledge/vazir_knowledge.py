@@ -1,6 +1,11 @@
 """Index and search local UTF-8 text offline, with line-level citations.
 
 Usage:
+  v11 API: compare("shared\nleft", "shared\nright")
+  compare(path1="old.md", path2="new.md"); mixed text/file inputs supported.
+  python3 vazir_knowledge.py compare --text1 "left" --path2 new.md
+  Returns {common, only_first, only_second}: rows with text and citations.
+  Exact trimmed nonblank lines; all occurrences cited, common cites both sides.
   v10 API: highlights(text, limit=3) or highlights(path="notes.md", limit=3)
   python3 vazir_knowledge.py highlights --path notes.md --limit 3
   Returns ranked [{text, score, citation}]; keyword-frequency sums, stable ties.
@@ -1186,7 +1191,153 @@ def _highlights_selftest():
                 raise AssertionError('invalid highlights document accepted')
 
 
+def _compare_source(text, path, label):
+    """Load one bounded comparison source and retain physical line numbers."""
+    if (text is None) == (path is None):
+        raise ValueError('supply exactly one of text or path for each side')
+    if path is not None:
+        if not isinstance(path, (str, Path)):
+            raise ValueError('path must be a string or Path')
+        document = Path(path)
+        if document.is_symlink() or document.suffix.lower() not in SUFFIXES:
+            raise ValueError('expected a regular .txt/.md/.rst document')
+        if not document.is_file():
+            raise ValueError('document does not exist or is not a regular file')
+        with document.open('rb') as stream:
+            data = stream.read(MAX_BYTES + 1)
+        if len(data) > MAX_BYTES:
+            raise ValueError('file exceeds 2,000,000 bytes')
+        try:
+            text = data.decode('utf-8-sig')
+        except UnicodeDecodeError as error:
+            raise ValueError('document is not valid UTF-8') from error
+        # Keep the supplied path (not just basename) to distinguish documents.
+        label = f'{label}({document.as_posix()})'
+    if not isinstance(text, str):
+        raise ValueError('text must be a string')
+    if len(text) > MAX_BYTES or len(text.encode('utf-8', errors='replace')) > MAX_BYTES:
+        raise ValueError('text exceeds 2,000,000 bytes')
+    lines = {}
+    for number, line in enumerate(text.lstrip('\ufeff').splitlines(), 1):
+        line = line.strip()
+        if line:
+            lines.setdefault(line, []).append(
+                Passage(label, number, number, line).citation())
+    return lines
+
+
+def compare(text1=None, text2=None, *, path1=None, path2=None):
+    """Compare two texts/documents offline, returning common/only_first/only_second.
+
+    Each side requires exactly one text or UTF-8 .txt/.md/.rst path; mixed
+    text/file input is supported. Each output row is {text, citations}, with
+    every occurrence cited. Common rows cite BOTH sides. Sources are labelled
+    first/second (plus supplied paths for files), so identical filenames and
+    repeated lines remain unambiguous. Rows retain first-occurrence order;
+    duplicates collapse, not a sequence diff. Leading/trailing whitespace,
+    an initial BOM and newline style are ignored; case and internal spaces
+    are significant. Blank lines are omitted, unfinished lines kept verbatim
+    after trimming. Empty inputs yield empty lists. No semantic inference.
+    Each input is bounded to MAX_BYTES; invalid arguments/documents raise
+    ValueError, file I/O propagates OSError. No network or third-party imports.
+    """
+    first = _compare_source(text1, path1, 'first')
+    second = _compare_source(text2, path2, 'second')
+    return {
+        'common': [{'text': line, 'citations': refs + second[line]}
+                   for line, refs in first.items() if line in second],
+        'only_first': [{'text': line, 'citations': refs}
+                       for line, refs in first.items() if line not in second],
+        'only_second': [{'text': line, 'citations': refs}
+                        for line, refs in second.items() if line not in first],
+    }
+
+
+def _compare_selftest():
+    empty = {'common': [], 'only_first': [], 'only_second': []}
+    assert compare('', '') == empty
+    assert compare(' \n\t', '\r\n') == empty
+    result = compare('\ufeff  same\r\n\r\nfirst unfinished\r\nsame',
+                     'same\nsecond अधूरा\nsame')
+    assert result == {
+        'common': [{'text': 'same', 'citations':
+                    ['first:1', 'first:4', 'second:1', 'second:3']}],
+        'only_first': [{'text': 'first unfinished', 'citations': ['first:3']}],
+        'only_second': [{'text': 'second अधूरा', 'citations': ['second:2']}],
+    }
+    assert compare('हवा\nہوا\n!', 'ہوا\nहवा\n!')['only_first'] == []
+    assert [r['text'] for r in compare('z\na', 'a\nz')['common']] == ['z', 'a']
+    assert compare('Case\na  b', 'case\na b')['common'] == []
+    assert compare('', 'tail')['only_second'][0]['citations'] == ['second:1']
+    for kwargs in ({}, {'text1': 'x'}, {'text2': 'x'},
+                   {'text1': 42, 'text2': ''}, {'text1': '', 'text2': b'x'},
+                   {'text1': [], 'text2': ''}, {'text1': '', 'text2': False},
+                   {'text1': 'x' * (MAX_BYTES + 1), 'text2': ''},
+                   {'text1': '', 'text2': 'नी' * MAX_BYTES}):
+        try:
+            compare(**kwargs)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('invalid comparison input accepted')
+    from unittest.mock import patch
+    with tempfile.TemporaryDirectory() as temp:
+        root = Path(temp)
+        first = root / 'one' / 'note.MD'
+        second = root / 'two' / 'note.MD'
+        first.parent.mkdir()
+        second.parent.mkdir()
+        first.write_bytes(b'\xef\xbb\xbfsame\r\n\r\nleft')
+        second.write_text('same\nright', encoding='utf-8')
+        result = compare(path1=first, path2=second)
+        assert result['common'] == [{'text': 'same', 'citations':
+            [f'first({first.as_posix()}):1', f'second({second.as_posix()}):1']}]
+        assert result['only_first'][0]['citations'] == [f'first({first.as_posix()}):3']
+        assert compare('same', path2=second)['common'][0]['citations'][0] == 'first:1'
+        assert compare(path1=first, text2='same')['common'][0]['citations'][-1] == 'second:1'
+        for side in (1, 2):
+            other = {'text2': ''} if side == 1 else {'text1': ''}
+            for bad in (42, root, root / 'missing.txt', root / 'bad.csv'):
+                try:
+                    compare(**other, **{f'path{side}': bad})
+                except ValueError:
+                    pass
+                else:
+                    raise AssertionError('invalid comparison path accepted')
+            try:
+                compare(**other, **{f'text{side}': 'x', f'path{side}': first})
+            except ValueError:
+                pass
+            else:
+                raise AssertionError('ambiguous comparison source accepted')
+            for data in (b'\xff', b'x' * (MAX_BYTES + 1)):
+                first.write_bytes(data)
+                try:
+                    compare(**other, **{f'path{side}': first})
+                except ValueError:
+                    pass
+                else:
+                    raise AssertionError('invalid comparison document accepted')
+            first.write_text('', encoding='utf-8')
+            assert compare(**other, **{f'path{side}': first}) == empty
+            with patch.object(Path, 'is_symlink', return_value=True):
+                try:
+                    compare(**other, **{f'path{side}': first})
+                except ValueError:
+                    pass
+                else:
+                    raise AssertionError('comparison accepted symlink')
+            with patch.object(Path, 'open', side_effect=OSError('denied')):
+                try:
+                    compare(**other, **{f'path{side}': first})
+                except OSError:
+                    pass
+                else:
+                    raise AssertionError('comparison swallowed I/O failure')
+
+
 def selftest():
+    _compare_selftest()
     _highlights_selftest()
     _timeline_selftest()
     _glossary_selftest()
@@ -1286,9 +1437,22 @@ def main():
     mark_source.add_argument('--text')
     mark_source.add_argument('--path')
     marks.add_argument('--limit', type=int, default=3)
+    comparison = commands.add_parser('compare')
+    first_source = comparison.add_mutually_exclusive_group(required=True)
+    first_source.add_argument('--text1')
+    first_source.add_argument('--path1')
+    second_source = comparison.add_mutually_exclusive_group(required=True)
+    second_source.add_argument('--text2')
+    second_source.add_argument('--path2')
     args = parser.parse_args()
     if args.test:
         selftest()
+    elif args.command == 'compare':
+        try:
+            result = compare(args.text1, args.text2, path1=args.path1, path2=args.path2)
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
+        print(json.dumps(result, ensure_ascii=True))
     elif args.command == 'highlights':
         try:
             result = highlights(args.text, args.limit, path=args.path)
