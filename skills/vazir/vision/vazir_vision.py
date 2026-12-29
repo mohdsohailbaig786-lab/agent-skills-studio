@@ -1,4 +1,4 @@
-"""Vazir Vision v4: offline OCR for a single scanned page or image.
+"""Vazir Vision v5: offline OCR for a single scanned page or image.
 
 
 
@@ -6,6 +6,9 @@
 Usage: python3 vazir_vision.py page.png [--lang eng|hin|urd|eng+hin+urd] [--no-cleanup]
 Grayscale contrast and mild sharpening help faint or mildly blurred text.
 Use --no-cleanup for baseline grayscale OCR; severe blur cannot be recovered.
+Before cleanup/OCR, low Laplacian variance adds a blur/low-detail warning.
+OCR still runs; sharp images get no extra warning. This heuristic is not a
+focus guarantee: blank pages also warn; tiny (<3x3) images are not scored.
 Tests: python3 vazir_vision.py --test (standard library only).
 Input: local PNG, JPEG or single-frame TIFF; max 20 MiB and 16 MP.
 Output: JSON with dimensions, text, lines, word boxes and confidence, plus
@@ -60,6 +63,39 @@ class VisionError(Exception):
 
 
 
+
+
+BLUR_THRESHOLD = 100.0
+BLUR_WARNING = ('Photo may be blurry (dhundhli) or low-detail; OCR may be inaccurate. '
+                'Try a sharper, well-lit photo.')
+
+
+def blur_warning(gray):
+    """Native-pixel four-neighbour Laplacian variance; at most 40,000 samples.
+
+    No resizing, sharpening or rotation may precede this heuristic. Low detail
+    (including blank pages) also scores low; this is advice, never an OCR gate.
+    Images smaller than 3x3 have insufficient interior data and are not scored.
+    """
+    import math
+
+    width, height = gray.size
+    if width < 3 or height < 3:
+        return None
+    step_x = max(1, math.ceil((width - 2) / 200))
+    step_y = max(1, math.ceil((height - 2) / 200))
+    pixels = gray.load()
+    count, mean, moment = 0, 0.0, 0.0
+    for y in range(1, height - 1, step_y):
+        for x in range(1, width - 1, step_x):
+            value = (pixels[x - 1, y] + pixels[x + 1, y]
+                     + pixels[x, y - 1] + pixels[x, y + 1]
+                     - 4 * pixels[x, y])
+            count += 1
+            delta = value - mean
+            mean += delta / count
+            moment += delta * (value - mean)
+    return BLUR_WARNING if moment / count < BLUR_THRESHOLD else None
 
 
 def clean_photo(gray):
@@ -127,7 +163,7 @@ def straighten(gray):
                        expand=True, fillcolor=255)
 
 
-def prepare(path, *, cleanup=True):
+def prepare(path, *, cleanup=True, warnings=None):
     """Read and normalize a bounded image without writing temporary files."""
     try:
         from PIL import Image, ImageOps
@@ -148,7 +184,11 @@ def prepare(path, *, cleanup=True):
             bg = Image.new('RGBA', rgba.size, 'white')
             bg.alpha_composite(rgba)
             output = io.BytesIO()
-            gray = straighten(bg.convert('L'))
+            gray = bg.convert('L')
+            warning = blur_warning(gray)
+            if warning and warnings is not None:
+                warnings.append(warning)
+            gray = straighten(gray)
             if cleanup:
                 gray = clean_photo(gray)
             gray.save(output, format='PNG')
@@ -241,7 +281,8 @@ def analyze(path, lang='eng', *, cleanup=True):
         raise VisionError('Invalid OCR language code')
     aliases = {'hi': 'hin', 'ur': 'urd'}
     lang = '+'.join(aliases.get(code.lower(), code) for code in lang.split('+'))
-    png, size = prepare(path, cleanup=cleanup)
+    warnings = []
+    png, size = prepare(path, cleanup=cleanup, warnings=warnings)
     try:
         proc = subprocess.run(['tesseract', 'stdin', 'stdout', '-l', lang, '--psm', '3', 'tsv'],
                               input=png, capture_output=True, check=True, timeout=30)
@@ -252,7 +293,9 @@ def analyze(path, lang='eng', *, cleanup=True):
     except OSError as exc:
         raise VisionError('Cannot start local Tesseract') from exc
     try:
-        return parse_layout(proc.stdout.decode('utf-8'), *size)
+        result = parse_layout(proc.stdout.decode('utf-8'), *size)
+        result['warnings'] = warnings + result['warnings']
+        return result
     except UnicodeError as exc:
         raise VisionError('OCR output is not UTF-8') from exc
 
@@ -269,6 +312,30 @@ def selftest():
     import math
     from types import SimpleNamespace
     from unittest.mock import MagicMock
+
+    class Pixels:
+        def __init__(self, value):
+            self.value = value
+            self.reads = 0
+
+        def __getitem__(self, xy):
+            self.reads += 1
+            return self.value(*xy)
+
+    def photo(size, value):
+        pixels = Pixels(value)
+        return SimpleNamespace(size=size, load=lambda: pixels), pixels
+
+    for value in (lambda x, y: 255, lambda x, y: 100 + x + y):
+        image, _ = photo((20, 20), value)
+        assert blur_warning(image) == BLUR_WARNING  # blank or smooth / blurred
+    sharp, _ = photo((20, 20), lambda x, y: 255 if (x + y) % 2 else 0)
+    assert blur_warning(sharp) is None
+    tiny, pixels = photo((2, 20), lambda x, y: 0)
+    assert blur_warning(tiny) is None and pixels.reads == 0
+    large, pixels = photo((4000, 4000), lambda x, y: 128)
+    assert blur_warning(large) == BLUR_WARNING
+    assert pixels.reads <= 5 * 40000
 
     for slope in (-0.05, 0.05):
         points = [(x, base + slope * x) for base in (30, 65, 100)
@@ -318,15 +385,22 @@ def selftest():
         modules = {'PIL': SimpleNamespace(Image=image_api, ImageOps=ops)}
         with patch.dict(sys.modules, modules), patch(__name__ + '.straighten',
                 return_value=corrected) as deskew, patch(__name__ + '.clean_photo',
-                side_effect=lambda gray: gray) as clean:
+                side_effect=lambda gray: gray) as clean, patch(
+                    __name__ + '.blur_warning', return_value=None) as quality:
             assert prepare(image_path) == (b'png', (22, 32))
             ops.exif_transpose.assert_called_once_with(image)
             image_api.new.return_value.alpha_composite.assert_called_once_with(
                 ops.exif_transpose.return_value.convert.return_value)
+            quality.assert_called_once_with(normalized)
             deskew.assert_called_once_with(normalized)
             clean.assert_called_once_with(corrected)
             clean.reset_mock()
             assert prepare(image_path, cleanup=False) == (b'png', (22, 32))
+            clean.assert_not_called()
+            quality.return_value = BLUR_WARNING
+            warnings = []
+            assert prepare(image_path, cleanup=False, warnings=warnings) == (b'png', (22, 32))
+            assert warnings == [BLUR_WARNING]
             clean.assert_not_called()
             image.n_frames = 2
             expect_error(lambda: prepare(image_path))
@@ -345,7 +419,7 @@ def selftest():
     with patch(__name__ + '.prepare', return_value=(b'png', (20, 20))) as prep, patch.object(
             subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, fixture.encode())) as run:
         result = analyze('unused.png')
-        prep.assert_called_once_with('unused.png', cleanup=True)
+        prep.assert_called_once_with('unused.png', cleanup=True, warnings=[])
         assert run.call_args.kwargs['input'] == b'png'
         assert result['text'] == 'Hello world\nNext'
         assert result['lines'][0]['box'] == [1,2,11,3]
@@ -364,7 +438,19 @@ def selftest():
         assert [b['direction'] for b in multilingual['blocks']] == ['rtl', 'ltr']
         assert multilingual['blocks'][1]['paragraphs'][0]['line_indices'] == [1]
         assert analyze('unused.png', 'eng+hi+ur', cleanup=False) == multilingual
-        prep.assert_called_with('unused.png', cleanup=False)
+        prep.assert_called_with('unused.png', cleanup=False, warnings=[])
+        def blurry_prepare(path, *, cleanup=True, warnings=None):
+            warnings.append(BLUR_WARNING)
+            return b'png', (20, 20)
+
+        prep.side_effect = blurry_prepare
+        assert analyze('unused.png')['warnings'] == [BLUR_WARNING]
+        assert analyze('unused.png', cleanup=False)['warnings'] == [BLUR_WARNING]
+        run.return_value = subprocess.CompletedProcess([], 0, header.encode())
+        assert analyze('unused.png')['warnings'] == [BLUR_WARNING, 'No text recognized']
+        run.return_value = subprocess.CompletedProcess([], 0, b'incomplete')
+        expect_error(lambda: analyze('unused.png'))
+        prep.side_effect = None
         for failure in (FileNotFoundError(), subprocess.TimeoutExpired('tesseract', 30),
                         subprocess.CalledProcessError(1, 'tesseract')):
             run.side_effect = failure
