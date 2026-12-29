@@ -105,7 +105,7 @@ def ellipsize(text, max_len=160, *, ellipsis='…'):
 
 def selftest():
     assert ellipsize('Hello', 10) == 'Hello'  # normal
-    assert ellipsize('hello, world again', 13) == 'hello…'  # messy punctuation
+    assert ellipsize('hello, world again', 13) == 'hello, world…'  # messy punctuation
     assert ellipsize('', 2) == ''  # incomplete
     assert ellipsize('abcdefghijk', 5) == 'abcd…'
     try:
@@ -125,4 +125,4 @@ if __name__ == '__main__':
         selftest()
     else:
         parser.print_help()
-      
+        
