@@ -11,6 +11,14 @@
   python3 vazir_voice.py --test
 
 
+v13 adds Urdu/Hindi letter-by-letter spell: alongside ASCII spelling.
+Example: wav "spell: ابپ" letters.wav --voice ur (alif be pe).
+Hindi vowel signs, halant and nukta are named explicitly; Urdu harakat,
+tatweel and join controls are ignored inside named words. Decimal digits
+use English digit names. Unsupported targets and mark-only targets fail
+before audio/I/O. Script punctuation stays outside spelling. Normal text,
+interfaces, offline stdlib and optional eSpeak/tone fallback are unchanged.
+
 v12 adds [whisper] for the rest of its line (a newline restores normal voice).
 Example: wav "Hello [whisper] secret" secret.wav --voice en.
 Labels are NFKC/case-insensitive, omitted from tokens, and must precede spoken
@@ -34,7 +42,7 @@ Letters use English letter names, digits are separate English digit names;
 spaces separate names in speech and deterministic tone cues. Punctuation stays.
 Multiple directives and *spell: word* emphasis work with characters/chapters.
 Pronunciation dictionaries do not rewrite explicit spelling targets. Empty,
-non-ASCII, formatted phone targets (remove +/hyphens/spaces first), and excessive
+unsupported characters, formatted phone targets (remove +/hyphens/spaces first), and excessive
 expansion fail before audio/I/O. Normal unmarked text is unchanged. No new
 arguments, dependencies, network or changes to Vazir's text/path interface.
 
@@ -349,18 +357,43 @@ def _integer_words(n, language):
 
 
 # v10: explicit single-token spelling, expanded before numeric interpretation.
-_SPELL = re.compile(r'(?<![\w])spell:[ \t]*([^\s*.,!?]+)?')
+_SPELL = re.compile(r'(?<![\w])spell:[ \t]*([^\s*.,!?،؛؟।॥]+)?')
 _LETTER_NAMES = dict(zip('abcdefghijklmnopqrstuvwxyz',
     'ay bee see dee ee eff gee aitch eye jay kay el em en oh pee cue ar ess tee you vee double-you ex why zee'.split()))
 
 
+# Explicit script letter names; vowel signs are named, not transliterated.
+_URDU_LETTERS = dict(zip(
+    'اآأإٱبپتٹثجچحخدڈذرڑزژسشصضطظعغفقکكگلمنںوهھۃةؤیيئۓےء',
+    'alif|alif madd|alif hamza|alif hamza|alif|be|pe|te|tte|se|jeem|che|bari he|khe|daal|ddaal|zaal|re|rre|ze|zhe|seen|sheen|suad|zuad|toe|zoe|ain|ghain|fe|qaaf|kaaf|kaaf|gaaf|laam|meem|noon|noon ghunna|wao|he|do chashmi he|he|te marbuta|wao hamza|ye|ye|ye hamza|bari ye hamza|bari ye|hamza'.split('|')))
+_HINDI_LETTERS = dict(zip(
+    'अआइईउऊऋॠऌॡऍऎएऐऑऒओऔकखगघङचछजझञटठडढणतथदधनपफबभमयरलवशषसहळ',
+    'a|aa|i|ee|u|oo|ri|ree|li|lee|ae|e|e|ai|aw|o|o|au|ka|kha|ga|gha|nga|cha|chha|ja|jha|nya|tta|ttha|dda|ddha|nna|ta|tha|da|dha|na|pa|pha|ba|bha|ma|ya|ra|la|va|sha|ssha|sa|ha|lla'.split('|')))
+_HINDI_LETTERS.update(dict(zip('ािीुूृॄॢॣॅॆेैॉॊोौंँः़्ऽ',
+    'aa|i|ee|u|oo|ri|ree|li|lee|ae|e|e|ai|aw|o|o|au|anusvar|chandrabindu|visarg|halant|nukta|avagraha'.split('|'))))
+_SCRIPT_LETTERS = dict(_URDU_LETTERS, **_HINDI_LETTERS)
+_SPELL_MARKS = set('‌‍ـٰ') | {chr(n) for n in range(0x64b, 0x660)}
+
+
 def _expand_spelling(text):
     def replace(match):
-        word = match.group(1)
-        if not word or not re.fullmatch(r'[a-z0-9]+', word):
-            raise ValueError('spell: requires one ASCII word or compact phone number')
-        return ' '.join(_LETTER_NAMES[c] if c.isalpha() else _SMALL_EN[int(c)]
-                        for c in word)
+        names = []
+        has_letter = False
+        for c in match.group(1) or '':
+            if c in _LETTER_NAMES:
+                names.append(_LETTER_NAMES[c])
+                has_letter = True
+            elif c in _SCRIPT_LETTERS:
+                names.append(_SCRIPT_LETTERS[c])
+                has_letter |= unicodedata.category(c).startswith('L')
+            elif c.isdecimal():
+                names.append(_SMALL_EN[unicodedata.decimal(c)])
+                has_letter = True
+            elif c not in _SPELL_MARKS:
+                raise ValueError('spell: requires letters or compact decimal digits')
+        if not has_letter:
+            raise ValueError('spell: requires a word or compact phone number')
+        return ' '.join(names)
     result = _SPELL.sub(replace, text)
     if len(result) > LIMIT:
         raise ValueError('spelling expansion exceeds 1,000 characters')
@@ -1480,7 +1513,55 @@ def _whisper_selftest():
     print('vazir_voice v12: PASS (whisper, soft short tones, speech, mixed labels, chapters, messy, incomplete, failures)')
 
 
+def _script_spelling_selftest():
+    from tempfile import TemporaryDirectory
+    from unittest.mock import patch
+    for word, names in [('ابپ', 'alif be pe'), ('اردو', 'alif re daal wao'),
+                        ('سلام', 'seen laam alif meem'), ('क़', 'ka nukta'),
+                        ('नमस्ते', 'na ma sa halant ta e'),
+                        ('हिन्दी', 'ha i na halant da ee'),
+                        ('اَ‌ب', 'alif be'), ('Aبक۹', 'ay be ka nine')]:
+        assert expand_numbers('spell: ' + word) == names
+        assert tokenize('spell: ' + word) == tokenize(names)
+    assert expand_numbers(' SpElL: ابپ، spell: नमस्ते! ') == ' alif be pe، na ma sa halant ta e! '
+    assert expand_numbers('spell: ०۱۲') == 'zero one two'
+    expected = synthesize('alif be pe')
+    assert synthesize('spell: ابپ', pronunciations={'ابپ': 'hello'}) == expected
+    assert synthesize('*spell: ابپ*') == synthesize('*alif be pe*')
+    assert synthesize('[whisper] spell: ابپ') == synthesize('[whisper] alif be pe')
+    assert synthesize('[budha] spell: ابپ[pause 5ms]', speed='slow') == synthesize('[budha] alif be pe[pause 5ms]', speed='slow')
+    with patch.object(shutil, 'which', return_value=None):
+        assert synthesize('spell: ابپ', voice='ur') == expected
+    with patch.object(shutil, 'which', return_value='/mock/espeak-ng'), patch.object(subprocess, 'run') as run:
+        run.return_value.stdout = expected
+        synthesize('spell: ابپ', voice='ur')
+        assert run.call_args.kwargs['input'] == b'alif be pe'
+        run.side_effect = subprocess.TimeoutExpired('espeak-ng', 15)
+        assert synthesize('spell: ابپ', voice='ur') == expected
+    with TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        write_wav('[chapter 1] [bachcha] spell: ابپ', root / 'chapters')
+        assert (root / 'chapters' / 'chapter-1.wav').read_bytes() == synthesize('[bachcha] alif be pe')
+        for bad in ('spell:', 'spell:\nاب', 'spell: ؟', 'spell: ـَ',
+                    'spell: ि्', 'spell: اب_پ', 'spell: اب🙂',
+                    'spell: اب/پ', 'spell: ' + 'پ' * 500):
+            with patch(__name__ + '._speech') as speech:
+                try:
+                    write_wav(bad, root / 'bad.wav', voice='ur')
+                except ValueError:
+                    pass
+                else:
+                    raise AssertionError('accepted malformed script spelling')
+                speech.assert_not_called()
+                assert not (root / 'bad.wav').exists()
+        with patch('sys.argv', ['vazir_voice.py', 'wav', 'spell: ابپ', str(root / 'cli.wav'), '--tones']):
+            main()
+        assert (root / 'cli.wav').read_bytes() == expected
+    print('vazir_voice v13: PASS (Urdu/Hindi spelling, messy, incomplete, failures, speech, fallback, CLI)')
+
+
 def selftest():
+    _script_spelling_selftest()
     _whisper_selftest()
     _custom_pause_selftest()
     _spelling_selftest()
