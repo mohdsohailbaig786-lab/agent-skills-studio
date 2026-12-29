@@ -27,6 +27,11 @@ heuristic, not calibrated; unknown/ambiguous input returns unknown/0.0.
 Urdu-script identifies Arabic-script text, not Urdu versus Arabic/Persian.
 Roman Urdu/Hindi are grouped; short, mixed or unseen vocabulary is unreliable.
 Default detect_language(text) and analyze retain their legacy string hints.
+V12 adds opt-in fix_typos(text) and CLI fix-typos "teh tehk recieve".
+Returns "the theek receive" (CLI: JSON string). Small explicit allowlist only;
+unknown Roman Urdu words are not guessed. Ambiguous teh means English the.
+Case and formatting are retained; empty input stays empty, wrong types raise
+TypeError. Offline stdlib-only; legacy APIs and Vazir routes are unchanged.
 V11 adds opt-in fill_template(template, values) and CLI fill-template:
   python3 vazir_language.py fill-template 'Hi {name}' '{"name":"Sana"}'
 Returns a string (CLI: JSON string). Missing names raise KeyError; malformed
@@ -61,6 +66,48 @@ from collections import Counter
 import json
 import re
 import unicodedata as ud
+
+
+def fix_typos(text):
+    """Fix a small allowlist of English/Hinglish typos; return a string.
+
+    Opt-in and offline: no fuzzy spelling, translation or whitespace cleanup.
+    Unknown words (including Roman Urdu) and mixed-case tokens are unchanged.
+    Lower/title/upper case is retained. URLs, emails, paths, identifiers and
+    hyphenated/apostrophized words are left alone. Ambiguous 'teh' is always
+    read as English 'the'; 'tehk' becomes Hinglish 'theek'. This is not a
+    general spellchecker. Empty input stays empty; non-strings raise TypeError.
+    """
+    if not isinstance(text, str):
+        raise TypeError('text must be a string')
+    corrections = {
+        'teh': 'the', 'tehk': 'theek', 'recieve': 'receive',
+        'recieved': 'received', 'recieving': 'receiving',
+        'definately': 'definitely', 'seperate': 'separate',
+        'becuase': 'because', 'adress': 'address', 'tommorow': 'tomorrow',
+        'thier': 'their', 'wierd': 'weird', 'plese': 'please',
+    }
+    pattern = re.compile(
+        r'(?:[A-Za-z][A-Za-z0-9+.-]*://|www\.)[^\s]+'
+        r'|[\w.+-]+@[\w.-]+\.[\w-]+'
+        r'|[\w./\\:-]*[/\\][\w./\\:-]*'
+        r"|[\w\u0300-\u036f\u0900-\u097f\u0600-\u06ff]+(?:['’-][\w]+)*"
+    )
+
+    def replace(match):
+        word = match.group()
+        fixed = corrections.get(word.lower())
+        if fixed is None:
+            return word
+        if word.islower():
+            return fixed
+        if word.isupper():
+            return fixed.upper()
+        if word.istitle():
+            return fixed.capitalize()
+        return word
+
+    return pattern.sub(replace, text)
 
 
 def tone_check(text):
@@ -609,6 +656,42 @@ def search(query, documents):
 
 
 def selftest():
+    # V12: opt-in typo fixes; normal, messy, incomplete and failure paths.
+    typo_cases = (
+        ('teh tehk recieve', 'the theek receive'),
+        ('Teh TEHK RECIEVE', 'The THEEK RECEIVE'),
+        ('  plese,\trecieve!!\n😂', '  please,\treceive!!\n😂'),
+        ('kal tehk hai, mujhe recieve hua', 'kal theek hai, mujhe receive hua'),
+        ('aap tum hum main mein hai hain nahi nahin acha achha theek paani',
+         'aap tum hum main mein hai hain nahi nahin acha achha theek paani'),
+        ('te recie...', 'te recie...'), ('', ''), ('  \n', '  \n'),
+        ('یہ ठीक ہے 中文', 'یہ ठीक ہے 中文'),
+        ('tehreer tehzeeb tehkhana', 'tehreer tehzeeb tehkhana'),
+        ('TeH reCieve teh_id teh2 pre-teh teh\u0301',
+         'TeH reCieve teh_id teh2 pre-teh teh\u0301'),
+        ('https://teh.invalid/recieve teh@example.invalid /tmp/teh',
+         'https://teh.invalid/recieve teh@example.invalid /tmp/teh'),
+        ('recieved recieving definately seperate becuase adress tommorow thier wierd',
+         'received receiving definitely separate because address tomorrow their weird'),
+    )
+    old_functions = (analyze, transliterate, romanize, detect_intent,
+                     detect_sentiment, sentiment_score, detect_language,
+                     clean_text, redact, tone_check)
+    for text, expected in typo_cases:
+        before = [fn(text) for fn in old_functions]
+        template_before = fill_template('Hi {name}', {'name': text})
+        assert fix_typos(text) == expected, (text, fix_typos(text))
+        assert fix_typos(expected) == expected
+        assert [fn(text) for fn in old_functions] == before
+        assert fill_template('Hi {name}', {'name': text}) == template_before
+    for bad in (None, 1, True, 1.5, b'teh', [], {}):
+        try:
+            fix_typos(bad)
+        except TypeError:
+            pass
+        else:
+            raise AssertionError('fix_typos must reject non-strings')
+
     # V11: normal, messy, incomplete and failure cases; keep legacy tests.
     data = {'name': 'Sana', 'city': 'دہلی', 'date': '2026-12-29', 'extra': 99}
     snapshot = data.copy()
@@ -919,7 +1002,7 @@ def selftest():
                 raise AssertionError('invalid V2 input did not fail')
     import contextlib
     import io
-    for args in (['fill-template'], ['fill-template', '{name}', '{}'], ['fill-template', '{name', '{}'], ['fill-template', 'x', '[]'], ['fill-template', 'x', 'bad json'], [], ['romanize'], ['romanize', 'a', 'b'], ['intent'], ['transliterate'], ['sentiment'], ['sentiment', 'a', 'b'], ['unknown'], ['redact'], ['redact', 'a', 'b'], ['tone-check'], ['tone-check', 'a', 'b']):
+    for args in (['fix-typos'], ['fix-typos', 'a', 'b'], ['fill-template'], ['fill-template', '{name}', '{}'], ['fill-template', '{name', '{}'], ['fill-template', 'x', '[]'], ['fill-template', 'x', 'bad json'], [], ['romanize'], ['romanize', 'a', 'b'], ['intent'], ['transliterate'], ['sentiment'], ['sentiment', 'a', 'b'], ['unknown'], ['redact'], ['redact', 'a', 'b'], ['tone-check'], ['tone-check', 'a', 'b']):
         with contextlib.redirect_stderr(io.StringIO()):
             try:
                 main(args)
@@ -927,7 +1010,9 @@ def selftest():
                 assert exc.code != 0
             else:
                 raise AssertionError('invalid CLI did not fail')
-    for args, expected in ((['fill-template', 'Hi {name}', '{"name":"Sana","extra":1}'], 'Hi Sana'),
+    for args, expected in ((['fix-typos', 'teh tehk recieve'], 'the theek receive'),
+                           (['fix-typos', ''], ''),
+                           (['fill-template', 'Hi {name}', '{"name":"Sana","extra":1}'], 'Hi Sana'),
                            (['tone-check', 'aap'], 'formal'),
                            (['tone-check', 'bro 😂'], 'casual'),
                            (['tone-check', ''], 'neutral'),
@@ -944,14 +1029,14 @@ def selftest():
             main(args)
         assert json.loads(output.getvalue()) == expected
     assert analyze('achha')['sentiment'] == 'positive'
-    print('Vazir language v11 selftests PASS')
+    print('Vazir language v12 selftests PASS')
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--test', action='store_true')
     sub = parser.add_subparsers(dest='command')
-    for name in ('analyze', 'romanize', 'transliterate', 'intent', 'sentiment', 'detect-language', 'redact', 'tone-check'):
+    for name in ('analyze', 'romanize', 'transliterate', 'intent', 'sentiment', 'detect-language', 'redact', 'tone-check', 'fix-typos'):
         sub.add_parser(name).add_argument('text')
     fill = sub.add_parser('fill-template')
     fill.add_argument('template')
@@ -980,6 +1065,8 @@ def main(argv=None):
         result = detect_sentiment(args.text)
     elif args.command == 'detect-language':
         result = detect_language(args.text, with_confidence=True)
+    elif args.command == 'fix-typos':
+        result = fix_typos(args.text)
     elif args.command == 'tone-check':
         result = tone_check(args.text)
     elif args.command == 'redact':
