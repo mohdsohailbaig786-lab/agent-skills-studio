@@ -16,6 +16,10 @@ queue.deadline_status(today="2026-12-29") for overdue unfinished tasks and
 next_up (active task or next prerequisite-ready task). With no date supplied,
 use the local calendar date. Due today is not overdue. Dates do not change
 priority or handoffs; invalid dates raise ValueError.
+Call split({"id": "build", "title": "Draft; Test", "member": "Parwaaz"})
+for detached sequential subtasks with unchanged owner metadata; or use
+split(task, parts=3) for labeled equal shares when no explicit steps exist.
+It never mutates existing queues. See split() for validation and graph wiring.
 Call queue.workload() for per-member unfinished counts, free/overloaded names
 and advisory new-task allocation (no reassignment). See its docstring for policy.
 Call queue.progress() for finished, remaining and total task counts and percent.
@@ -34,6 +38,7 @@ import heapq
 import re
 import unittest
 from datetime import date
+from copy import deepcopy
 
 
 def _date(value, label):
@@ -43,6 +48,60 @@ def _date(value, label):
         return date.fromisoformat(value.strip())
     except ValueError as exc:
         raise ValueError(f"{label} must be a valid YYYY-MM-DD date") from exc
+
+
+def split(task, parts=3):
+    """Return detached, sequential subtasks; never alter a plan or queue.
+
+    task is a structured task dict with id/title; member/owner and all other
+    metadata are copied unchanged. Explicit description steps (semicolon or
+    newline) take precedence over title steps. Otherwise return parts labeled
+    equal shares, not time/effort estimates. parts must be an integer 2..1000.
+    The first step keeps external prerequisites; later steps require the prior
+    step. IDs are <parent>-step-N: callers must check collisions and redirect
+    parent dependents to the final step before replacing a task in a graph.
+    Missing/invalid id, title, description, dependencies, priority or due_date
+    raises ValueError. No execution, reassignment, deadline changes or network.
+    """
+    if not isinstance(task, dict):
+        raise ValueError("task must be a dictionary")
+    if type(parts) is not int or not 2 <= parts <= 1000:
+        raise ValueError("parts must be an integer from 2 to 1000")
+    description = task.get("description", "")
+    if not isinstance(description, str):
+        raise ValueError("description must be text")
+    # Reuse existing validation without requiring external prerequisites here.
+    validated = plan("Split task", [dict(task, depends_on=[])])["tasks"][0]
+    key = validated["id"]
+    deps = task.get("depends_on", [])
+    if not isinstance(deps, (list, tuple)) or any(
+        not isinstance(dep, str) or not dep.strip() for dep in deps
+    ):
+        raise ValueError("dependencies must be nonempty text IDs")
+    deps = list(dict.fromkeys(dep.strip() for dep in deps))
+    if key in deps:
+        raise ValueError("task cannot depend on itself")
+    titles = []
+    for text in (description, validated["title"]):
+        candidates = [re.sub(r"^\s*(?:[-*]\s+|\d+[.)]\s+)", "", line).strip()
+                      for line in re.split(r"[;\n]+", text)]
+        candidates = [line for line in candidates if line]
+        if len(candidates) > 1:
+            titles = candidates
+            break
+    if not titles:
+        titles = [f"{validated['title']} (part {i + 1}/{parts})"
+                  for i in range(parts)]
+    ids = [f"{key}-step-{i + 1}" for i in range(len(titles))]
+    if set(ids).intersection(deps):
+        raise ValueError("generated step ID collides with a prerequisite")
+    result = []
+    for i, title in enumerate(titles):
+        step = deepcopy(task)
+        step.update(id=ids[i], title=title,
+                    depends_on=deps[:] if i == 0 else [ids[i - 1]])
+        result.append(step)
+    return result
 
 
 def plan(goal, tasks=None):
@@ -245,6 +304,73 @@ class PlannerQueue:
 def selftest():
     """Run the offline planner tests and fail if any assertion fails."""
     class PlannerTests(unittest.TestCase):
+        def test_split_normal_and_integration(self):
+            task = {"id": "release", "title": "Release", "member": "Parwaaz",
+                    "owner": "Parwaaz", "description": "Draft; Test; Publish",
+                    "due_date": "2026-12-28", "priority": 8}
+            steps = split(task)
+            self.assertEqual([s["title"] for s in steps], ["Draft", "Test", "Publish"])
+            self.assertEqual([s["member"] for s in steps], ["Parwaaz"] * 3)
+            self.assertTrue(all(s["owner"] == task["owner"] for s in steps))
+            self.assertTrue(all(s["due_date"] == task["due_date"] for s in steps))
+            self.assertTrue(all(s["priority"] == 8 for s in steps))
+            queue = PlannerQueue("Release", steps)
+            self.assertEqual(queue.workload()["pending_counts"]["Parwaaz"], 3)
+            self.assertEqual(queue.progress()["remaining"], 3)
+            self.assertEqual(queue.deadline_status("2026-12-29")["next_up"]["id"], "release-step-1")
+            self.assertEqual(len(queue.overdue("2026-12-29")), 3)
+            self.assertEqual(queue.assign()["id"], "release-step-1")
+            self.assertEqual(queue.complete("release-step-1")["id"], "release-step-2")
+            self.assertEqual(queue.complete("release-step-2")["id"], "release-step-3")
+            self.assertIsNone(queue.complete("release-step-3"))
+            self.assertEqual(queue.progress()["percent"], 100.0)
+
+        def test_split_messy_and_detached(self):
+            task = {"id": " job ", "title": "Fallback; Title",
+                    "description": " ; 1. Draft ;\n- Review\n* Ship ; ",
+                    "depends_on": [" prep ", "prep"], "member": " Toofan ",
+                    "owner": {"name": "Toofan"}, "notes": ["keep"]}
+            before = deepcopy(task)
+            steps = split(task, 2)
+            self.assertEqual([s["title"] for s in steps], ["Draft", "Review", "Ship"])
+            self.assertEqual(steps[0]["id"], "job-step-1")
+            self.assertEqual(steps[0]["depends_on"], ["prep"])
+            self.assertEqual(steps[1]["depends_on"], ["job-step-1"])
+            self.assertEqual(steps[0]["member"], " Toofan ")
+            steps[0]["owner"]["name"] = "changed"
+            steps[0]["notes"].append("changed")
+            steps[0]["depends_on"].clear()
+            self.assertEqual(task, before)
+            self.assertEqual(steps[1]["owner"], before["owner"])
+            self.assertEqual(steps[1]["notes"], ["keep"])
+            self.assertEqual([s["title"] for s in split({"id": "x", "title": "A; B"})], ["A", "B"])
+
+        def test_split_incomplete_fallback(self):
+            steps = split({"id": "x", "title": "Investigate", "description": " ;\n "}, 4)
+            self.assertEqual(len(steps), 4)
+            self.assertEqual(steps[-1]["title"], "Investigate (part 4/4)")
+            self.assertNotIn("member", steps[0])
+            self.assertNotIn("due_date", steps[0])
+            self.assertEqual(plan("Goal", steps)["tasks"][-1]["id"], "x-step-4")
+            self.assertTrue(PlannerQueue("Undivided").questions)
+
+        def test_split_failures(self):
+            for task in (None, "text", {}, {"id": "x"}, {"id": " ", "title": "X"},
+                         {"id": "x", "title": "X", "description": None},
+                         {"id": "x", "title": "X", "depends_on": "prep"},
+                         {"id": "x", "title": "X", "depends_on": [None]},
+                         {"id": "x", "title": "X", "depends_on": ["x"]},
+                         {"id": "x", "title": "X", "depends_on": ["x-step-1"]},
+                         {"id": "x", "title": "X", "priority": True},
+                         {"id": "x", "title": "X", "due_date": "2026-02-30"}):
+                before = deepcopy(task)
+                with self.subTest(task=task), self.assertRaises(ValueError):
+                    split(task)
+                self.assertEqual(task, before)
+            for parts in (True, 1, 0, -1, 1001, 2.5, "3", None):
+                with self.subTest(parts=parts), self.assertRaises(ValueError):
+                    split({"id": "x", "title": "X"}, parts)
+
         def test_workload_normal_and_handoff(self):
             queue = PlannerQueue("Release", [
                 {"id": "a", "title": "Draft", "member": "Parwaaz"},
