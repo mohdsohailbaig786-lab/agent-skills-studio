@@ -11,6 +11,14 @@
   python3 vazir_voice.py --test
 
 
+v15 adds natural phrase prosody without changing public arguments or tokens.
+Piper clauses use bounded comma/stop/question silences, a gentle stress arch
+and a soft breath-like release (not recorded breath or added noise). Tones
+approximate this contour; eSpeak keeps its native punctuation/stress prosody.
+Custom pauses remain literal seconds; whisper/character/emphasis still compose.
+Offline stdlib core, optional local engines, no runtime downloads. --test mocks
+engines; real voice quality requires a separate listening check. No demo here.
+
 v14 prefers optional local Piper for spoken WAVs, then eSpeak NG, then tones.
 Install piper-tts separately. Put the ONNX model and matching .onnx.json
 side by side and set VAZIR_PIPER_MODEL_UR (or VAZIR_PIPER_MODEL_HI or
@@ -817,10 +825,49 @@ def synthesize(text, *, voice=None, speed='normal', _pitch=None, _lines=True, pr
     output = io.BytesIO()
     with wave.open(output, 'wb') as wav:
         wav.setparams((1, 2, RATE, 0, 'NONE', 'not compressed'))
-        wav.writeframes(b''.join(bank[t] for t in tokens))
+        wav.writeframes(_natural_tones(tokens, bank))
     return output.getvalue()
 
 
+
+
+def _breath_pcm(pcm):
+    """Bounded deterministic stress arch and soft release; mono signed 16-bit PCM.
+
+    No noise, random state, new silence, or time stretching: explicit pauses,
+    speed, character pitch and whisper gain retain their existing meanings.
+    """
+    count = len(pcm) // 2
+    output = bytearray(len(pcm))
+    for i, (sample,) in enumerate(struct.iter_unpack('<h', pcm)):
+        position = i / max(1, count - 1)
+        gain = (0.86 + 0.14 * math.sin(math.pi * position))
+        gain *= 1 - 0.18 * position ** 6
+        struct.pack_into('<h', output, i * 2, round(sample * gain))
+    return bytes(output)
+
+
+def _natural_tones(tokens, bank):
+    """Reset the stress/release contour at punctuation, never alter silence."""
+    chunks, phrase = [], bytearray()
+    for token in tokens:
+        if token.startswith('<pause:'):
+            chunks.extend((_breath_pcm(phrase), bank[token]))
+            phrase.clear()
+        else:
+            phrase.extend(bank[token])
+    chunks.append(_breath_pcm(phrase))
+    return b''.join(chunks)
+
+
+def _natural_parts(parts):
+    """Piper phrase text or silence seconds; coalesce mixed punctuation runs."""
+    for marked, text in parts:
+        for part in re.split(r'([,،.۔?؟।]+)', text):
+            if part and all(c in _PAUSES for c in part):
+                yield False, max(_PAUSES[c] for c in part)
+            elif part.strip():
+                yield marked, part
 
 
 def _neural(parts, voice, rate, pitch, whisper):
@@ -837,7 +884,10 @@ def _neural(parts, voice, rate, pitch, whisper):
         frames = bytearray()
         with TemporaryDirectory(prefix='vazir-piper-') as directory:
             output = Path(directory) / 'speech.wav'
-            for marked, part in parts:
+            for marked, part in _natural_parts(parts):
+                if isinstance(part, (int, float)):
+                    frames.extend(bytes(2 * round(22050 * part * 175 / rate)))
+                    continue
                 if not part.strip():
                     continue
                 shift = 2 ** (((50 if pitch is None else pitch) - 50 +
@@ -857,6 +907,7 @@ def _neural(parts, voice, rate, pitch, whisper):
                     if len(pcm) != 2 * count:
                         return None
                 output.unlink()
+                pcm = _breath_pcm(pcm)
                 samples = struct.unpack('<' + str(count) + 'h', pcm)
                 step = hz * shift / 22050
                 gain = (1.22 if marked else 1) * (0.25 if whisper else 1)
@@ -1648,7 +1699,65 @@ def _script_spelling_selftest():
     print('vazir_voice v13: PASS (Urdu/Hindi spelling, messy, incomplete, failures, speech, fallback, CLI)')
 
 
+def _natural_selftest():
+    from unittest.mock import patch
+
+    def pcm(data):
+        with wave.open(io.BytesIO(data), 'rb') as wav:
+            return wav.readframes(wav.getnframes())
+
+    assert list(_natural_parts([(False, ' hello, world...؟ ')])) == [
+        (False, ' hello'), (False, 0.18), (False, ' world'), (False, 0.44)]
+    assert list(_natural_parts([(True, 'dost'), (False, '!')])) == [(True, 'dost'), (False, '!')]
+    constant = struct.pack('<h', 10000) * 1001
+    shaped = struct.unpack('<1001h', _breath_pcm(constant))
+    assert shaped[500] > shaped[0] > shaped[-1] > 0
+    assert _breath_pcm(b'') == b''
+    assert _breath_pcm(bytes(80)) == bytes(80)
+    assert _breath_pcm(constant) == _breath_pcm(constant)
+    assert len(_breath_pcm(constant)) == len(constant)
+    assert pcm(synthesize('hello, world')) != pcm(synthesize('hello world'))
+    assert tokenize('hello, world.') == tokenize('hello world')
+    with TemporaryDirectory() as directory:
+        model = Path(directory) / 'voice.onnx'
+        model.touch()
+        Path(str(model) + '.json').touch()
+        calls = []
+        def render(args, **kwargs):
+            calls.append(kwargs['input'].decode().strip())
+            with wave.open(args[args.index('--output_file') + 1], 'wb') as wav:
+                wav.setparams((1, 2, 22050, 0, 'NONE', 'not compressed'))
+                wav.writeframes(constant)
+        with patch.dict(os.environ, {'VAZIR_PIPER_MODEL_EN': str(model)}), patch.object(shutil, 'which', return_value='piper'), patch.object(subprocess, 'run', side_effect=render):
+            for speed, rate in _SPEEDS.items():
+                calls.clear()
+                data = _speech(' hello,   world... ', 'en', speed=speed)
+                frames = pcm(data)
+                short = round(22050 * _PAUSES[','] * 175 / rate)
+                long = round(22050 * _PAUSES['.'] * 175 / rate)
+                assert calls == ['hello', 'world']
+                assert len(frames) == 2 * (2002 + short + long)
+                assert frames[2002:2002 + 2 * short] == bytes(2 * short)
+                assert frames[-2 * long:] == bytes(2 * long)
+            calls.clear()
+            assert _speech('*hello*, world.', 'en', whisper=True) is not None
+            assert calls == ['hello', 'world']
+        with patch.object(shutil, 'which', return_value=None), patch.object(subprocess, 'run') as run:
+            for bad in ('*hello', '[pause nope] hello', '[whisper]', '2026-12-'):
+                try:
+                    synthesize(bad, voice='en')
+                except ValueError:
+                    pass
+                else:
+                    raise AssertionError('accepted incomplete natural prosody input')
+            run.assert_not_called()
+        with patch.dict(os.environ, {'VAZIR_PIPER_MODEL_EN': str(model)}), patch.object(shutil, 'which', return_value='piper'), patch.object(subprocess, 'run', side_effect=ValueError('bad engine WAV')):
+            assert _neural([(False, 'hello, world.')], 'en', 175, None, False) is None
+    print('vazir_voice v15: PASS (natural pacing, stress/release, mocked Piper, messy, incomplete, failures)')
+
+
 def selftest():
+    _natural_selftest()
     _neural_selftest()
     _script_spelling_selftest()
     _whisper_selftest()
