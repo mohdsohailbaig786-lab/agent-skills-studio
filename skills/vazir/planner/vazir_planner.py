@@ -16,6 +16,10 @@ queue.deadline_status(today="2026-12-29") for overdue unfinished tasks and
 next_up (active task or next prerequisite-ready task). With no date supplied,
 use the local calendar date. Due today is not overdue. Dates do not change
 priority or handoffs; invalid dates raise ValueError.
+Call estimate({"title": "Release", "description": "Draft; Test; Ship"})
+for rough integer minutes (15 here), or estimate("Draft") (5 minutes).
+Title/description text only; empty or invalid text raises ValueError. This
+advisory heuristic never changes plans or queues; see estimate() for policy.
 Call split({"id": "build", "title": "Draft; Test", "member": "Parwaaz"})
 for detached sequential subtasks with unchanged owner metadata; or use
 split(task, parts=3) for labeled equal shares when no explicit steps exist.
@@ -48,6 +52,44 @@ def _date(value, label):
         return date.fromisoformat(value.strip())
     except ValueError as exc:
         raise ValueError(f"{label} must be a valid YYYY-MM-DD date") from exc
+
+
+def estimate(task):
+    """Return rough positive integer minutes from a task dict or title string.
+
+    Dicts may contain title and/or description; absent fields mean empty text.
+    Present fields must be strings. Empty/bullet-only input raises ValueError.
+    Prefer multiple description steps, then multiple title steps (semicolon or
+    newline separated, with optional bullets/numbers). Otherwise combine both
+    fields as one step. Each step costs 5 minutes per started 120 normalized
+    characters, minimum 5 minutes. This is advisory, not a deadline promise:
+    no execution, queue mutation, assignment or metadata validation occurs.
+    """
+    if isinstance(task, str):
+        title, description = task, ""
+    elif isinstance(task, dict):
+        title, description = task.get("title", ""), task.get("description", "")
+    else:
+        raise ValueError("task must be a dictionary or title string")
+    if not isinstance(title, str) or not isinstance(description, str):
+        raise ValueError("title and description must be text")
+
+    def steps(text):
+        rows = [re.sub(r"^\s*(?:[-*]\s+|\d+[.)]\s+)", "", row).strip()
+                for row in re.split(r"[;\n]+", text)]
+        return [" ".join(row.split()) for row in rows if row]
+
+    title_steps, description_steps = steps(title), steps(description)
+    if len(description_steps) > 1:
+        chosen = description_steps
+    elif len(title_steps) > 1:
+        chosen = title_steps
+    else:
+        combined = " ".join(title_steps + description_steps)
+        if not combined:
+            raise ValueError("task needs title or description text")
+        chosen = [combined]
+    return sum(5 * max(1, (len(step) + 119) // 120) for step in chosen)
 
 
 def split(task, parts=3):
@@ -304,6 +346,58 @@ class PlannerQueue:
 def selftest():
     """Run the offline planner tests and fail if any assertion fails."""
     class PlannerTests(unittest.TestCase):
+        def test_estimate_normal(self):
+            self.assertEqual(estimate("Draft"), 5)
+            self.assertEqual(estimate({"title": "Release", "description":
+                                       "Draft; Test; Ship"}), 15)
+            self.assertEqual(estimate("x" * 120), 5)
+            self.assertEqual(estimate("x" * 121), 10)
+            self.assertEqual(estimate("x" * 241), 15)
+            self.assertEqual(estimate({"title": "x" * 60,
+                                       "description": "y" * 60}), 10)
+
+        def test_estimate_messy(self):
+            task = {"title": " Fallback; Title ", "description":
+                    " ; 1. Draft ;\n- Review\n* Ship ; ", "member": "Parwaaz"}
+            before = deepcopy(task)
+            self.assertEqual(estimate(task), 15)
+            self.assertEqual(task, before)
+            self.assertEqual(estimate(" 1. Draft ; ;\n - Review "), 10)
+            self.assertEqual(estimate("a" + " " * 400 + "b"), 5)
+            self.assertEqual(estimate({"title": "A; B", "description": "Note"}), 10)
+            self.assertEqual(estimate("नमस्ते; Review"), 10)
+            self.assertEqual(estimate("x" * 121 + "; y"), 15)
+
+        def test_estimate_incomplete(self):
+            self.assertEqual(estimate({"title": "Draft"}), 5)
+            self.assertEqual(estimate({"description": "Draft"}), 5)
+            self.assertEqual(estimate({"title": " ", "description": "Draft"}), 5)
+            self.assertEqual(estimate({"title": "Draft", "id": None}), 5)
+
+        def test_estimate_failures(self):
+            for task in (None, True, 3, [], {}, "", " ; \n ", "- ; * ; 1. ",
+                         {"title": None}, {"description": 7},
+                         {"title": "Draft", "description": None}):
+                before = deepcopy(task)
+                with self.subTest(task=task), self.assertRaises(ValueError):
+                    estimate(task)
+                self.assertEqual(task, before)
+
+        def test_estimate_preserves_existing_interfaces(self):
+            tasks = [{"id": "a", "title": "Draft; Test", "member": "Parwaaz",
+                      "due_date": "2026-12-28"},
+                     {"id": "b", "title": "Ship", "depends_on": ["a"]}]
+            queue = PlannerQueue("Release", tasks)
+            before = (plan("Release", tasks), queue.progress(), queue.workload(),
+                      queue.deadline_status("2026-12-29"),
+                      queue.overdue("2026-12-29"), split(tasks[0]))
+            self.assertEqual(estimate(tasks[0]), 10)
+            self.assertEqual(before, (plan("Release", tasks), queue.progress(),
+                             queue.workload(), queue.deadline_status("2026-12-29"),
+                             queue.overdue("2026-12-29"), split(tasks[0])))
+            self.assertEqual(queue.assign()["id"], "a")
+            self.assertEqual(queue.complete("a")["id"], "b")
+
         def test_split_normal_and_integration(self):
             task = {"id": "release", "title": "Release", "member": "Parwaaz",
                     "owner": "Parwaaz", "description": "Draft; Test; Publish",
