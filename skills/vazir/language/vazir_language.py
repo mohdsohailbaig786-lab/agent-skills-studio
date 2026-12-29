@@ -27,6 +27,10 @@ heuristic, not calibrated; unknown/ambiguous input returns unknown/0.0.
 Urdu-script identifies Arabic-script text, not Urdu versus Arabic/Persian.
 Roman Urdu/Hindi are grouped; short, mixed or unseen vocabulary is unreliable.
 Default detect_language(text) and analyze retain their legacy string hints.
+V7 adds sentiment_score(text): a signed float in [-1, 1], with weighted
+mood words, immediate intensity modifiers and bounded negation. Unknown or
+empty text returns 0.0; this is a heuristic, not a probability. Use the Python
+API sentiment_score('bahut achha') -> 0.75; existing CLI/output is unchanged.
 V5 upgrades romanize/CLI romanize with whole-word Urdu readings and aspirate
 fallbacks (کھانا -> khana). Missing vowels and ambiguous readings remain lossy;
 analyze and search retain legacy romanization for compatibility.
@@ -37,6 +41,54 @@ from collections import Counter
 import json
 import re
 import unicodedata as ud
+
+
+def sentiment_score(text):
+    """Return a deterministic sentiment strength in [-1.0, 1.0].
+
+    V7 offline lexical heuristic, not confidence or sarcasm detection. Ordinary
+    Hinglish/Urdu mood words have strength 0.5; zabardast/behtareen/nafrat have
+    strength 0.9. An immediately preceding bahut/bohat/very (or Urdu equivalent)
+    multiplies strength by 1.5; thoda/thori/slightly by 0.5, capped at 1.0.
+    Average signed mood strengths, ignoring unknown words; no moods gives 0.0.
+    Negation follows detect_sentiment's nearest-within-three-token rule, ties
+    left, double negation cancels, punctuation/contrast ends scope. This new
+    API does not change analyze or the legacy categorical sentiment API.
+    Example: sentiment_score('bahut achha') == 0.75. Non-str raises TypeError.
+    """
+    positive = {'achha', 'acha', 'accha', 'achhi', 'achi', 'achhe', 'ache',
+                'badhiya', 'badiya', 'khush', 'khushi', 'zabardast', 'behtareen',
+                'اچھا', 'اچھی', 'اچھے', 'بڑھیا', 'خوش', 'خوشی', 'زبردست', 'بہترین'}
+    negative = {'bura', 'buri', 'bure', 'gussa', 'ghussa', 'udaas', 'udas',
+                'kharab', 'nafrat', 'برا', 'بری', 'برے', 'غصہ', 'غصّہ',
+                'اداس', 'خراب', 'نفرت'}
+    negators = {'nahi', 'mat', 'nah', 'نہیں', 'نہ', 'مت'}
+    strong = {'zabardast', 'behtareen', 'nafrat', 'زبردست', 'بہترین', 'نفرت'}
+    intensifiers = {'bahut', 'bohat', 'bahot', 'very', 'بہت'}
+    diminishers = {'thoda', 'thori', 'thodi', 'slightly', 'تھوڑا', 'تھوڑی'}
+    votes = []
+    clauses = re.split(r'[.,!?;:\n\r،؛؟۔]+|\b(?:lekin|magar|but|لیکن|مگر)\b',
+                       normalize_roman(text))
+    for clause in clauses:
+        words = tokens(clause)
+        moods = {i: (word in positive) - (word in negative)
+                 for i, word in enumerate(words)
+                 if word in positive or word in negative}
+        flips = Counter()
+        for i, word in enumerate(words):
+            if word in negators and moods:
+                nearest = min(moods, key=lambda j: (abs(j - i), j))
+                if abs(nearest - i) <= 3:
+                    flips[nearest] += 1
+        for i, vote in moods.items():
+            strength = 0.9 if words[i] in strong else 0.5
+            previous = words[i - 1] if i else ''
+            if previous in intensifiers:
+                strength *= 1.5
+            elif previous in diminishers:
+                strength *= 0.5
+            votes.append((-vote if flips[i] % 2 else vote) * min(1.0, strength))
+    return max(-1.0, min(1.0, round(sum(votes) / len(votes), 6))) if votes else 0.0
 
 
 def detect_sentiment(text):
@@ -411,6 +463,36 @@ def search(query, documents):
 
 
 def selftest():
+    # V7: normal, messy, incomplete, scoped negation and failure cases.
+    score_cases = (
+        ('achha', 0.5), ('bura', -0.5), ('zabardast', 0.9),
+        ('nafrat', -0.9), ('bahut achha', 0.75), ('thoda bura', -0.25),
+        ('bahut zabardast', 1.0), ('bohat nafrat', -1.0),
+        ('  BOHAT   ACHHA!!! 🙂 ', 0.75), ('achha nhi', -0.5),
+        ('achha nahin nahi', 0.5), ('bura nahi', 0.5),
+        ('achha nahi bura', -0.5), ('nahi x y z achha', 0.5),
+        ('achha! nahi', 0.5), ('nahi lekin achha', 0.5),
+        ('اچھا نہیں', -0.5), ('بہت خُوش', 0.75), ('نفرت نہیں', 0.9),
+        ('نہیں، اچھا', 0.5), ('برا', -0.5), ('تھوڑی خوشی', 0.25),
+        ('achha bura', 0.0), ('achha ' * 100, 0.5),
+        ('', 0.0), ('... 123 🙂', 0.0), ('mujhe...', 0.0),
+        ('nahi', 0.0), ('ach', 0.0), ('achhapan', 0.0), ('中文', 0.0))
+    legacy_keys = {'tokens', 'keys', 'scripts', 'romanized', 'normalized',
+                   'script', 'language_hint', 'urdu', 'intent', 'sentiment'}
+    for text, expected in score_cases:
+        before = analyze(text)
+        actual = sentiment_score(text)
+        assert isinstance(actual, float) and -1.0 <= actual <= 1.0
+        assert actual == expected, (text, actual, expected)
+        assert sentiment_score(text) == actual
+        assert analyze(text) == before and set(before) == legacy_keys
+    for bad in (None, 1, True, 1.5, b'achha', [], {}):
+        try:
+            sentiment_score(bad)
+        except TypeError:
+            pass
+        else:
+            raise AssertionError('invalid V7 input did not fail')
     # V6: opt-in detection leaves every legacy call/result unchanged.
     cases = (
         ('آپ کیسے ہیں؟', 'urdu-script'), ('  کِـتاب پانی! ', 'urdu-script'),
@@ -594,7 +676,7 @@ def selftest():
             main(args)
         assert json.loads(output.getvalue()) == expected
     assert analyze('achha')['sentiment'] == 'positive'
-    print('Vazir language v5 selftests PASS')
+    print('Vazir language v7 selftests PASS')
 
 
 def main(argv=None):
