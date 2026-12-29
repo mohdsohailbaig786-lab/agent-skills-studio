@@ -1,0 +1,20 @@
+name: Publish Bijli demo asset
+on:
+  push:
+    paths:
+      - .github/workflows/bijli-release-temp.yml
+permissions:
+  actions: read
+  contents: write
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh run download 52504488358 -n bijli-demo -D /tmp/bijli
+          test -s /tmp/bijli/bijli-demo.mp3
+          gh release create bijli-demo /tmp/bijli/bijli-demo.mp3 --target 9ef0a227928d7e4accb4896bfdc59568c407a784 --title 'Bijli: 20-second voice demo' --notes 'Direct MP3 from the Bijli voice demo Actions run.' --latest=false
