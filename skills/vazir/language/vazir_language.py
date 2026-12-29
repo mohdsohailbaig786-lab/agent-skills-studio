@@ -27,6 +27,12 @@ heuristic, not calibrated; unknown/ambiguous input returns unknown/0.0.
 Urdu-script identifies Arabic-script text, not Urdu versus Arabic/Persian.
 Roman Urdu/Hindi are grouped; short, mixed or unseen vocabulary is unreliable.
 Default detect_language(text) and analyze retain their legacy string hints.
+V8 adds opt-in clean_text(text), e.g. clean_text('  haiii 😂 ') -> 'hai'.
+It removes emoji/chat noise and repeated punctuation, collapses whitespace and
+letter runs of 3+; legitimate triples may be shortened. Case, doubles and
+Hindi/Urdu marks are retained. Empty input returns ''; non-strings raise
+TypeError. Existing APIs, CLI and Vazir integration are unchanged.
+
 V7 adds sentiment_score(text): a signed float in [-1, 1], with weighted
 mood words, immediate intensity modifiers and bounded negation. Unknown or
 empty text returns 0.0; this is a heuristic, not a probability. Use the Python
@@ -41,6 +47,31 @@ from collections import Counter
 import json
 import re
 import unicodedata as ud
+
+
+def clean_text(text):
+    """Clean chat noise without translation or changing legacy analysis APIs.
+
+    Return NFC text with collapsed whitespace, emoji removed, runs of three
+    or more identical letters shortened to one, and repeated punctuation
+    shortened to one. Preserve case, digits, ordinary doubles (book/paani),
+    Hindi vowel marks and Urdu diacritics. This is conservative cleanup, not
+    spelling correction: expressive and genuine triple letters are ambiguous.
+    Non-string input raises TypeError; empty/noise-only input returns ''.
+    """
+    if not isinstance(text, str):
+        raise TypeError('text must be a string')
+    text = ud.normalize('NFC', text)
+    # Keycaps must be removed before their digit/variation-selector parts.
+    text = re.sub(r'[#*0-9]\ufe0f?\u20e3', ' ', text)
+    text = re.sub(r'[\U0001f000-\U0001faff\u2600-\u27bf\u2300-\u23ff\u2b50\u2b55\u3030\u303d\u3297\u3299]', ' ', text)
+    # Drop emoji presentation/joining/tag remnants; keep Indic/Urdu marks.
+    text = re.sub(r'[\ufe0e\ufe0f\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff\U000e0020-\U000e007f]', '', text)
+    text = ''.join(' ' if ud.category(c) == 'Cc' else c for c in text)
+    text = re.sub(r'(.)\1{2,}',
+                  lambda m: m[1] if ud.category(m[1]).startswith('L') else m[0], text)
+    text = re.sub(r'([!?.,،؛؟۔…])\1+', r'\1', text)
+    return ' '.join(text.split())
 
 
 def sentiment_score(text):
@@ -463,6 +494,29 @@ def search(query, documents):
 
 
 def selftest():
+    # V8: cleanup is explicit/opt-in; the existing pipeline remains untouched.
+    clean_cases = (
+        ('Hello world', 'Hello world'),
+        ('  kya\t haal\n haiii!!! 😂 ', 'kya haal hai!'),
+        ('नमस्ते   दुनिया 😊', 'नमस्ते दुनिया'),
+        ('  کیا   حال ہےےے؟؟ 😍 ', 'کیا حال ہے؟'),
+        ('book coffee paani अच्छा اللّٰہ', 'book coffee paani अच्छा اللّٰہ'),
+        ('mujhe...', 'mujhe.'), ('haiii', 'hai'), ('', ''),
+        ('   \t\n', ''), ('👩🏽‍💻 🇮🇳 1️⃣ ❤️', ''),
+        ('hello😂world', 'hello world'), ('111 1000', '111 1000'),
+        ('hi\x00there\u200b', 'hi there'),
+    )
+    for messy, expected in clean_cases:
+        assert clean_text(messy) == expected, repr(messy)
+        assert clean_text(clean_text(messy)) == expected
+    for bad in (None, 7, 1.5, b'hai', [], {}, True):
+        try:
+            clean_text(bad)
+        except TypeError:
+            pass
+        else:
+            raise AssertionError('invalid clean_text input did not fail')
+
     # V7: normal, messy, incomplete, scoped negation and failure cases.
     score_cases = (
         ('achha', 0.5), ('bura', -0.5), ('zabardast', 0.9),
@@ -676,7 +730,7 @@ def selftest():
             main(args)
         assert json.loads(output.getvalue()) == expected
     assert analyze('achha')['sentiment'] == 'positive'
-    print('Vazir language v7 selftests PASS')
+    print('Vazir language v8 selftests PASS')
 
 
 def main(argv=None):
