@@ -13,6 +13,10 @@ counts are not language identification. V2 adds conservative language hints,
 normalized Roman spellings, Urdu transliteration and heuristic intent; all old
 analyze keys and search scoring remain unchanged. Try transliterate "Kya haal hai?"
 or intent "pani lao?". Intent labels: sawal, command, statement. Romanization is lossy, not translation.
+V3 adds detect_sentiment(text), analyze["sentiment"] and CLI sentiment "achha!".
+Labels: positive, negative, neutral. Whole-word Hinglish/Urdu votes only;
+ties/unknown/empty text are neutral, not proof of an emotion. No sarcasm or
+negation understanding. Existing analyze values and other commands are unchanged.
 """
 
 import argparse
@@ -20,6 +24,27 @@ from collections import Counter
 import json
 import re
 import unicodedata as ud
+
+
+def detect_sentiment(text):
+    """Return positive, negative or neutral using whole-word mood votes.
+
+    Offline V3 heuristic for Roman Hinglish and Urdu (not a language model).
+    Case, Urdu marks and punctuation are normalized; ties, unknown words and
+    empty/fragments without mood words are neutral. Each mood token votes once
+    per occurrence. Sarcasm, negation and context are not interpreted.
+    Example: detect_sentiment('bahut achha!') == 'positive'.
+    Non-string inputs raise TypeError; no files or network are used.
+    """
+    positive = {'achha', 'acha', 'accha', 'achhi', 'achi', 'achhe', 'ache',
+                'badhiya', 'badiya', 'khush', 'khushi', 'zabardast', 'behtareen',
+                'اچھا', 'اچھی', 'اچھے', 'بڑھیا', 'خوش', 'خوشی', 'زبردست', 'بہترین'}
+    negative = {'bura', 'buri', 'bure', 'gussa', 'ghussa', 'udaas', 'udas',
+                'kharab', 'nafrat', 'برا', 'بری', 'برے', 'غصہ', 'غصّہ',
+                'اداس', 'خراب', 'نفرت'}
+    words = tokens(normalize_roman(text))
+    score = sum((word in positive) - (word in negative) for word in words)
+    return 'positive' if score > 0 else 'negative' if score < 0 else 'neutral'
 
 
 URDU = dict(zip('اآبپتٹثجچحخدڈذرڑزژسشصضطظعغفقکگلمںنوهہھءیئےۃ',
@@ -230,7 +255,7 @@ def analyze(text):
             'scripts': dict(counts), 'romanized': romanize(text),
             'normalized': normalize_roman(text), 'script': detect_script(text),
             'language_hint': detect_language(text), 'urdu': transliterate(text),
-            'intent': detect_intent(text)}
+            'intent': detect_intent(text), 'sentiment': detect_sentiment(text)}
 
 
 def search(query, documents):
@@ -257,6 +282,22 @@ def search(query, documents):
 
 
 def selftest():
+    # V3 normal, messy, incomplete, tie and failure cases; V1/V2 follow.
+    for text, expected in (
+        ('achha badhiya', 'positive'), ('bura gussa', 'negative'),
+        ('  ACHHA!!، 123', 'positive'), ('خُوش! اچھا', 'positive'),
+        ('غُصّہ، بُرا', 'negative'), ('achha bura', 'neutral'),
+        ('achha achha bura', 'positive'), ('badhiya خراب', 'neutral'),
+        ('', 'neutral'), ('!!! 123', 'neutral'), ('mujhe...', 'neutral'),
+        ('achh', 'neutral'), ('burai gussawala', 'neutral')):
+        assert detect_sentiment(text) == expected, (text, expected)
+    for bad in (None, 1, b'achha', [], {}):
+        try:
+            detect_sentiment(bad)
+        except TypeError:
+            pass
+        else:
+            raise AssertionError('invalid sentiment input did not fail')
     assert tokens('  KYA?! آج، नमस्ते  ') == ['kya', 'آج', 'नमस्ते']
     assert tokens('كِتاب، کـتاب') == ['کتاب', 'کتاب']
     assert analyze('Kal موسم कैसा?')['scripts'] == {'latin': 3, 'arabic': 4, 'devanagari': 2}
@@ -317,7 +358,7 @@ def selftest():
                 raise AssertionError('invalid V2 input did not fail')
     import contextlib
     import io
-    for args in ([], ['intent'], ['transliterate'], ['unknown']):
+    for args in ([], ['intent'], ['transliterate'], ['sentiment'], ['sentiment', 'a', 'b'], ['unknown']):
         with contextlib.redirect_stderr(io.StringIO()):
             try:
                 main(args)
@@ -326,19 +367,22 @@ def selftest():
             else:
                 raise AssertionError('invalid CLI did not fail')
     for args, expected in ((['transliterate', 'salam'], 'سلام'),
-                           (['intent', 'Kya?'], 'sawal')):
+                           (['intent', 'Kya?'], 'sawal'),
+                           (['sentiment', 'BADHIYA!'], 'positive'),
+                           (['analyze', 'achha'], analyze('achha'))):
         output = io.StringIO()
         with contextlib.redirect_stdout(output):
             main(args)
         assert json.loads(output.getvalue()) == expected
-    print('Vazir language v2 selftests PASS')
+    assert analyze('achha')['sentiment'] == 'positive'
+    print('Vazir language v3 selftests PASS')
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--test', action='store_true')
     sub = parser.add_subparsers(dest='command')
-    for name in ('analyze', 'romanize', 'transliterate', 'intent'):
+    for name in ('analyze', 'romanize', 'transliterate', 'intent', 'sentiment'):
         sub.add_parser(name).add_argument('text')
     find = sub.add_parser('search')
     find.add_argument('query')
@@ -355,6 +399,8 @@ def main(argv=None):
         result = romanize(args.text)
     elif args.command == 'transliterate':
         result = transliterate(args.text)
+    elif args.command == 'sentiment':
+        result = detect_sentiment(args.text)
     elif args.command == 'intent':
         result = detect_intent(args.text)
     else:
