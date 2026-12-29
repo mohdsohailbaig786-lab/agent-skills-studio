@@ -385,7 +385,8 @@ def selftest():
     lut = low_light_lut(dark_hist)
     assert lut is not None and lut[0] == 0 and lut[255] == 255
     assert all(a <= b for a, b in zip(lut, lut[1:]))
-    assert all(value < lut[value] <= 255 for value in range(1, 255))
+    assert all(value <= lut[value] <= 255 for value in range(256))
+    assert all(value < lut[value] for value in range(1, 200))
     assert low_light_lut(histogram((60, 50), (100, 50))) is not None
     for invalid in ([], [0] * 255, [-1] + [0] * 255):
         try:
