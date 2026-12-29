@@ -1,0 +1,28 @@
+name: Bijli voice demo
+on: [push]
+permissions:
+  contents: read
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    if: github.event.head_commit.message == 'Render Bijli voice demo'
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y espeak-ng ffmpeg
+      - shell: bash
+        run: |
+          set -eu
+          cat > /tmp/bijli.txt <<'EOF'
+          [chapter 1] پہلا باب۔ السلام علیکم، میں بجلی ہوں۔ [pause 1] آج میرے پاس 15 ستارے ہیں۔
+          [whisper] یہ بات بس ہمارے درمیان رہے۔
+          [chapter 2] دوسرا باب۔ اب ذرا *غور* سے سنیے۔ یہ تھی بجلی کی مختصر آواز۔ خدا حافظ۔
+          EOF
+          python3 skills/vazir/voice/vazir_voice.py wav "$(cat /tmp/bijli.txt)" chapters --voice ur
+          for f in chapters/*.wav; do ffmpeg -v error -i "$f" -ac 1 -ar 22050 "$f.normalized.wav"; done
+          for f in chapters/*.normalized.wav; do printf "file '%s'\n" "$(basename "$f")"; done > chapters/list.txt
+          ffmpeg -v error -f concat -safe 0 -i chapters/list.txt -af apad -t 20 -c:a libmp3lame -b:a 48k bijli-demo.mp3
+          ffprobe -v error -show_entries format=duration bijli-demo.mp3
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bijli-demo
+          path: bijli-demo.mp3
