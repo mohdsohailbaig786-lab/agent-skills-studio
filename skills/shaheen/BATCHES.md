@@ -119,3 +119,26 @@ Novelty: reviewed Shaheen batches 1–7, the six existing Python utilities, and 
 Limitations: regex hashtags are not a full social-platform parser; numeronyms count code points; ANSI stripping preserves incomplete escapes and is not a security sanitizer; unwrapping preserves empty paragraphs; list formatting is English-default and does not validate every argument; ellipsize may hard-cut an oversized token.
 
 Validation: skill-selftests.yml executes these --test cases on push; consult the Actions run for the exact commit. Green Python tests do not validate the older manual prompt examples.
+
+### Round 2 — 2026-12-29
+
+Six additional small offline Python skills from two NEW MIT-licensed repositories (no boltons reuse):
+
+- [humanize](humanize.py): Render underscore-delimited field labels, removing a trailing _id; not prose simplification.
+- [dasherize](dasherize.py): Replace literal underscores with hyphens, preserving all other text; not URL slug generation.
+- [levenshtein_distance](levenshtein_distance.py): Count minimum character insertions, deletions and substitutions between two short strings.
+- [hamming_distance](hamming_distance.py): Count positional character mismatches plus unmatched trailing characters; not edit alignment.
+- [soundex](soundex.py): Build a four-character Soundex phonetic key; English-oriented and not transliteration.
+- [match_rating_codex](match_rating_codex.py): Build an alphabetic Match Rating phonetic code; distinct from Soundex and not semantic matching.
+
+Sources pinned to upstream file commits:
+- [jpvanhal/inflection](https://github.com/jpvanhal/inflection), [1d1699df2a988bc3038326d1663ee2510df33a69](https://github.com/jpvanhal/inflection/blob/1d1699df2a988bc3038326d1663ee2510df33a69/inflection/__init__.py), MIT; Janne Vanhala.
+- [jamesturk/jellyfish](https://github.com/jamesturk/jellyfish), [c8fb4f86708522af264e445d3d5417750baa6607](https://github.com/jamesturk/jellyfish/blob/c8fb4f86708522af264e445d3d5417750baa6607/python/jellyfish/_jellyfish.py), MIT; James Turk.
+
+Every module retains the complete upstream MIT notice, source link and pinned commit in its header, a purpose/usage/input/output/failure/network docstring, selftest() and --test CLI. Adaptations add strict string validation and standalone JSON CLIs; jellyfish's internal deprecation warning is omitted. Only standard library; no network, packages, keys or import-time work.
+
+Novelty review: compared Batches 1–7, Open Source Collection, current Shaheen file inventory (including camel_to_snake, snake_to_pascal, ordinal_label, punctuation_tokens, text_slug and word_boundary_preview), and Signal Desk SKILLS.md, SKILLS-2.md, root file inventory and signal_combo_skills.py function inventory. Identifier-case conversions and ordinal labels were excluded as duplicates. Humanize formats field labels, not plain-language prose; dasherize replaces only underscores, unlike slug normalization; Levenshtein measures insert/delete/substitute edits, while Hamming measures positional mismatches including extra trailing characters. Soundex and Match Rating are distinct phonetic coding schemes, neither transliteration nor summarization. No Signal Desk or other studio-member files changed.
+
+Tests: each new module includes labeled normal, messy and incomplete checks plus invalid-type failure checks. Match Rating also rejects an empty string explicitly. Run python3 skills/shaheen/NAME.py --test. These are deterministic offline tests; skill-selftests.yml on push is the execution evidence (see final commit's Actions run), not an independent validation of older manual prompts.
+
+Limits: English-oriented phonetic heuristics are not identity evidence; strings are Unicode code points, not grapheme clusters. Levenshtein has quadratic time cost, so use short inputs. Case/spacing differences are retained by distance functions; no implicit cleaning. Humanize removes a literal trailing _id and can lose identifier capitalization. Dasherize is not a URL sanitizer. Match Rating requires alphabetic input after removing literal spaces; empty/non-alphabetic input raises ValueError.
