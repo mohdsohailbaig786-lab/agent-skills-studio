@@ -27,6 +27,13 @@ V5: stats() returns total live records, per-category counts, normalized tag
 record counts, importance counts for scores 1..5, and expired records pruned by
 this call (not a cumulative history). Empty categories/scores have zero counts.
 Example: m.stats()['total']. Normal validation and atomic expiry cleanup apply.
+V6: pin(category, key, pinned=True) marks an existing live record (False unpins).
+Pinned records rank before unpinned records within each category, then by
+importance with stable ties; filters and exact-key results remain unchanged.
+Pins survive restart, replacement and snapshots, and prevent expiry pruning.
+Unpinning restores the original expiry (pruned on the next operation). Explicit
+forget still deletes pins. Missing/expired keys raise KeyError; pinned must be
+a bool. Example: m.pin('tasks', 'release'). No background work or network.
 Inputs: a caller-owned path, a category, a nonblank string key and a strict
 JSON value. Category-only recall returns a key/value mapping. Save replaces
 an existing key; forget returns whether a key was removed. Missing keys
@@ -133,7 +140,7 @@ class Memory:
 
     @staticmethod
     def _validate(data):
-        if type(data) is not dict or set(data) - {'_tags', '_expires', '_importance'} != set(CATEGORIES):
+        if type(data) is not dict or set(data) - {'_tags', '_expires', '_importance', '_pinned'} != set(CATEGORIES):
             raise ValueError('Invalid memory store categories')
         if any(type(bucket) is not dict for bucket in (data[c] for c in CATEGORIES)):
             raise ValueError('Invalid memory category')
@@ -165,6 +172,15 @@ class Memory:
             for score in entries.values():
                 _importance(score)
 
+        pins = data.get('_pinned', {})
+        if type(pins) is not dict or set(pins) - set(CATEGORIES):
+            raise ValueError('Invalid pin categories')
+        for category, entries in pins.items():
+            if type(entries) is not dict or set(entries) - set(data[category]):
+                raise ValueError('Invalid pin references')
+            if any(value is not True for value in entries.values()):
+                raise ValueError('Stored pins must be true')
+
         expiry = data.get('_expires', {})
         if type(expiry) is not dict or set(expiry) - set(CATEGORIES):
             raise ValueError('Invalid expiry categories')
@@ -179,14 +195,15 @@ class Memory:
     @staticmethod
     def _drop(data, category, key):
         del data[category][key]
-        for name in ('_tags', '_expires', '_importance'):
+        for name in ('_tags', '_expires', '_importance', '_pinned'):
             Memory._set_metadata(data, name, category, key, None)
 
     @staticmethod
     def _prune(data):
         now = time.time()
         expired = [(cat, key) for cat, entries in data.get('_expires', {}).items()
-                   for key, deadline in entries.items() if deadline <= now]
+                   for key, deadline in entries.items() if deadline <= now
+                   and not data.get('_pinned', {}).get(cat, {}).get(key, False)]
         for cat, key in expired:
             Memory._drop(data, cat, key)
         return len(expired)
@@ -258,6 +275,18 @@ class Memory:
     def _set_tags(data, category, key, tags):
         Memory._set_metadata(data, '_tags', category, key, tags or None)
 
+    def pin(self, category, key, pinned=True):
+        """Pin/unpin an existing live record atomically; return None like save."""
+        self._category(category)
+        _validate_key(key)
+        if type(pinned) is not bool:
+            raise ValueError('Pinned must be a bool')
+        data = self._read()
+        if key not in data[category]:
+            raise KeyError(key)
+        self._set_metadata(data, '_pinned', category, key, True if pinned else None)
+        self._write(data)
+
     def stats(self):
         """Return live totals and the expired count pruned by this call.
 
@@ -298,7 +327,9 @@ class Memory:
 
         def bucket(cat):
             scores = data.get('_importance', {}).get(cat, {})
-            names = sorted(data[cat], key=lambda name: -scores.get(name, 1))
+            pins = data.get('_pinned', {}).get(cat, {})
+            names = sorted(data[cat], key=lambda name: (
+                not pins.get(name, False), -scores.get(name, 1)))
             return {name: data[cat][name] for name in names
                     if matches(cat, name, data[cat][name])}
 
@@ -367,6 +398,92 @@ def selftest():
             directory = self.enterContext(tempfile.TemporaryDirectory())
             self.path = Path(directory) / 'memory.json'
             self.memory = Memory(self.path)
+
+        def test_v6_pin_rank_filters_restart_and_replacement(self):
+            for cat in CATEGORIES:
+                for key, score in [('high', 5), ('first', 1), ('second', 1)]:
+                    self.memory.save(cat, key, 'Plan हिंदी', tags=[' Work '],
+                                     importance=score)
+                self.assertIsNone(self.memory.pin(cat, 'first'))
+                self.memory.pin(cat, 'second')
+            other = Memory(self.path)
+            for cat in CATEGORIES:
+                self.assertEqual(list(other.recall(cat)), ['first', 'second', 'high'])
+                self.assertEqual(list(other.recall(cat, keyword='PLAN', tags=['work'])),
+                                 ['first', 'second', 'high'])
+                self.assertEqual(other.recall(cat, 'first'), 'Plan हिंदी')
+                with self.assertRaises(KeyError):
+                    other.recall(cat, 'first', tags=['absent'])
+                other.save(cat, 'first', 'replacement', importance=5)
+                self.assertEqual(list(other.recall(cat)), ['first', 'second', 'high'])
+                other.pin(cat, 'first', False)
+                self.assertEqual(list(other.recall(cat)), ['second', 'high', 'first'])
+            self.assertEqual(list(other.recall()), list(CATEGORIES))
+
+        def test_v6_pin_expiry_import_stats_and_forget(self):
+            with patch.object(time, 'time', return_value=1000):
+                for key in ('keep', 'gone'):
+                    self.memory.save('tasks', key, 'Plan', tags=['work'],
+                                     importance=4, expires_in=10)
+                self.memory.pin('tasks', 'keep')
+                snapshot = self.memory.export_json()
+            with patch.object(time, 'time', return_value=1010):
+                result = self.memory.stats()
+                self.assertEqual((result['total'], result['expired']), (1, 1))
+                self.assertEqual(result['tags'], {'work': 1})
+                self.assertEqual(result['importance'][4], 1)
+                other = Memory(self.path.with_name('copy.json'))
+                self.assertEqual(other.import_json(snapshot), 1)
+                self.assertEqual(other.recall('tasks'), {'keep': 'Plan'})
+                self.assertEqual(json.loads(other.export_json())['_pinned'],
+                                 {'tasks': {'keep': True}})
+                other.pin('tasks', 'keep', False)
+                self.assertEqual(other.stats()['expired'], 1)
+                self.assertEqual(other.recall('tasks'), {})
+                self.assertEqual(self.memory.forget(keyword='plan'), 1)
+                self.assertNotIn('_pinned', json.loads(self.memory.export_json()))
+                with self.assertRaises(KeyError):
+                    self.memory.pin('tasks', 'gone')
+
+        def test_v6_pin_invalid_and_incomplete_preserve_bytes(self):
+            self.memory.save('tasks', 'keep', 1)
+            before = self.path.read_bytes()
+            for args in [('unknown', 'keep', True), ('tasks', ' ', True),
+                         ('tasks', 'keep', 1), ('tasks', 'keep', None),
+                         ('tasks', 'keep', 'true'), ('tasks', 'keep', [])]:
+                with self.subTest(args=args), self.assertRaises(ValueError):
+                    self.memory.pin(*args)
+                self.assertEqual(self.path.read_bytes(), before)
+            with self.assertRaises(KeyError):
+                self.memory.pin('tasks', 'missing')
+            self.assertEqual(self.path.read_bytes(), before)
+            for pins in (None, [], {'other': {}}, {'tasks': []},
+                         {'tasks': {'missing': True}}, {'tasks': {'keep': 1}},
+                         {'tasks': {'keep': False}}, {'tasks': {'keep': 'yes'}}):
+                data = json.loads(before)
+                data['_pinned'] = pins
+                with self.subTest(pins=pins), self.assertRaises(ValueError):
+                    self.memory.import_json(json.dumps(data))
+                self.assertEqual(self.path.read_bytes(), before)
+            broken = b'{"tasks":{},"_pinned":'
+            self.path.write_bytes(broken)
+            with self.assertRaises(ValueError):
+                self.memory.pin('tasks', 'keep')
+            self.assertEqual(self.path.read_bytes(), broken)
+
+        def test_v6_pin_atomic_failures_and_explicit_delete(self):
+            self.memory.save('tasks', 'keep', 1)
+            for pinned in (True, False):
+                if not pinned:
+                    self.memory.pin('tasks', 'keep')
+                before = self.path.read_bytes()
+                with patch.object(os, 'replace', side_effect=OSError('disk failure')):
+                    with self.assertRaises(OSError):
+                        self.memory.pin('tasks', 'keep', pinned)
+                self.assertEqual(self.path.read_bytes(), before)
+                self.assertEqual(list(self.path.parent.iterdir()), [self.path])
+            self.assertIs(self.memory.forget('tasks', 'keep'), True)
+            self.assertNotIn('_pinned', json.loads(self.memory.export_json()))
 
         def test_v5_stats_empty_legacy_and_detached(self):
             expected = {'total': 0, 'categories': dict.fromkeys(CATEGORIES, 0),
