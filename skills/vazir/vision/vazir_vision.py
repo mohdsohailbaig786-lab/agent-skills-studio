@@ -1,4 +1,4 @@
-"""Vazir Vision v3: offline OCR for a single scanned page or image.
+"""Vazir Vision v4: offline OCR for a single scanned page or image.
 
 
 
@@ -11,7 +11,12 @@ Input: local PNG, JPEG or single-frame TIFF; max 20 MiB and 16 MP.
 Output: JSON with dimensions, text, lines, word boxes and confidence, plus
 block/paragraph layout in Tesseract reading order. Install local hin and urd
 traineddata for Hindi and Urdu; hi and ur are accepted aliases.
-Boxes are [x, y, width, height] in pixels after EXIF orientation correction.
+EXIF orientation is applied first, then confident light tilts (<5 degrees) are
+corrected before cleanup and OCR. Blank/ambiguous pages stay unchanged.
+Boxes are [x, y, width, height] in the corrected image, with white padding;
+width/height describe that image, not the original camera coordinates.
+Padding that would exceed 16 MP skips tilt correction. Heavy skew, arbitrary
+90-degree rotation without EXIF and perspective distortion are not corrected.
 Runtime needs local Pillow, Tesseract 5 and the selected language data.
 No network, credentials or paid API. No input or OCR text is written to disk.
 Blank OCR is successful with a warning. Invalid input or unavailable OCR
@@ -65,6 +70,63 @@ def clean_photo(gray):
         ImageFilter.UnsharpMask(radius=1.5, percent=120, threshold=3))
 
 
+def tilt_angle(points):
+    """Conservative projection-profile estimate; points are bounded thumbnail ink."""
+    import math
+
+    if len(points) < 80:
+        return 0.0
+
+    def score(angle):
+        radians = math.radians(angle)
+        sine, cosine = math.sin(radians), math.cos(radians)
+        rows = {}
+        for x, y in points:
+            row = math.floor((y * cosine - x * sine) / 2)
+            rows[row] = rows.get(row, 0) + 1
+        return sum(count * count for count in rows.values())
+
+    baseline = score(0)
+    angles = [n / 2 for n in range(-10, 11)]
+    best = max(angles, key=lambda angle: (score(angle), -abs(angle)))
+    if abs(best) >= 5 or score(best) < baseline * 1.15:
+        return 0.0
+    return best
+
+
+def straighten(gray):
+    """Correct confident small tilts, preserving all corners on white padding.
+
+    Only a <=600px thumbnail and <=40,000 sampled pixels are searched.
+    Blank, sparse, dense, ambiguous and out-of-range pages are left alone.
+    """
+    from PIL import Image
+    import math
+
+    sample = gray.copy()
+    sample.thumbnail((600, 600))
+    width, height = sample.size
+    step = max(1, math.ceil(math.sqrt(width * height / 40000)))
+    pixels = sample.load()
+    points = [(x, y) for y in range(0, height, step)
+              for x in range(0, width, step) if pixels[x, y] < 160]
+    sampled = len(range(0, width, step)) * len(range(0, height, step))
+    if len(points) > sampled * 0.35:
+        return gray
+    angle = tilt_angle(points)
+    if not angle:
+        return gray
+    # Bound expanded allocation before rotating, including Pillow rounding slack.
+    radians = math.radians(abs(angle))
+    w, h = gray.size
+    expanded_w = math.ceil(w * math.cos(radians) + h * math.sin(radians)) + 2
+    expanded_h = math.ceil(h * math.cos(radians) + w * math.sin(radians)) + 2
+    if expanded_w * expanded_h > MAX_PIXELS:
+        return gray
+    return gray.rotate(angle, resample=Image.Resampling.BICUBIC,
+                       expand=True, fillcolor=255)
+
+
 def prepare(path, *, cleanup=True):
     """Read and normalize a bounded image without writing temporary files."""
     try:
@@ -86,11 +148,11 @@ def prepare(path, *, cleanup=True):
             bg = Image.new('RGBA', rgba.size, 'white')
             bg.alpha_composite(rgba)
             output = io.BytesIO()
-            gray = bg.convert('L')
+            gray = straighten(bg.convert('L'))
             if cleanup:
                 gray = clean_photo(gray)
             gray.save(output, format='PNG')
-            return output.getvalue(), bg.size
+            return output.getvalue(), gray.size
     except (OSError, ValueError, SyntaxError, Image.DecompressionBombError) as exc:
         raise VisionError('Cannot decode local image') from exc
 
@@ -203,6 +265,78 @@ def analyze(path, lang='eng', *, cleanup=True):
 
 def selftest():
     """Exercise normal, messy, incomplete and failure cases without OCR dependencies."""
+    # Geometry tests are deterministic and need neither Pillow nor Tesseract.
+    import math
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+
+    for slope in (-0.05, 0.05):
+        points = [(x, base + slope * x) for base in (30, 65, 100)
+                  for x in range(20, 220)]
+        assert abs(tilt_angle(points) - math.degrees(math.atan(slope))) < 0.6
+    assert tilt_angle([]) == 0
+    assert tilt_angle([(1, 1)]) == 0
+    assert tilt_angle([(x, y) for y in (30, 65, 100)
+                       for x in range(20, 220)]) == 0
+    assert tilt_angle([(x, y + 0.2 * x) for y in (30, 65, 100)
+                       for x in range(20, 220)]) == 0
+    fake_image = SimpleNamespace(Resampling=SimpleNamespace(BICUBIC=3))
+    with patch.dict(sys.modules, {'PIL': SimpleNamespace(Image=fake_image)}):
+        gray = MagicMock()
+        gray.size = (240, 140)
+        gray.copy.return_value.size = (240, 140)
+        gray.copy.return_value.load.return_value.__getitem__.return_value = 255
+        assert straighten(gray) is gray  # blank / incomplete content
+        gray.copy.return_value.load.return_value.__getitem__.return_value = 0
+        assert straighten(gray) is gray  # dense noise
+        gray.copy.return_value.load.return_value.__getitem__.side_effect = (
+            lambda xy: 0 if xy[1] in (30, 65, 100) else 255)
+        with patch(__name__ + '.tilt_angle', return_value=2.5):
+            assert straighten(gray) is gray.rotate.return_value
+            gray.rotate.assert_called_once_with(2.5, resample=3,
+                                               expand=True, fillcolor=255)
+            gray.reset_mock()
+            gray.size = (4000, 4000)
+            assert straighten(gray) is gray  # padding must not exceed 16 MP
+            gray.rotate.assert_not_called()
+    import tempfile
+    with tempfile.TemporaryDirectory() as directory:
+        image_path = Path(directory) / 'page.png'
+        image_path.write_bytes(b'fixture')
+        image = MagicMock()
+        image.width, image.height, image.n_frames = 20, 30, 1
+        opened = MagicMock()
+        opened.__enter__.return_value = image
+        image_api = SimpleNamespace(open=MagicMock(return_value=opened),
+                                    new=MagicMock(), DecompressionBombError=type(
+                                        'BombError', (Exception,), {}))
+        ops = SimpleNamespace(exif_transpose=MagicMock())
+        normalized = image_api.new.return_value.convert.return_value
+        corrected = MagicMock()
+        corrected.size = (22, 32)
+        corrected.save.side_effect = lambda stream, **kwargs: stream.write(b'png')
+        modules = {'PIL': SimpleNamespace(Image=image_api, ImageOps=ops)}
+        with patch.dict(sys.modules, modules), patch(__name__ + '.straighten',
+                return_value=corrected) as deskew, patch(__name__ + '.clean_photo',
+                side_effect=lambda gray: gray) as clean:
+            assert prepare(image_path) == (b'png', (22, 32))
+            ops.exif_transpose.assert_called_once_with(image)
+            image_api.new.return_value.alpha_composite.assert_called_once_with(
+                ops.exif_transpose.return_value.convert.return_value)
+            deskew.assert_called_once_with(normalized)
+            clean.assert_called_once_with(corrected)
+            clean.reset_mock()
+            assert prepare(image_path, cleanup=False) == (b'png', (22, 32))
+            clean.assert_not_called()
+            image.n_frames = 2
+            expect_error(lambda: prepare(image_path))
+            image.n_frames, image.width, image.height = 1, 4001, 4000
+            expect_error(lambda: prepare(image_path))
+            image_api.open.side_effect = OSError('corrupt image')
+            expect_error(lambda: prepare(image_path))
+            with patch(__name__ + '.MAX_BYTES', 1):
+                expect_error(lambda: prepare(image_path))
+    expect_error(lambda: prepare('nonexistent-vazir-image.png'))
     header = '\t'.join(FIELDS) + '\n'
     first = '5\t1\t1\t1\t1\t1\t1\t2\t4\t3\t95.2\tHello\n'
     second = '5\t1\t1\t1\t1\t2\t7\t2\t5\t3\t80\tworld\n'
