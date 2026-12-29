@@ -27,6 +27,10 @@ heuristic, not calibrated; unknown/ambiguous input returns unknown/0.0.
 Urdu-script identifies Arabic-script text, not Urdu versus Arabic/Persian.
 Roman Urdu/Hindi are grouped; short, mixed or unseen vocabulary is unreliable.
 Default detect_language(text) and analyze retain their legacy string hints.
+V9 adds opt-in redact(text) and CLI redact: sensitive email/URL/number spans
+become [REDACTED]. Unicode digits work in Hindi/Urdu/English text; this is a
+heuristic, not guaranteed anonymization. No legacy API applies it implicitly.
+
 V8 adds opt-in clean_text(text), e.g. clean_text('  haiii 😂 ') -> 'hai'.
 It removes emoji/chat noise and repeated punctuation, collapses whitespace and
 letter runs of 3+; legitimate triples may be shortened. Case, doubles and
@@ -47,6 +51,46 @@ from collections import Counter
 import json
 import re
 import unicodedata as ud
+
+
+def redact(text):
+    """Replace likely sensitive spans with [REDACTED], without other cleanup.
+
+    Opt-in, offline stdlib heuristic, not a guarantee of anonymization. Covers
+    emails, scheme/www URLs, and numeric runs with 10+ Unicode decimal digits
+    (phones, Aadhaar and cards), including spaces, hyphens and parentheses.
+    No checksum validation: privacy takes priority over numeric false positives.
+    Short/incomplete numbers, bare domains and obfuscated addresses may remain.
+    Numbers embedded in word identifiers are left alone. Surrounding text and
+    punctuation are preserved; empty strings stay empty; non-str raises TypeError.
+    Example: redact('mail a@example.invalid') == 'mail [REDACTED]'.
+    """
+    if not isinstance(text, str):
+        raise TypeError('text must be a string')
+    pattern = re.compile(
+        r"(?P<url>(?:[a-z][a-z0-9+.-]*://|www\.)[^\s<>\"'،؛؟۔]+)"
+        r"|(?P<email>[\w.!#$%&'*+/=?^\x60{|}~-]+@(?:[\w-]+\.)+[\w-]{2,})"
+        r"|(?P<number>(?<!\w)\+?\(?\d(?:[\d \t\u00a0\u202f().-]*\d)?(?!\w))",
+        re.IGNORECASE)
+
+    def replace(match):
+        value = match[0]
+        if match.lastgroup == 'number':
+            if sum(c.isdecimal() for c in value) < 10:
+                return value
+        if match.lastgroup == 'url':
+            # Keep sentence punctuation and unmatched closing delimiters.
+            tail = ''
+            while value and (value[-1] in '.,!?;:' or
+                             (value[-1] in ')]}' and
+                              value.count(value[-1]) >
+                              value.count({')': '(', ']': '[', '}': '{'}[value[-1]]))):
+                tail = value[-1] + tail
+                value = value[:-1]
+            return '[REDACTED]' + tail
+        return '[REDACTED]'
+
+    return pattern.sub(replace, text)
 
 
 def clean_text(text):
@@ -494,6 +538,35 @@ def search(query, documents):
 
 
 def selftest():
+    # V9: synthetic data only; normal, messy, incomplete and failure paths.
+    cases = (
+        ('Call +91 98765-43210!', 'Call [REDACTED]!'),
+        ('फोन: ९८७६५४३२१०', 'फोन: [REDACTED]'),
+        ('رابطہ: ۰۱۲۳۴۵۶۷۸۹', 'رابطہ: [REDACTED]'),
+        ('Aadhaar 2345 6789 0123', 'Aadhaar [REDACTED]'),
+        ('card 4111-1111-1111-1111', 'card [REDACTED]'),
+        ('tel (202) 555-0123', 'tel [REDACTED]'),
+        ('mail a+b@example.invalid، ठीक', 'mail [REDACTED]، ठीक'),
+        ('دیکھو https://example.invalid/a?x=1۔', 'دیکھو [REDACTED]۔'),
+        ('(https://example.invalid/a).', '([REDACTED]).'),
+        ('www.example.invalid, ftp://example.invalid/a', '[REDACTED], [REDACTED]'),
+        ('a@example.invalid https://example.invalid/9876543210', '[REDACTED] [REDACTED]'),
+        ('', ''), ('  नमस्ते دنیا!  ', '  नमस्ते دنیا!  '),
+        ('12345 a@ https://', '12345 a@ https://'),
+        ('2026-12-29 idABC1234567890', '2026-12-29 idABC1234567890'),
+        ('[REDACTED]', '[REDACTED]'),
+    )
+    for original, expected in cases:
+        assert redact(original) == expected, (original, redact(original))
+        assert redact(redact(original)) == expected
+    for bad in (None, 1, True, b'abc', [], {}):
+        try:
+            redact(bad)
+        except TypeError:
+            pass
+        else:
+            raise AssertionError('redact must reject non-strings')
+
     # V8: cleanup is explicit/opt-in; the existing pipeline remains untouched.
     clean_cases = (
         ('Hello world', 'Hello world'),
@@ -710,7 +783,7 @@ def selftest():
                 raise AssertionError('invalid V2 input did not fail')
     import contextlib
     import io
-    for args in ([], ['romanize'], ['romanize', 'a', 'b'], ['intent'], ['transliterate'], ['sentiment'], ['sentiment', 'a', 'b'], ['unknown']):
+    for args in ([], ['romanize'], ['romanize', 'a', 'b'], ['intent'], ['transliterate'], ['sentiment'], ['sentiment', 'a', 'b'], ['unknown'], ['redact'], ['redact', 'a', 'b']):
         with contextlib.redirect_stderr(io.StringIO()):
             try:
                 main(args)
@@ -718,7 +791,8 @@ def selftest():
                 assert exc.code != 0
             else:
                 raise AssertionError('invalid CLI did not fail')
-    for args, expected in ((['romanize', 'کھانا'], 'khana'),
+    for args, expected in ((['redact', 'a@example.invalid'], '[REDACTED]'),
+                           (['romanize', 'کھانا'], 'khana'),
                            (['transliterate', 'salam'], 'سلام'),
                            (['intent', 'Kya?'], 'sawal'),
                            (['sentiment', 'BADHIYA!'], 'positive'),
@@ -730,14 +804,14 @@ def selftest():
             main(args)
         assert json.loads(output.getvalue()) == expected
     assert analyze('achha')['sentiment'] == 'positive'
-    print('Vazir language v8 selftests PASS')
+    print('Vazir language v9 selftests PASS')
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--test', action='store_true')
     sub = parser.add_subparsers(dest='command')
-    for name in ('analyze', 'romanize', 'transliterate', 'intent', 'sentiment', 'detect-language'):
+    for name in ('analyze', 'romanize', 'transliterate', 'intent', 'sentiment', 'detect-language', 'redact'):
         sub.add_parser(name).add_argument('text')
     find = sub.add_parser('search')
     find.add_argument('query')
@@ -758,6 +832,8 @@ def main(argv=None):
         result = detect_sentiment(args.text)
     elif args.command == 'detect-language':
         result = detect_language(args.text, with_confidence=True)
+    elif args.command == 'redact':
+        result = redact(args.text)
     elif args.command == 'intent':
         result = detect_intent(args.text)
     else:
