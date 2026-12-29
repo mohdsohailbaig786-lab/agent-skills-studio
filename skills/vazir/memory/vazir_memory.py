@@ -34,6 +34,17 @@ Pins survive restart, replacement and snapshots, and prevent expiry pruning.
 Unpinning restores the original expiry (pruned on the next operation). Explicit
 forget still deletes pins. Missing/expired keys raise KeyError; pinned must be
 a bool. Example: m.pin('tasks', 'release'). No background work or network.
+V7: archive(category, key) moves one live record into the separate _archive
+store inside the same JSON file; unarchive(category, key) restores it. Both
+return None, raise KeyError when missing, and commit value and all metadata in
+one atomic replacement (no two-file partial moves). Archives survive restarts
+and snapshots but are excluded from recall/search, stats, pin and forget.
+Archived expiry deadlines are retained, not pruned while archived; after
+restoration normal expiry/pin rules apply on the next operation. Restore appends
+to the category and refuses an existing live key with ValueError (never clobbers).
+Save may reuse an archived key; archive refuses an existing archived key too.
+Limits cover both stores together. import_json still returns the live count.
+Example: m.archive('tasks', 'release'); m.unarchive('tasks', 'release').
 Inputs: a caller-owned path, a category, a nonblank string key and a strict
 JSON value. Category-only recall returns a key/value mapping. Save replaces
 an existing key; forget returns whether a key was removed. Missing keys
@@ -140,7 +151,7 @@ class Memory:
 
     @staticmethod
     def _validate(data):
-        if type(data) is not dict or set(data) - {'_tags', '_expires', '_importance', '_pinned'} != set(CATEGORIES):
+        if type(data) is not dict or set(data) - {'_tags', '_expires', '_importance', '_pinned', '_archive'} != set(CATEGORIES):
             raise ValueError('Invalid memory store categories')
         if any(type(bucket) is not dict for bucket in (data[c] for c in CATEGORIES)):
             raise ValueError('Invalid memory category')
@@ -152,6 +163,15 @@ class Memory:
                 _encode(key)
                 if len(_encode(value)) > MAX_RECORD_BYTES:
                     raise ValueError('Record exceeds byte limit')
+
+        if '_archive' in data:
+            archived = data['_archive']
+            if type(archived) is not dict or '_archive' in archived:
+                raise ValueError('Invalid archive store')
+            Memory._validate(archived)
+            if sum(len(store[cat]) for store in (data, archived)
+                   for cat in CATEGORIES) > MAX_RECORDS:
+                raise ValueError('Too many records including archive')
 
         metadata = data.get('_tags', {})
         if type(metadata) is not dict or set(metadata) - set(CATEGORIES):
@@ -287,6 +307,35 @@ class Memory:
         self._set_metadata(data, '_pinned', category, key, True if pinned else None)
         self._write(data)
 
+    def archive(self, category, key):
+        """Move a live record and its metadata to the durable archive store."""
+        self._move_archive(category, key, restore=False)
+
+    def unarchive(self, category, key):
+        """Restore an archived record without overwriting a live record."""
+        self._move_archive(category, key, restore=True)
+
+    def _move_archive(self, category, key, *, restore):
+        self._category(category)
+        _validate_key(key)
+        data = self._read()
+        archived = data.get('_archive', {cat: {} for cat in CATEGORIES})
+        origin, target = (archived, data) if restore else (data, archived)
+        if key not in origin[category]:
+            raise KeyError(key)
+        if key in target[category]:
+            raise ValueError('Destination already contains key')
+        target[category][key] = origin[category][key]
+        for name in ('_tags', '_expires', '_importance', '_pinned'):
+            value = origin.get(name, {}).get(category, {}).get(key)
+            self._set_metadata(target, name, category, key, value)
+        self._drop(origin, category, key)
+        if any(archived[cat] for cat in CATEGORIES):
+            data['_archive'] = archived
+        else:
+            data.pop('_archive', None)
+        self._write(data)
+
     def stats(self):
         """Return live totals and the expired count pruned by this call.
 
@@ -398,6 +447,132 @@ def selftest():
             directory = self.enterContext(tempfile.TemporaryDirectory())
             self.path = Path(directory) / 'memory.json'
             self.memory = Memory(self.path)
+
+        def test_v7_archive_normal_messy_restart_and_snapshot(self):
+            for cat in CATEGORIES:
+                self.memory.save(cat, ' काम ', {'note': ['Plan', None, True]},
+                                 tags=[' WORK ', 'work', 'हिंदी'], importance=5)
+                self.memory.pin(cat, ' काम ')
+                self.assertIsNone(self.memory.archive(cat, ' काम '))
+                with self.assertRaises(KeyError):
+                    self.memory.recall(cat, ' काम ')
+            self.assertEqual(self.memory.recall(keyword='plan', tags=['work']),
+                             dict.fromkeys(CATEGORIES, {}))
+            self.assertEqual(self.memory.stats()['total'], 0)
+            snapshot = self.memory.export_json()
+            other = Memory(self.path.with_name('copy.json'))
+            self.assertEqual(other.import_json(snapshot), 0)
+            self.assertEqual(other.export_json(), snapshot)
+            for cat in CATEGORIES:
+                self.assertEqual(self.memory.forget(cat), 0)
+                with self.assertRaises(KeyError):
+                    self.memory.pin(cat, ' काम ')
+                self.assertIsNone(other.unarchive(cat, ' काम '))
+                self.assertEqual(other.recall(cat, tags=['हिंदी', 'work']),
+                                 {' काम ': {'note': ['Plan', None, True]}})
+                data = json.loads(other.export_json())
+                self.assertIs(data['_pinned'][cat][' काम '], True)
+                self.assertEqual(data['_importance'][cat][' काम '], 5)
+            self.assertNotIn('_archive', json.loads(other.export_json()))
+            self.assertEqual(other.stats()['total'], 3)
+            self.assertEqual(Memory(other.path).recall(), other.recall())
+
+        def test_v7_archive_expiry_and_pins(self):
+            with patch.object(time, 'time', return_value=1000):
+                for key in ('plain', 'pinned'):
+                    self.memory.save('tasks', key, key, expires_in=10)
+                self.memory.pin('tasks', 'pinned')
+                self.memory.archive('tasks', 'plain')
+                self.memory.archive('tasks', 'pinned')
+            with patch.object(time, 'time', return_value=1010):
+                self.assertEqual(self.memory.stats()['expired'], 0)
+                archived = json.loads(self.memory.export_json())['_archive']
+                self.assertEqual(archived['_expires']['tasks']['plain'], 1010)
+                self.memory.unarchive('tasks', 'plain')
+                self.assertEqual(self.memory.stats()['expired'], 1)
+                self.memory.unarchive('tasks', 'pinned')
+                self.assertEqual(self.memory.recall('tasks'), {'pinned': 'pinned'})
+                self.memory.pin('tasks', 'pinned', False)
+                self.assertEqual(self.memory.recall('tasks'), {})
+                with self.assertRaises(KeyError):
+                    self.memory.archive('tasks', 'plain')
+
+        def test_v7_archive_collision_preserves_both_records(self):
+            self.memory.save('tasks', 'k', 'old', tags=['old'], importance=4)
+            self.memory.archive('tasks', 'k')
+            self.memory.save('tasks', 'k', 'new')
+            before = self.path.read_bytes()
+            for method in (self.memory.archive, self.memory.unarchive):
+                with self.assertRaises(ValueError):
+                    method('tasks', 'k')
+                self.assertEqual(self.path.read_bytes(), before)
+            self.assertIs(self.memory.forget('tasks', 'k'), True)
+            self.memory.unarchive('tasks', 'k')
+            self.assertEqual(self.memory.recall('tasks', tags=['old']), {'k': 'old'})
+            self.assertEqual(self.memory.stats()['importance'][4], 1)
+
+        def test_v7_archive_bad_inputs_missing_and_legacy(self):
+            for method in (self.memory.archive, self.memory.unarchive):
+                with self.assertRaises(KeyError):
+                    method('tasks', 'missing')
+                self.assertFalse(self.path.exists())
+                for cat, key in [('bad', 'k'), ('tasks', ''), ('tasks', None),
+                                 ('tasks', 'x' * (MAX_KEY_LENGTH + 1))]:
+                    with self.assertRaises(ValueError):
+                        method(cat, key)
+                self.assertFalse(self.path.exists())
+            self.path.write_text(json.dumps({cat: {'k': 1} for cat in CATEGORIES}),
+                                 encoding='utf-8')
+            self.memory.archive('tasks', 'k')
+            self.memory.unarchive('tasks', 'k')
+            self.assertEqual(self.memory.recall('tasks', 'k'), 1)
+
+        def test_v7_archive_incomplete_corrupt_snapshots(self):
+            self.memory.save('tasks', 'keep', 1)
+            before = self.path.read_bytes()
+            empty = {cat: {} for cat in CATEGORIES}
+            malformed = [None, [], {}, {'tasks': {}},
+                         dict(empty, _archive=empty),
+                         dict(empty, _pinned={'tasks': {'missing': True}}),
+                         dict(empty, tasks={'k': 1}, _tags={'tasks': {'k': [' WORK ']}})]
+            for archive in malformed:
+                data = json.loads(before)
+                data['_archive'] = archive
+                with self.subTest(archive=archive), self.assertRaises(ValueError):
+                    self.memory.import_json(json.dumps(data))
+                self.assertEqual(self.path.read_bytes(), before)
+            for raw in (b'{"_archive":', b'not json', b''):
+                self.path.write_bytes(raw)
+                for method in (self.memory.archive, self.memory.unarchive):
+                    with self.assertRaises(ValueError):
+                        method('tasks', 'keep')
+                    self.assertEqual(self.path.read_bytes(), raw)
+
+        def test_v7_archive_atomic_move_failures(self):
+            self.memory.save('tasks', 'keep', {'v': 1}, tags=['work'], importance=3)
+            self.memory.pin('tasks', 'keep')
+            for method in (self.memory.archive, self.memory.unarchive):
+                before = self.path.read_bytes()
+                with patch.object(os, 'replace', side_effect=OSError('disk failure')):
+                    with self.assertRaises(OSError):
+                        method('tasks', 'keep')
+                self.assertEqual(self.path.read_bytes(), before)
+                self.assertEqual(list(self.path.parent.iterdir()), [self.path])
+                method('tasks', 'keep')
+            self.assertEqual(self.memory.recall('tasks', 'keep'), {'v': 1})
+
+        def test_v7_archive_shared_limits_and_no_data_loss(self):
+            data = {cat: {} for cat in CATEGORIES}
+            data['tasks'] = {str(i): i for i in range(MAX_RECORDS)}
+            self.memory.import_json(json.dumps(data))
+            self.memory.archive('tasks', '0')
+            before = self.path.read_bytes()
+            with self.assertRaises(ValueError):
+                self.memory.save('preferences', 'extra', 1)
+            self.assertEqual(self.path.read_bytes(), before)
+            self.memory.unarchive('tasks', '0')
+            self.assertEqual(self.memory.stats()['total'], MAX_RECORDS)
+            self.assertEqual(self.memory.recall('tasks', '0'), 0)
 
         def test_v6_pin_rank_filters_restart_and_replacement(self):
             for cat in CATEGORIES:
