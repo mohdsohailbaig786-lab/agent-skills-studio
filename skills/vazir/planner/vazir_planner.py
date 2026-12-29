@@ -11,6 +11,11 @@ then task = queue.assign() and task = queue.complete(task["id"]) after success.
 Both methods return a task record or None; queue.questions holds clarifications.
 Invalid completion raises ValueError without advancing. Do not call complete
 for failed work. The caller executes tasks; the queue runs no background worker.
+Structured tasks may include due_date (YYYY-MM-DD). Call
+queue.deadline_status(today="2026-12-29") for overdue unfinished tasks and
+next_up (active task or next prerequisite-ready task). With no date supplied,
+use the local calendar date. Due today is not overdue. Dates do not change
+priority or handoffs; invalid dates raise ValueError.
 No network or third-party packages. Run vazir_planner.py --test for checks.
 """
 
@@ -18,6 +23,16 @@ import argparse
 import heapq
 import re
 import unittest
+from datetime import date
+
+
+def _date(value, label):
+    if not isinstance(value, str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value.strip()):
+        raise ValueError(f"{label} must be a valid YYYY-MM-DD date")
+    try:
+        return date.fromisoformat(value.strip())
+    except ValueError as exc:
+        raise ValueError(f"{label} must be a valid YYYY-MM-DD date") from exc
 
 
 def plan(goal, tasks=None):
@@ -56,6 +71,8 @@ def plan(goal, tasks=None):
             raise ValueError(f"{key}: dependencies must be nonempty text IDs")
         records[key] = {"id": key, "title": title.strip(), "priority": priority,
                         "depends_on": list(dict.fromkeys(dep.strip() for dep in deps))}
+        if "due_date" in task:
+            records[key]["due_date"] = _date(task["due_date"], f"{key}: due_date").isoformat()
         positions[key] = i
     followers = {key: [] for key in records}
     remaining = {}
@@ -113,6 +130,27 @@ class PlannerQueue:
         task = self._active
         return dict(task, depends_on=task["depends_on"][:])
 
+    def deadline_status(self, today=None):
+        """Inspect overdue work and next up without changing the queue."""
+        day = (date.today() if today is None else _date(today, "today")).isoformat()
+        unfinished = ([self._active] if self._active is not None else []) + self._pending
+        overdue = sorted(
+            (task for task in unfinished if "due_date" in task and task["due_date"] < day),
+            key=lambda task: task["due_date"],
+        )
+        next_task = self._active or next(
+            (task for task in self._pending if self._done.issuperset(task["depends_on"])), None
+        )
+
+        def copy(task):
+            return dict(task, depends_on=task["depends_on"][:])
+
+        return {
+            "overdue": [copy(task) for task in overdue],
+            "warnings": [f"{task['id']} overdue (due {task['due_date']})" for task in overdue],
+            "next_up": copy(next_task) if next_task is not None else None,
+        }
+
     def complete(self, task_id):
         """Mark the active task successful and immediately assign the next one."""
         if self._active is None or task_id != self._active["id"]:
@@ -165,6 +203,37 @@ def selftest():
                 plan("Goal", [{"id": "a", "title": "A", "priority": True}])
             with self.assertRaisesRegex(ValueError, "duplicate"):
                 plan("Goal", [{"id": "a", "title": "A"}, {"id": "a", "title": "B"}])
+
+        def test_deadline_status(self):
+            queue = PlannerQueue("Release", [
+                {"id": "ship", "title": "Ship", "priority": 9,
+                 "depends_on": ["qa"], "due_date": " 2026-12-28 "},
+                {"id": "qa", "title": "QA", "due_date": "2026-12-29"},
+            ])
+            status = queue.deadline_status("2026-12-29")
+            self.assertEqual(status["warnings"], ["ship overdue (due 2026-12-28)"])
+            self.assertEqual(status["overdue"][0]["due_date"], "2026-12-28")
+            self.assertEqual(status["next_up"]["id"], "qa")
+            status["overdue"][0]["depends_on"].clear()
+            with self.assertRaises(ValueError):
+                queue.complete("qa")
+            self.assertEqual(queue.assign()["id"], "qa")
+            self.assertEqual(queue.complete("qa")["id"], "ship")
+            self.assertEqual(queue.deadline_status("2026-12-30")["warnings"],
+                             ["ship overdue (due 2026-12-28)"])
+            queue.complete("ship")
+            self.assertEqual(queue.deadline_status("2026-12-30"),
+                             {"overdue": [], "warnings": [], "next_up": None})
+
+        def test_missing_and_invalid_deadlines(self):
+            queue = PlannerQueue("Undivided goal")
+            self.assertIsNone(queue.deadline_status("2026-12-29")["next_up"])
+            self.assertNotIn("due_date", PlannerQueue("Draft; Review").assign())
+            for bad in (None, "", "2026-2-03", "2026-02-29", 20261229):
+                with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "due_date"):
+                    plan("Goal", [{"id": "a", "title": "A", "due_date": bad}])
+            with self.assertRaisesRegex(ValueError, "today"):
+                queue.deadline_status("tomorrow")
 
         def test_queue_handoff(self):
             queue = PlannerQueue("Release", [
