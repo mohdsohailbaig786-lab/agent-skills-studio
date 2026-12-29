@@ -168,3 +168,49 @@ Six offline Python standard-library skills. All take bounded mono JSON samples a
 | [energy_centroid](energy_centroid.py) | Energy-weighted sample position; silence returns null |
 
 These are sample-domain diagnostics and transforms. They do not calculate calibrated loudness, count zero crossings, apply a pre-emphasis filter with a retained initial sample, or modify clipped samples. No network or binary assets.
+
+## Open Source Collection
+
+29 December 2026: six compact standard-library Python adaptations of the MIT-licensed
+[python_speech_features](https://github.com/jameslyons/python_speech_features),
+pinned to [e280ac2b5797a3445c34820b0110885cd6609e5f](https://github.com/jameslyons/python_speech_features/commit/e280ac2b5797a3445c34820b0110885cd6609e5f).
+Copyright (c) 2013 James Lyons. Each module retains the full MIT notice, source URL,
+upstream commit and adaptation notes after its usage docstring.
+
+| Skill | Upstream routine | Purpose / limits |
+|---|---|
+| [speech_frames](speech_frames.py) | sigproc.py:framesig | Split mono audio into zero-padded overlapping rectangular speech frames. Integer frame controls only; rectangular window, no FFT or speech recognition. Empty input yields one zero frame. |
+| [speech_overlap_add](speech_overlap_add.py) | sigproc.py:deframesig | Reconstruct rectangular speech frames by overlap-add and coverage normalization. Rectangular analysis windows only; no custom-window inversion. Frames must be a nonempty rectangular matrix; hop <= frame width. siglen 0 means full padded length. |
+| [speech_mel_scale](speech_mel_scale.py) | base.py:hz2mel,mel2hz | Convert speech feature frequency coordinates between Hertz and HTK Mel units. HTK-style scale only, not a resampler or audio pitch shifter. Hz 0..384000; Mel 0..10000. |
+| [speech_cepstral_lifter](speech_cepstral_lifter.py) | base.py:lifter | Apply sinusoidal liftering to precomputed speech cepstral feature rows. Operates on supplied cepstra, not raw audio; does not compute MFCCs. L=0 bypass; negative L rejected rather than upstream bypass. |
+| [speech_delta_features](speech_delta_features.py) | base.py:delta | Compute regression delta speech features using replicated edge frames. Regression across feature frames, not adjacent raw-sample differences. Edge replication; no timestamps or acceleration features. |
+| [speech_mel_filterbank](speech_mel_filterbank.py) | base.py:get_filterbanks | Build triangular Mel-spaced weights for an existing real-FFT power spectrum. Weights only: no FFT/MFCC extraction. Coincident FFT bins may yield degenerate/zero filters; no hidden bin deduplication. Bins clamped to available real-FFT range. |
+
+### Usage and tests
+
+Run `python3 skills/bijli/<module>.py input.json` for JSON stdout, or
+`python3 skills/bijli/<module>.py --test` for offline deterministic `selftest()`.
+Each module has three named tests: normal (known numerical result), messy
+(empty/boundary/degenerate data as appropriate), and adhura (missing/invalid fields
+plus boolean rejection). No NumPy/SciPy dependency, network, keys, binary assets,
+output-file writes or import-time I/O. JSON <=1000000 characters; vectors <=4096;
+matrices <=512 rows/8192 cells; generated frame/filterbank matrices <=65536 cells.
+Finite numeric values only; numeric strings and booleans rejected; unknown fields
+ignored; invalid input/I/O exits 2. Adaptations narrow upstream APIs: rectangular
+windows and integer controls, bounded blocks, no full MFCC or ASR engine.
+
+### Duplicate review and release evidence
+
+Compared with Bijli Batches 1–7 and Signal Desk SKILLS.md / SKILLS-2.md and file index.
+Existing pre_emphasis was deliberately excluded. Mel coordinates, spectral-bank
+weights, cepstral liftering and feature-frame regression are not sample-domain
+resampling, DCT analysis, loudness reports or adjacent sample differences.
+Speech framing and coverage-normalized overlap-add are analysis preparation and
+reconstruction, not channel routing, fades, silence cutting or convolution.
+Signal Desk's FFmpeg game-effect synthesis is distinct; no Signal Desk code copied.
+Only skills/bijli/ changed; root README and other member folders left untouched.
+
+Code commit `8dd3151` contains all six modules.
+[Skill selftests #346](https://github.com/mohdsohailbaig786-lab/agent-skills-studio/actions/runs/52457866509)
+reported **Success**, with all six new module rows **PASS**.
+The workflow for this index commit is verified separately in the final handoff.
