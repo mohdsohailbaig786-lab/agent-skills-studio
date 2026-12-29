@@ -16,6 +16,9 @@ queue.deadline_status(today="2026-12-29") for overdue unfinished tasks and
 next_up (active task or next prerequisite-ready task). With no date supplied,
 use the local calendar date. Due today is not overdue. Dates do not change
 priority or handoffs; invalid dates raise ValueError.
+Call queue.progress() for finished, remaining and total task counts and percent.
+Active/blocked tasks count as remaining; empty plans report 0.0 percent.
+This read-only snapshot never assigns work or changes deadlines or handoffs.
 No network or third-party packages. Run vazir_planner.py --test for checks.
 """
 
@@ -130,6 +133,18 @@ class PlannerQueue:
         task = self._active
         return dict(task, depends_on=task["depends_on"][:])
 
+    def progress(self):
+        """Return a detached, task-count snapshot without assigning work.
+
+        Active and blocked tasks remain unfinished. An empty/undivided plan
+        reports zero percent, not completed work. Percent is rounded to 2 dp.
+        """
+        finished = len(self._done)
+        remaining = len(self._pending) + int(self._active is not None)
+        total = finished + remaining
+        return {"finished": finished, "remaining": remaining, "total": total,
+                "percent": round(100 * finished / total, 2) if total else 0.0}
+
     def deadline_status(self, today=None):
         """Inspect overdue work and next up without changing the queue."""
         day = (date.today() if today is None else _date(today, "today")).isoformat()
@@ -163,6 +178,65 @@ class PlannerQueue:
 def selftest():
     """Run the offline planner tests and fail if any assertion fails."""
     class PlannerTests(unittest.TestCase):
+        def test_progress_normal_and_snapshot(self):
+            queue = PlannerQueue("Draft; Review; Ship")
+            initial = {"finished": 0, "remaining": 3, "total": 3, "percent": 0.0}
+            self.assertEqual(queue.progress(), initial)
+            with self.assertRaisesRegex(ValueError, "active task"):
+                queue.complete("step-1")
+            self.assertEqual(queue.assign()["id"], "step-1")
+            self.assertEqual(queue.progress(), initial)
+            queue.complete("step-1")
+            snapshot = queue.progress()
+            self.assertEqual(snapshot, {"finished": 1, "remaining": 2,
+                                        "total": 3, "percent": 33.33})
+            snapshot["finished"] = 99
+            self.assertEqual(queue.progress()["finished"], 1)
+            self.assertEqual(queue.assign()["id"], "step-2")
+            queue.complete("step-2")
+            self.assertEqual(queue.progress()["percent"], 66.67)
+            self.assertIsNone(queue.complete("step-3"))
+            self.assertEqual(queue.progress(), {"finished": 3, "remaining": 0,
+                                                "total": 3, "percent": 100.0})
+
+        def test_progress_messy_and_deadlines(self):
+            queue = PlannerQueue("Goal", [
+                {"id": " ship ", "title": " Ship ", "priority": 9,
+                 "depends_on": ["qa", " qa "], "due_date": " 2026-12-28 "},
+                {"id": "qa", "title": " QA "}])
+            before = queue.deadline_status("2026-12-29")
+            self.assertEqual(queue.progress()["remaining"], 2)
+            self.assertEqual(queue.deadline_status("2026-12-29"), before)
+            self.assertEqual(queue.assign()["id"], "qa")
+            queue.complete("qa")
+            self.assertEqual(queue.progress(), {"finished": 1, "remaining": 1,
+                                                "total": 2, "percent": 50.0})
+            self.assertEqual(queue.deadline_status("2026-12-29")["next_up"]["id"], "ship")
+            messy = PlannerQueue(" 1. Draft ; ;\n - Review ")
+            self.assertEqual(messy.progress()["total"], 2)
+
+        def test_progress_incomplete(self):
+            for tasks in (None, [], ()):
+                queue = PlannerQueue("Undivided goal", tasks)
+                self.assertTrue(queue.questions)
+                self.assertEqual(queue.progress(), {"finished": 0, "remaining": 0,
+                                                    "total": 0, "percent": 0.0})
+                self.assertIsNone(queue.assign())
+
+        def test_progress_failure_preserves_counts(self):
+            queue = PlannerQueue("Draft; Review")
+            queue.assign()
+            before = queue.progress()
+            for bad in (None, "", "unknown", "step-2", 7):
+                with self.subTest(bad=bad), self.assertRaises(ValueError):
+                    queue.complete(bad)
+                self.assertEqual(queue.progress(), before)
+            queue.complete("step-1")
+            before = queue.progress()
+            with self.assertRaises(ValueError):
+                queue.complete("step-1")
+            self.assertEqual(queue.progress(), before)
+
         def test_priority_and_prerequisites(self):
             tasks = [{"id": key, "title": key, **extra} for key, extra in [
                 ("ship", {"priority": 99, "depends_on": ["qa"]}),
