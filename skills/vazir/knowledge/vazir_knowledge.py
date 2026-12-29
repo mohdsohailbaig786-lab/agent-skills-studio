@@ -7,6 +7,16 @@ Usage:
   API: keywords("climate climate and water", limit=5)
   API: keywords(path="notes.md")
   python3 vazir_knowledge.py keywords --text "climate and water"
+  API: summarize("Water matters. Water flows.", limit=1)
+  API: summarize(path="notes.md", limit=3)
+  python3 vazir_knowledge.py summarize --path notes.md --limit 3
+
+Summary returns up to limit frequency-ranked sentences in source order as
+one string (CLI: {"summary": "..."}). Hindi/Urdu/English punctuation and
+line breaks split sentences; unfinished tails are kept. No translation.
+Empty/stopword-only input returns an empty string. Invalid summary inputs
+raise ValueError; file I/O raises OSError; CLI errors exit nonzero. Input
+size is limited to 2,000,000 UTF-8 bytes. Abbreviations may split early.
 
 Keywords accepts text or one UTF-8 document and returns normalized Hindi,
 Urdu and English words, ranked by frequency then alphabetical tie-break.
@@ -239,8 +249,151 @@ def _keywords_selftest():
             raise AssertionError('ambiguous input accepted')
 
 
+
+
+def summarize(text=None, limit=3, *, path=None):
+    """Return up to limit top sentences as one string in document order.
+
+    Supply text OR path= to one UTF-8 .txt/.md/.rst file (at most MAX_BYTES).
+    Score sentences by mean non-stopword token frequency across the document;
+    ties prefer the earliest sentence. Duplicate sentences are omitted.
+    English .!? plus Hindi danda and Urdu full stop/question mark delimit
+    sentences, as do line breaks. Trailing unfinished text is retained.
+    Empty/punctuation/stopword-only input returns ''. Invalid inputs raise
+    ValueError; file I/O errors propagate as OSError. Offline, stdlib only.
+    This is lexical extraction, not translation or semantic summarization;
+    abbreviations and decimal points may be split as sentence boundaries.
+    """
+    if type(limit) is not int or limit < 1:
+        raise ValueError('limit must be a positive integer')
+    if (text is None) == (path is None):
+        raise ValueError('supply exactly one of text or path')
+    if path is not None:
+        if not isinstance(path, (str, Path)):
+            raise ValueError('path must be a string or Path')
+        document = Path(path)
+        if document.is_symlink() or document.suffix.lower() not in SUFFIXES:
+            raise ValueError('expected a regular .txt/.md/.rst document')
+        if not document.is_file():
+            raise ValueError('document does not exist or is not a regular file')
+        with document.open('rb') as stream:
+            data = stream.read(MAX_BYTES + 1)
+        if len(data) > MAX_BYTES:
+            raise ValueError('file exceeds 2,000,000 bytes')
+        try:
+            text = data.decode('utf-8-sig')
+        except UnicodeDecodeError as error:
+            raise ValueError('document is not valid UTF-8') from error
+    if not isinstance(text, str):
+        raise ValueError('text must be a string')
+    if len(text) > MAX_BYTES or len(text.encode('utf-8', errors='replace')) > MAX_BYTES:
+        raise ValueError('text exceeds 2,000,000 bytes')
+    sentences, pending = [], []
+    for char in text.lstrip('\ufeff \t\r\n'):
+        pending.append(char)
+        if char in '.!?।॥۔؟\r\n':
+            sentences.append(''.join(pending))
+            pending = []
+    if pending:
+        sentences.append(''.join(pending))
+    candidates, seen = [], set()
+    for sentence in sentences:
+        sentence = ' '.join(sentence.split())
+        key = unicodedata.normalize('NFKC', sentence).casefold()
+        terms = [term for term in tokens(sentence)
+                 if term not in _STOPWORDS
+                 and sum(unicodedata.category(c).startswith('L') for c in term) >= 2]
+        if terms and key not in seen:
+            seen.add(key)
+            candidates.append((sentence, terms))
+    counts = Counter(term for _, terms in candidates for term in terms)
+    ranked = sorted(range(len(candidates)), key=lambda i: (
+        -sum(counts[t] for t in candidates[i][1]) / len(candidates[i][1]), i))[:limit]
+    return ' '.join(candidates[i][0] for i in sorted(ranked))
+
+
+def _summarize_selftest():
+    assert summarize('Cats nap. Water matters. Water flows.', 1) == 'Water matters.'
+    assert summarize('Cats nap. Water matters. Water flows.', 2) == 'Water matters. Water flows.'
+    assert summarize('नीति अच्छी है। नीति जरूरी है। खेल अलग है।', 1) == 'नीति अच्छी है।'
+    assert summarize('موسم اچھا ہے۔ موسم بدلا ہے؟ کھیل الگ ہے۔', 1) == 'موسم اچھا ہے۔'
+    assert summarize('Climate नीति موسم! Climate नीति موسم?', 1) == 'Climate नीति موسم!'
+    assert summarize('  \ufeff  Draft...\r\n\twater water!\n unfinished wat', 2) == 'Draft. water water!'
+    assert summarize('water flows. water flows. other topic.', 9) == 'water flows. other topic.'
+    assert summarize('Alpha. Beta.', 1) == 'Alpha.'
+    assert summarize('unfinished draft') == 'unfinished draft'
+    for empty in ('', '  ', '!!! 123', 'the और اور'):
+        assert summarize(empty) == ''
+    for bad in (None, 42, b'water', ['water']):
+        try:
+            summarize(bad)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('invalid summary input accepted')
+    for limit in (0, -1, True, 1.5, '2'):
+        try:
+            summarize('water', limit)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('invalid summary limit accepted')
+    try:
+        summarize('नी' * MAX_BYTES)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError('oversized text accepted')
+    with tempfile.TemporaryDirectory() as temp:
+        root = Path(temp)
+        note = root / 'note.md'
+        note.write_bytes('\ufeffWater matters.\r\nWater flows.'.encode('utf-8'))
+        assert summarize(path=note, limit=1) == 'Water matters.'
+        note.write_text('', encoding='utf-8')
+        assert summarize(path=note) == ''
+        for data in (b'\xff', b'x' * (MAX_BYTES + 1)):
+            note.write_bytes(data)
+            try:
+                summarize(path=note)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError('invalid summary document accepted')
+        for path in (root, root / 'missing.txt', root / 'note.csv', 42):
+            try:
+                summarize(path=path)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError('invalid summary path accepted')
+        link = root / 'link.md'
+        link.symlink_to(note)
+        try:
+            summarize(path=link)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('symlink summary accepted')
+        try:
+            summarize('text', path=note)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('ambiguous summary input accepted')
+    from unittest.mock import patch
+    with patch.object(Path, 'open', side_effect=OSError('unreadable')):
+        with patch.object(Path, 'is_file', return_value=True):
+            try:
+                summarize(path='unreadable.txt')
+            except OSError:
+                pass
+            else:
+                raise AssertionError('I/O failure swallowed')
+
+
 def selftest():
     _keywords_selftest()
+    _summarize_selftest()
     with tempfile.TemporaryDirectory() as temp:
         root = Path(temp)
         (root / 'docs').mkdir()
@@ -296,9 +449,20 @@ def main():
     source.add_argument('--text')
     source.add_argument('--path')
     topics.add_argument('--limit', type=int, default=10)
+    summary = commands.add_parser('summarize')
+    summary_source = summary.add_mutually_exclusive_group(required=True)
+    summary_source.add_argument('--text')
+    summary_source.add_argument('--path')
+    summary.add_argument('--limit', type=int, default=3)
     args = parser.parse_args()
     if args.test:
         selftest()
+    elif args.command == 'summarize':
+        try:
+            result = summarize(args.text, args.limit, path=args.path)
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
+        print(json.dumps({'summary': result}, ensure_ascii=True))
     elif args.command == 'keywords':
         try:
             result = keywords(args.text, args.limit, path=args.path)
