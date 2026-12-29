@@ -1,7 +1,11 @@
-"""Vazir Vision v2: offline OCR for a single scanned page or image.
+"""Vazir Vision v3: offline OCR for a single scanned page or image.
 
 
-Usage: python3 vazir_vision.py page.png [--lang eng|hin|urd|eng+hin+urd]
+
+
+Usage: python3 vazir_vision.py page.png [--lang eng|hin|urd|eng+hin+urd] [--no-cleanup]
+Grayscale contrast and mild sharpening help faint or mildly blurred text.
+Use --no-cleanup for baseline grayscale OCR; severe blur cannot be recovered.
 Tests: python3 vazir_vision.py --test (standard library only).
 Input: local PNG, JPEG or single-frame TIFF; max 20 MiB and 16 MP.
 Output: JSON with dimensions, text, lines, word boxes and confidence, plus
@@ -16,6 +20,8 @@ outside this module; rasterize PDF pages locally before use.
 """
 
 
+
+
 import argparse
 import csv
 import io
@@ -28,9 +34,15 @@ from pathlib import Path
 from unittest.mock import patch
 
 
+
+
 MAX_BYTES = 20 * 1024**2
 MAX_PIXELS = 16_000_000
 FIELDS = 'level page_num block_num par_num line_num word_num left top width height conf text'.split()
+
+
+
+
 
 
 
@@ -41,7 +53,19 @@ class VisionError(Exception):
 
 
 
-def prepare(path):
+
+
+
+
+def clean_photo(gray):
+    """Stretch contrast and sharpen without resizing or cropping."""
+    from PIL import ImageFilter, ImageOps
+
+    return ImageOps.autocontrast(gray, cutoff=0.5).filter(
+        ImageFilter.UnsharpMask(radius=1.5, percent=120, threshold=3))
+
+
+def prepare(path, *, cleanup=True):
     """Read and normalize a bounded image without writing temporary files."""
     try:
         from PIL import Image, ImageOps
@@ -62,10 +86,17 @@ def prepare(path):
             bg = Image.new('RGBA', rgba.size, 'white')
             bg.alpha_composite(rgba)
             output = io.BytesIO()
-            bg.convert('L').save(output, format='PNG')
+            gray = bg.convert('L')
+            if cleanup:
+                gray = clean_photo(gray)
+            gray.save(output, format='PNG')
             return output.getvalue(), bg.size
     except (OSError, ValueError, SyntaxError, Image.DecompressionBombError) as exc:
         raise VisionError('Cannot decode local image') from exc
+
+
+
+
 
 
 
@@ -94,6 +125,8 @@ def layout_regions(lines):
                               if (d := unicodedata.bidirectional(ch)) in ('L', 'R', 'AL')), None)
             region['direction'] = {'L': 'ltr', 'R': 'rtl', 'AL': 'rtl'}.get(direction)
     return blocks
+
+
 
 
 def parse_layout(tsv, width, height):
@@ -136,13 +169,17 @@ def parse_layout(tsv, width, height):
 
 
 
-def analyze(path, lang='eng'):
+
+
+
+
+def analyze(path, lang='eng', *, cleanup=True):
     """Recognize a local page using a bounded, shell-free subprocess."""
     if not re.fullmatch(r'[a-zA-Z0-9_]{1,24}(?:\+[a-zA-Z0-9_]{1,24}){0,3}', lang):
         raise VisionError('Invalid OCR language code')
     aliases = {'hi': 'hin', 'ur': 'urd'}
     lang = '+'.join(aliases.get(code.lower(), code) for code in lang.split('+'))
-    png, size = prepare(path)
+    png, size = prepare(path, cleanup=cleanup)
     try:
         proc = subprocess.run(['tesseract', 'stdin', 'stdout', '-l', lang, '--psm', '3', 'tsv'],
                               input=png, capture_output=True, check=True, timeout=30)
@@ -160,6 +197,10 @@ def analyze(path, lang='eng'):
 
 
 
+
+
+
+
 def selftest():
     """Exercise normal, messy, incomplete and failure cases without OCR dependencies."""
     header = '\t'.join(FIELDS) + '\n'
@@ -167,9 +208,11 @@ def selftest():
     second = '5\t1\t1\t1\t1\t2\t7\t2\t5\t3\t80\tworld\n'
     third = '5\t1\t1\t1\t2\t1\t1\t8\t4\t3\t70\tNext\n'
     fixture = header + first + second + third
-    with patch(__name__ + '.prepare', return_value=(b'png', (20, 20))), patch.object(
+    with patch(__name__ + '.prepare', return_value=(b'png', (20, 20))) as prep, patch.object(
             subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, fixture.encode())) as run:
         result = analyze('unused.png')
+        prep.assert_called_once_with('unused.png', cleanup=True)
+        assert run.call_args.kwargs['input'] == b'png'
         assert result['text'] == 'Hello world\nNext'
         assert result['lines'][0]['box'] == [1,2,11,3]
         assert result['lines'][0]['words'][0]['confidence'] == 95.2
@@ -186,6 +229,8 @@ def selftest():
         assert multilingual['text'] == 'سلام دنیا\nनमस्ते'
         assert [b['direction'] for b in multilingual['blocks']] == ['rtl', 'ltr']
         assert multilingual['blocks'][1]['paragraphs'][0]['line_indices'] == [1]
+        assert analyze('unused.png', 'eng+hi+ur', cleanup=False) == multilingual
+        prep.assert_called_with('unused.png', cleanup=False)
         for failure in (FileNotFoundError(), subprocess.TimeoutExpired('tesseract', 30),
                         subprocess.CalledProcessError(1, 'tesseract')):
             run.side_effect = failure
@@ -200,6 +245,10 @@ def selftest():
 
 
 
+
+
+
+
 def expect_error(func):
     try:
         func()
@@ -210,10 +259,16 @@ def expect_error(func):
 
 
 
+
+
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('image', nargs='?')
     parser.add_argument('--lang', default='eng')
+    parser.add_argument('--no-cleanup', action='store_true',
+                        help='use baseline grayscale without contrast or sharpening')
     parser.add_argument('--test', action='store_true')
     args = parser.parse_args()
     if args.test:
@@ -222,11 +277,15 @@ def main():
     if not args.image:
         parser.error('image is required unless --test is used')
     try:
-        print(json.dumps(analyze(args.image, args.lang)))
+        print(json.dumps(analyze(args.image, args.lang, cleanup=not args.no_cleanup)))
         return 0
     except VisionError as exc:
         print(json.dumps({'error': str(exc)}), file=sys.stderr)
         return 2
+
+
+
+
 
 
 
