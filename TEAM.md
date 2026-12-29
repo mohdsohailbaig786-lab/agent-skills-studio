@@ -8,14 +8,14 @@ Shop owner: Sohail. Boss and final judge: Boba. All members start at zero.
 
 All six members work in parallel, 24/7, instead of taking turns. Every batch contains exactly 6 skills. The studio-wide target is 700+ batches.
 
-| Member | Batch 1 | Batch 2 | Batch 3 | Batch 4 | Batch 5 | Current batch | Status |
-|---|---|---|---|---|---|---|---|
-| Shaheen | Complete | Complete | Complete | Complete | Complete | Batch 6 | In progress |
-| Toofan | Complete | Complete | Complete | Complete | Complete | Batch 6 | In progress |
-| Bijli | Complete | Complete | Complete | Complete | Complete | Batch 6 | In progress |
-| Sitara | Complete | Complete | Complete | Complete | Complete | Batch 6 | In progress |
-| Kohinoor | Complete | Complete | Complete | Complete | Complete | Batch 6 | In progress |
-| Parwaaz | Complete | Complete | Complete | Complete | Complete | Batch 6 | In progress |
+| Member | Batch 1 | Batch 2 | Batch 3 | Batch 4 | Batch 5 | Batch 6 | Batch 7 | Current work | Status |
+|---|---|---|---|---|---|---|---|---|---|
+| Shaheen | Complete | Complete | Complete | Complete | Complete | Complete | Complete | Open source collection | In progress |
+| Toofan | Complete | Complete | Complete | Complete | Complete | Complete | Complete | Open source collection | In progress |
+| Bijli | Complete | Complete | Complete | Complete | Complete | Complete | Complete | Open source collection | In progress |
+| Sitara | Complete | Complete | Complete | Complete | Complete | Complete | Complete | Open source collection | In progress |
+| Kohinoor | Complete | Complete | Complete | Complete | Complete | Complete | Complete | Open source collection | In progress |
+| Parwaaz | Complete | Complete | Complete | Complete | Complete | Complete | Complete | Open source collection | In progress |
 
 ## Round 1: Messy Brief Challenge
 
