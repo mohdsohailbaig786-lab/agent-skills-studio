@@ -11,6 +11,16 @@
   python3 vazir_voice.py --test
 
 
+v10 adds spell: WORD for one ASCII alphanumeric token (NFKC/case-insensitive).
+Example: wav "spell: Hyderabad" spelling.wav --voice en; phone: "spell: 012345".
+Letters use English letter names, digits are separate English digit names;
+spaces separate names in speech and deterministic tone cues. Punctuation stays.
+Multiple directives and *spell: word* emphasis work with characters/chapters.
+Pronunciation dictionaries do not rewrite explicit spelling targets. Empty,
+non-ASCII, formatted phone targets (remove +/hyphens/spaces first), and excessive
+expansion fail before audio/I/O. Normal unmarked text is unchanged. No new
+arguments, dependencies, network or changes to Vazir's text/path interface.
+
 v9 adds explicit *word* emphasis (CAPS stays case-insensitive as before).
 Example: wav "Hello *dost*!" greeting.wav --voice en (or --tones).
 Star-delimited spoken words use eSpeak SSML loud/high prosody; fallback cues
@@ -177,6 +187,26 @@ def _integer_words(n, language):
                     + (' ' + _integer_words(n % scale, language) if n % scale else ''))
 
 
+
+# v10: explicit single-token spelling, expanded before numeric interpretation.
+_SPELL = re.compile(r'(?<![\w])spell:[ \t]*([^\s*.,!?]+)?')
+_LETTER_NAMES = dict(zip('abcdefghijklmnopqrstuvwxyz',
+    'ay bee see dee ee eff gee aitch eye jay kay el em en oh pee cue ar ess tee you vee double-you ex why zee'.split()))
+
+
+def _expand_spelling(text):
+    def replace(match):
+        word = match.group(1)
+        if not word or not re.fullmatch(r'[a-z0-9]+', word):
+            raise ValueError('spell: requires one ASCII word or compact phone number')
+        return ' '.join(_LETTER_NAMES[c] if c.isalpha() else _SMALL_EN[int(c)]
+                        for c in word)
+    result = _SPELL.sub(replace, text)
+    if len(result) > LIMIT:
+        raise ValueError('spelling expansion exceeds 1,000 characters')
+    return result
+
+
 def expand_numbers(text, voice='auto'):
     """Expand decimal digits and dates before rendering; returns normalized text.
 
@@ -190,7 +220,7 @@ def expand_numbers(text, voice='auto'):
     Both original and expanded text must fit LIMIT. No I/O or external engine.
     """
     from datetime import date
-    text = _normalize(text)
+    text = _expand_spelling(_normalize(text))
     language = _voice_for(text, voice)
     text = ''.join(str(unicodedata.decimal(c)) if c.isdecimal() else c for c in text)
 
@@ -1069,7 +1099,51 @@ def _emphasis_selftest():
     print('vazir_voice v9: PASS (emphasis, messy, incomplete, failures, speech fallback, characters, chapters, pronunciations)')
 
 
+
+def _spelling_selftest():
+    from tempfile import TemporaryDirectory
+    from unittest.mock import patch
+    expected = 'aitch why dee ee ar ay bee ay dee'
+    assert expand_numbers('spell: Hyderabad') == expected
+    assert expand_numbers('  SpElL:  Ｈｙｄｅｒａｂａｄ! ') == '  ' + expected + '! '
+    assert expand_numbers('spell: 0123456789') == 'zero one two three four five six seven eight nine'
+    assert expand_numbers('spell: AB9, 15') == 'ay bee nine, fifteen'
+    assert expand_numbers('spell: hi spell: bye') == 'aitch eye bee why ee'
+    assert tokenize('spell: Hyderabad') == tokenize(expected)
+    assert synthesize('spell: Hyderabad') == synthesize(expected)
+    mapping = {'Hyderabad': 'Haidarabad'}
+    assert synthesize('spell: Hyderabad', pronunciations=mapping) == synthesize(expected)
+    assert synthesize('*spell: Hi*') == synthesize('*aitch eye*')
+    assert synthesize('[budha] spell: Hi') == synthesize('[budha] aitch eye')
+    with patch.object(shutil, 'which', return_value=None):
+        assert synthesize('spell: hi', voice='en') == synthesize('aitch eye')
+    with patch.object(shutil, 'which', return_value='/mock/espeak-ng'), patch.object(subprocess, 'run') as run:
+        run.return_value.stdout = synthesize('a')
+        synthesize('spell: hi', voice='en', speed='slow')
+        assert run.call_args.kwargs['input'] == b'aitch eye'
+        run.side_effect = subprocess.TimeoutExpired('espeak-ng', 15)
+        assert synthesize('spell: hi', voice='en') == synthesize('aitch eye')
+    with TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        write_wav('[chapter 1] [bachcha] spell: Hi', root / 'chapters')
+        assert (root / 'chapters' / 'chapter-1.wav').read_bytes() == synthesize('[bachcha] aitch eye')
+        for bad in ('spell:', 'spell:   ', 'spell:\nhello', 'spell: ???',
+                    'spell: 🙂', 'spell: ab_cd', 'spell: +123', 'spell: 12-34',
+                    'spell: ' + 'w' * 150):
+            with patch(__name__ + '._speech') as speech:
+                try:
+                    write_wav(bad, root / 'bad.wav', voice='en')
+                except ValueError:
+                    pass
+                else:
+                    raise AssertionError('accepted malformed/oversized spelling')
+                speech.assert_not_called()
+                assert not (root / 'bad.wav').exists()
+    print('vazir_voice v10: PASS (spelling, phone digits, messy, incomplete, failures, fallback, integration)')
+
+
 def selftest():
+    _spelling_selftest()
     _emphasis_selftest()
     _pronunciation_selftest()
     from tempfile import TemporaryDirectory
@@ -1179,7 +1253,7 @@ def apply_pronunciations(text, pronunciations=None):
         raise ValueError('normalized text exceeds pronunciation input limit')
     pattern = re.compile(r'(?<!\w)(?:' + '|'.join(re.escape(k) for k in sorted(entries, key=len, reverse=True)) + r')(?!\w)')
     # Preserve complete and incomplete bracket labels; never create/change tags.
-    parts = re.split(r'(\[[^\]\n]*(?:\]|$))', text, flags=re.MULTILINE)
+    parts = re.split(r'(\[[^\]\n]*(?:\]|$)|(?<!\w)spell:[ \t]*[^\s*.,!?]*)', text, flags=re.MULTILINE)
     for i in range(0, len(parts), 2):
         parts[i] = pattern.sub(lambda m: entries[m.group()], parts[i])
     result = ''.join(parts)
