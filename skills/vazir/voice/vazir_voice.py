@@ -11,6 +11,17 @@
   python3 vazir_voice.py --test
 
 
+v8 adds optional custom pronunciations before speech or tone rendering.
+Python: synthesize("Hyderabad", pronunciations={"Hyderabad": "Haidarabad"});
+write_wav/write_chapters/tokenize accept the same optional keyword. Existing
+Vazir text/path calls remain unchanged. CLI wav --pronunciations DICTIONARY
+accepts an inline JSON object, e.g. '{"Hyderabad":"Haidarabad"}'.
+Up to 100 entries; single-word keys and spoken-word values (letters/marks/spaces),
+200 characters each. NFKC/case-insensitive whole words, one pass, no cascading;
+character/chapter labels are protected. Empty dictionaries preserve behavior.
+Malformed/incomplete dictionaries or excessive expansion fail before audio/I/O.
+Offline stdlib only; optional eSpeak and deterministic tones stay unchanged.
+
 v7 adds chapter WAV directories through the existing write_wav(text, path) route:
   wav "[chapter 1] Hello!\n[chapter 2] [budha] Goodbye!" chapters --tones
 Use actual newlines. Labels are case-insensitive, standalone or before text;
@@ -249,8 +260,9 @@ def _text_selftest():
     print('vazir_voice v4 text: PASS (numbers, dates, Unicode, messy, incomplete, failures)')
 
 
-def tokenize(text):
+def tokenize(text, *, pronunciations=None):
     """Return spelling cues separated by <gap>; pronunciation is approximate."""
+    text = apply_pronunciations(text, pronunciations)
     text = expand_numbers(text).translate(URDU_CUES)
     out, i = [], 0
     while i < len(text):
@@ -474,7 +486,8 @@ def _character_selftest():
     print('vazir_voice v6: PASS (characters, pitch, speed, messy, incomplete, failures, fallback)')
 
 
-def synthesize(text, *, voice=None, speed='normal', _pitch=None, _lines=True):
+def synthesize(text, *, voice=None, speed='normal', _pitch=None, _lines=True, pronunciations=None):
+    text = apply_pronunciations(text, pronunciations)
     rate = _speed_value(speed)
     """Return WAV bytes without touching disk; invalid input fails before rendering."""
     if _lines and isinstance(text, str) and any(line.lstrip().startswith('[') for line in text.splitlines()):
@@ -619,7 +632,7 @@ def _chapters(text, voice):
 
 
 def write_chapters(text, directory, *, voice=None, speed='normal',
-                   chapter=None, replace=False):
+                   chapter=None, replace=False, pronunciations=None):
     """Write chapter-N.wav files; replace requires one explicitly selected chapter.
 
     Validate the whole script before audio/I/O. Only selected chapters render.
@@ -627,6 +640,7 @@ def write_chapters(text, directory, *, voice=None, speed='normal',
     completed files may remain if a later chapter encounters an I/O failure.
     Returns output Paths in script order (or the selected chapter only).
     """
+    text = apply_pronunciations(text, pronunciations)
     import os
     import tempfile
     _speed_value(speed)
@@ -749,8 +763,9 @@ def _chapter_selftest():
     print('vazir_voice v7: PASS (chapters, long, selected-only, messy, incomplete, failures)')
 
 
-def write_wav(text, path, *, voice=None, speed='normal', chapter=None, replace=False):
+def write_wav(text, path, *, voice=None, speed='normal', chapter=None, replace=False, pronunciations=None):
     """Write WAV to a new file, never replacing an existing path."""
+    text = apply_pronunciations(text, pronunciations)
     if _has_chapters(text):
         return write_chapters(text, path, voice=voice, speed=speed,
                               chapter=chapter, replace=replace)
@@ -947,6 +962,7 @@ def _wav_selftest():
 
 
 def selftest():
+    _pronunciation_selftest()
     from tempfile import TemporaryDirectory
     from unittest.mock import patch
 
@@ -1012,6 +1028,124 @@ def selftest():
 
 
 
+
+
+def apply_pronunciations(text, pronunciations=None):
+    """Apply a bounded, case-insensitive word dictionary once, outside tags.
+
+    None/{} preserve the exact original text. Entries use NFKC lowercase;
+    keys are single words, values are one or more spoken words. No cascading.
+    Reject malformed dictionaries and excessive expansion before rendering/I/O.
+    """
+    if pronunciations is None:
+        return text
+    if not isinstance(pronunciations, dict):
+        raise ValueError('pronunciations must be a dictionary of words to spoken words')
+    if len(pronunciations) > 100:
+        raise ValueError('pronunciations exceeds 100 entries')
+    if not pronunciations:
+        return text
+    if not isinstance(text, str):
+        raise TypeError('text must be str')
+    limit = _CHAPTER_LIMIT if _has_chapters(text) else LIMIT
+    if len(text) > limit:
+        raise ValueError('text exceeds pronunciation input limit')
+    entries = {}
+    for key, value in pronunciations.items():
+        if not isinstance(key, str) or not isinstance(value, str):
+            raise ValueError('pronunciation keys and values must be strings')
+        if len(key) > 200 or len(value) > 200:
+            raise ValueError('pronunciation entry exceeds 200 characters')
+        key = unicodedata.normalize('NFKC', key).strip().lower()
+        value = unicodedata.normalize('NFKC', value).strip().lower()
+        if (not key or not value or len(key) > 200 or len(value) > 200
+                or any(unicodedata.category(c)[0] not in 'LM' for c in key)
+                or any(c != ' ' and unicodedata.category(c)[0] not in 'LM' for c in value)):
+            raise ValueError('use a single word key and spoken words only')
+        if key in entries:
+            raise ValueError('duplicate normalized pronunciation key')
+        entries[key] = value
+    text = unicodedata.normalize('NFKC', text).lower()
+    if len(text) > limit:
+        raise ValueError('normalized text exceeds pronunciation input limit')
+    pattern = re.compile(r'(?<!\w)(?:' + '|'.join(re.escape(k) for k in sorted(entries, key=len, reverse=True)) + r')(?!\w)')
+    # Preserve complete and incomplete bracket labels; never create/change tags.
+    parts = re.split(r'(\[[^\]\n]*(?:\]|$))', text, flags=re.MULTILINE)
+    for i in range(0, len(parts), 2):
+        parts[i] = pattern.sub(lambda m: entries[m.group()], parts[i])
+    result = ''.join(parts)
+    if len(result) > limit:
+        raise ValueError('pronunciation expansion exceeds text limit')
+    return result
+
+
+
+
+def _pronunciation_selftest():
+    from tempfile import TemporaryDirectory
+    from unittest.mock import patch
+    mapping = {' Hyderabad ': ' Haidarabad ', 'HELLO': 'namaste'}
+    assert apply_pronunciations('HYDERABAD, hello! Hyderabadish', mapping) == 'haidarabad, namaste! hyderabadish'
+    assert apply_pronunciations('Ａ', {'a': 'bee', 'bee': 'see'}) == 'bee'
+    assert apply_pronunciations('[BUDHA] Hyderabad', {'budha': 'hello', 'Hyderabad': 'Haidarabad'}) == '[budha] haidarabad'
+    assert apply_pronunciations('Hello', {}) == 'Hello'
+    assert apply_pronunciations('Hello') == 'Hello'
+    assert tokenize('Hyderabad', pronunciations=mapping) == tokenize('Haidarabad')
+    expected = synthesize('haidarabad')
+    assert synthesize('Hyderabad', pronunciations=mapping) == expected
+    assert synthesize('hello', pronunciations={}) == synthesize('hello')
+    with patch.object(shutil, 'which', return_value=None):
+        assert synthesize('Hyderabad', voice='en', pronunciations=mapping) == expected
+    with patch.object(shutil, 'which', return_value='/mock/espeak-ng'), patch.object(subprocess, 'run') as run:
+        run.return_value.stdout = expected
+        assert synthesize('Hyderabad 15!', voice='en', pronunciations=mapping) == expected
+        assert run.call_args.kwargs['input'] == b'haidarabad fifteen!'
+        run.side_effect = subprocess.TimeoutExpired('espeak-ng', 15)
+        assert synthesize('Hyderabad', voice='en', pronunciations=mapping) == expected
+    with TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        write_wav('Hyderabad', root / 'one.wav', pronunciations=mapping)
+        assert (root / 'one.wav').read_bytes() == expected
+        assert synthesize('[budha] Hyderabad!', pronunciations=mapping) == synthesize('[budha] Haidarabad!')
+        write_wav('[chapter 1] [budha] Hyderabad!', root / 'chapters', pronunciations=mapping)
+        assert (root / 'chapters' / 'chapter-1.wav').read_bytes() == synthesize('[budha] Haidarabad!')
+        write_chapters('[chapter 2] Hyderabad', root / 'direct', pronunciations=mapping)
+        assert (root / 'direct' / 'chapter-2.wav').read_bytes() == synthesize('Haidarabad', _pitch=50)
+        invalid = [[], 'x', {'': 'hi'}, {'a': ''}, {'a': None}, {1: 'hi'},
+                   {'a': '[budha] hi'}, {'a': 'hi\nhello'}, {'two words': 'hi'},
+                   {'a': 'x' * 201}, {'A': 'hi', 'ａ': 'bye'},
+                   {'a': 'hello ' * 30}, {'a' * 201: 'hi'}]
+        for dictionary in invalid:
+            with patch(__name__ + '._speech') as speech:
+                try:
+                    write_wav('a ' * 400, root / 'bad.wav', voice='en', pronunciations=dictionary)
+                except ValueError:
+                    pass
+                else:
+                    raise AssertionError('accepted malformed/oversized pronunciation dictionary')
+                speech.assert_not_called()
+                assert not (root / 'bad.wav').exists()
+        for bad in ('[budha', '[chapter 1]', '2026-12-'):
+            try:
+                write_wav(bad, root / 'bad.wav', pronunciations=mapping)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError('accepted incomplete pronunciation input')
+        for bad_json in ('{', '{"Hyderabad":}', '["hello"]'):
+            with patch('sys.argv', ['vazir_voice.py', 'wav', 'hello', str(root / 'bad.wav'), '--pronunciations', bad_json]), patch('sys.stderr', new=io.StringIO()):
+                try:
+                    main()
+                except SystemExit as exc:
+                    assert exc.code == 2
+                else:
+                    raise AssertionError('accepted incomplete CLI dictionary')
+        with patch('sys.argv', ['vazir_voice.py', 'wav', 'Hyderabad', str(root / 'cli.wav'), '--tones', '--pronunciations', '{"Hyderabad":"Haidarabad"}']):
+            main()
+        assert (root / 'cli.wav').read_bytes() == expected
+    print('vazir_voice v8: PASS (pronunciations, messy, incomplete, failures, speech, tones, characters, chapters, CLI)')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--test', action='store_true')
@@ -1020,6 +1154,7 @@ def main():
     wav = commands.add_parser('wav')
     wav.add_argument('text')
     wav.add_argument('path')
+    wav.add_argument('--pronunciations', help='inline JSON word-to-pronunciation object')
     wav.add_argument('--chapter', type=int)
     wav.add_argument('--replace', action='store_true')
     wav.add_argument('--speed', choices=('slow', 'normal', 'fast'), default='normal')
@@ -1054,7 +1189,8 @@ def main():
                      normalize=args.command == 'normalize', target_peak=args.target_peak)
         else:
             write_wav(args.text, args.path, voice=None if args.tones else args.voice, speed=args.speed,
-                      chapter=args.chapter, replace=args.replace)
+                      chapter=args.chapter, replace=args.replace,
+                      pronunciations=json.loads(args.pronunciations) if args.pronunciations is not None else None)
     except (ValueError, OSError) as exc:
         parser.error(str(exc))
 
