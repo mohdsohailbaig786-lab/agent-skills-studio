@@ -1,6 +1,8 @@
 """Index and search local UTF-8 text offline, with line-level citations.
 
 Usage:
+  API: answer(text, question) or answer(question="refunds?", path="notes.md")
+  python3 vazir_knowledge.py answer --text "Refunds take 30 days." --question "Refunds?"
   python3 vazir_knowledge.py search ./notes "refund policy" --limit 5
   python3 vazir_knowledge.py --test
   API: brief(text, limit=3, keyword_limit=10) or brief(path="notes.md")
@@ -503,7 +505,135 @@ def _brief_selftest():
                 raise AssertionError('brief swallowed I/O failure')
 
 
+
+
+def answer(text=None, question=None, *, path=None):
+    """Extract the sentence with most distinct question-keyword matches.
+
+    Use answer(text, question) or answer(question=..., path='notes.md').
+    CLI: answer --text 'Refunds take 30 days.' --question 'Refunds?'
+    Returns {answer, citation}; no lexical match returns empty strings.
+    Citations use <text> or the document basename and inclusive 1-based lines.
+    Punctuation (.!?।॥۔؟) and newlines split sentences; unfinished tails stay.
+    Ties prefer greater keyword density, then source order. No inference or
+    translation; abbreviations/decimals can split early. Exactly one UTF-8
+    .txt/.md/.rst file or text, at most MAX_BYTES. Invalid input: ValueError;
+    file I/O: OSError. Offline, stdlib only; imports have no side effects.
+    """
+    if not isinstance(question, str):
+        raise ValueError('question must be a string')
+    if len(question) > MAX_BYTES or len(question.encode('utf-8', errors='replace')) > MAX_BYTES:
+        raise ValueError('question exceeds 2,000,000 bytes')
+    if (text is None) == (path is None):
+        raise ValueError('supply exactly one of text or path')
+    if path is not None:
+        if not isinstance(path, (str, Path)):
+            raise ValueError('path must be a string or Path')
+        document = Path(path)
+        if document.is_symlink() or document.suffix.lower() not in SUFFIXES:
+            raise ValueError('expected a regular .txt/.md/.rst document')
+        if not document.is_file():
+            raise ValueError('document does not exist or is not a regular file')
+        with document.open('rb') as stream:
+            data = stream.read(MAX_BYTES + 1)
+        if len(data) > MAX_BYTES:
+            raise ValueError('file exceeds 2,000,000 bytes')
+        try:
+            text = data.decode('utf-8-sig')
+        except UnicodeDecodeError as error:
+            raise ValueError('document is not valid UTF-8') from error
+    if not isinstance(text, str):
+        raise ValueError('text must be a string')
+    if len(text) > MAX_BYTES or len(text.encode('utf-8', errors='replace')) > MAX_BYTES:
+        raise ValueError('text exceeds 2,000,000 bytes')
+    query = set(keywords(question, limit=MAX_BYTES))
+    empty = {'answer': '', 'citation': ''}
+    if not query:
+        return empty
+    source = Path(path).name if path is not None else '<text>'
+    best, best_rank = empty, (0, 0)
+    for number, line in enumerate(text.splitlines(), 1):
+        pending = []
+        sentences = []
+        for char in line:
+            pending.append(char)
+            if char in '.!?।॥۔؟':
+                sentences.append(''.join(pending))
+                pending = []
+        if pending:
+            sentences.append(''.join(pending))
+        for sentence in sentences:
+            sentence = ' '.join(sentence.lstrip('\ufeff').split())
+            terms = set(keywords(sentence, limit=MAX_BYTES))
+            overlap = len(query & terms)
+            rank = (overlap, overlap / len(terms) if terms else 0)
+            if overlap and rank > best_rank:
+                best_rank = rank
+                best = {'answer': sentence,
+                        'citation': Passage(source, number, number, sentence).citation()}
+    return best
+
+
+def _answer_selftest():
+    assert answer('Cats nap. Refunds take 30 days.', 'Refunds?') == {
+        'answer': 'Refunds take 30 days.', 'citation': '<text>:1'}
+    assert answer('alpha beta gamma. alpha beta.', 'alpha beta')['answer'] == 'alpha beta.'
+    assert answer('Alpha. Alpha!', 'alpha')['answer'] == 'Alpha.'
+    assert answer('  \ufeffDraft...\r\n\tRefunds take 30 days! unfinished refund', 'refund')['citation'] == '<text>:2'
+    assert answer('नीति अच्छी है। खेल अलग है।', 'नीति?')['answer'] == 'नीति अच्छी है।'
+    assert answer('موسم اچھا ہے۔ کھیل الگ ہے۔', 'موسم؟')['answer'] == 'موسم اچھا ہے۔'
+    assert answer('draft unfinished', 'unfinished')['answer'] == 'draft unfinished'
+    for text, question in [('', 'water'), ('the and', 'the'), ('water', 'missing'), ('water', ''), ('water', '?!')]:
+        assert answer(text, question) == {'answer': '', 'citation': ''}
+    for kwargs in ({}, {'text': 3}, {'text': 'ok', 'question': None},
+                   {'text': 'x' * (MAX_BYTES + 1)}, {'text': 'ok', 'question': 2},
+                   {'text': 'ok', 'question': 'x' * (MAX_BYTES + 1)}):
+        options = {'question': 'water'}
+        options.update(kwargs)
+        try:
+            answer(**options)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('invalid answer input accepted')
+    with tempfile.TemporaryDirectory() as temp:
+        root = Path(temp)
+        note = root / 'note.md'
+        note.write_bytes('\ufeffIntro\r\n\r\nRefunds take 30 days. trailing'.encode('utf-8'))
+        assert answer(question='refunds', path=note) == {
+            'answer': 'Refunds take 30 days.', 'citation': 'note.md:3'}
+        for invalid in (root, root / 'missing.txt', root / 'note.csv'):
+            try:
+                answer(question='refunds', path=invalid)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError('invalid path accepted')
+        for data in (b'\xff', b'x' * (MAX_BYTES + 1)):
+            note.write_bytes(data)
+            try:
+                answer(question='refunds', path=note)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError('invalid file accepted')
+        try:
+            answer('text', 'question', path=note)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('ambiguous source accepted')
+        from unittest.mock import patch
+        with patch.object(Path, 'open', side_effect=OSError('denied')):
+            try:
+                answer(question='question', path=note)
+            except OSError:
+                pass
+            else:
+                raise AssertionError('I/O error swallowed')
+
 def selftest():
+    _answer_selftest()
     _brief_selftest()
     _keywords_selftest()
     _summarize_selftest()
@@ -573,9 +703,20 @@ def main():
     brief_source.add_argument('--path')
     overview.add_argument('--limit', type=int, default=3)
     overview.add_argument('--keyword-limit', type=int, default=10)
+    qa = commands.add_parser('answer')
+    qa_source = qa.add_mutually_exclusive_group(required=True)
+    qa_source.add_argument('--text')
+    qa_source.add_argument('--path')
+    qa.add_argument('--question', required=True)
     args = parser.parse_args()
     if args.test:
         selftest()
+    elif args.command == 'answer':
+        try:
+            result = answer(args.text, args.question, path=args.path)
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
+        print(json.dumps(result, ensure_ascii=True))
     elif args.command == 'brief':
         try:
             result = brief(args.text, args.limit, path=args.path,
