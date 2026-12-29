@@ -1,6 +1,9 @@
 """Index and search local UTF-8 text offline, with line-level citations.
 
 Usage:
+  v9 API: timeline("1947 Independence.\n2020-05-01 Launch")
+  python3 vazir_knowledge.py timeline --path notes.md --limit 50
+  Timeline returns [{date, event}]; yearless dates sort last, no inferred years.
   v8 API: glossary("Term: definition", limit=50) or glossary(path="notes.md")
   python3 vazir_knowledge.py glossary --text "जल: पानी" --limit 50
   Glossary returns [{term, definition}]; line-based, no inferred definitions.
@@ -901,7 +904,168 @@ def _glossary_selftest():
                 raise AssertionError('invalid glossary document accepted')
 
 
+def timeline(text=None, limit=50, *, path=None):
+    """Extract dated events from text OR one UTF-8 .txt/.md/.rst document.
+
+    Return [{date, event}] chronologically (year-only before full dates in
+    that year); yearless DD Month dates follow all dated years in month/day
+    order. Never infer a missing year. Ties preserve source order. Dates are
+    normalized as YYYY, YYYY-MM-DD or --MM-DD. English month names and
+    abbreviations, ISO dates and standalone four-digit years are supported.
+    Event text runs from the date to the next date on the same line (or line
+    end), stripped of separators. Dateless and date-only fragments are skipped;
+    unfinished event text is retained. Invalid dates are skipped as a whole.
+    Pattern-based, not semantic NLP: numeric labels may look like years.
+    limit applies after sorting. Same source/size/errors as glossary; offline.
+    """
+    if type(limit) is not int or limit < 1:
+        raise ValueError('limit must be a positive integer')
+    if (text is None) == (path is None):
+        raise ValueError('supply exactly one of text or path')
+    if path is not None:
+        if not isinstance(path, (str, Path)):
+            raise ValueError('path must be a string or Path')
+        document = Path(path)
+        if document.is_symlink() or document.suffix.lower() not in SUFFIXES:
+            raise ValueError('expected a regular .txt/.md/.rst document')
+        if not document.is_file():
+            raise ValueError('document does not exist or is not a regular file')
+        with document.open('rb') as stream:
+            data = stream.read(MAX_BYTES + 1)
+        if len(data) > MAX_BYTES:
+            raise ValueError('file exceeds 2,000,000 bytes')
+        try:
+            text = data.decode('utf-8-sig')
+        except UnicodeDecodeError as error:
+            raise ValueError('document is not valid UTF-8') from error
+    if not isinstance(text, str):
+        raise ValueError('text must be a string')
+    if len(text) > MAX_BYTES or len(text.encode('utf-8', errors='replace')) > MAX_BYTES:
+        raise ValueError('text exceeds 2,000,000 bytes')
+    import re
+    from datetime import date as calendar_date
+
+    months = ('January February March April May June July August September '
+              'October November December').split()
+    month_numbers = {name.casefold(): number for number, name in enumerate(months, 1)}
+    month_numbers.update({name[:3].casefold(): number
+                          for number, name in enumerate(months, 1)})
+    month_names = '|'.join(sorted(month_numbers, key=len, reverse=True))
+    pattern = re.compile(
+        r'(?<![\w./-])(?:'
+        r'(?P<iso>[0-9]{4}-[0-9]{2}-[0-9]{2})'
+        r'|(?P<day>[0-9]{1,2})\s+(?P<month>' + month_names + r')\b'
+        r'(?:[ \t]+(?P<full_year>[0-9]{4})(?![\w./-]))?'
+        r'|(?P<year>[0-9]{4}))'
+        r'(?![\w./-])', re.IGNORECASE)
+    rows = []
+    for line in text.lstrip('﻿').splitlines():
+        matches = list(pattern.finditer(line))
+        for index, found in enumerate(matches):
+            try:
+                if found['iso']:
+                    value = calendar_date.fromisoformat(found['iso'])
+                    normalized = value.isoformat()
+                    key = (value.year, value.month, value.day)
+                elif found['day']:
+                    month = month_numbers[found['month'].casefold()]
+                    day = int(found['day'])
+                    year = int(found['full_year']) if found['full_year'] else 2000
+                    value = calendar_date(year, month, day)
+                    normalized = (value.isoformat() if found['full_year']
+                                  else '--%02d-%02d' % (month, day))
+                    key = (year if found['full_year'] else 10000, month, day)
+                else:
+                    year = int(found['year'])
+                    if not 1 <= year <= 9999:
+                        continue
+                    normalized = '%04d' % year
+                    key = (year, 0, 0)
+            except ValueError:
+                continue
+            end = matches[index + 1].start() if index + 1 < len(matches) else len(line)
+            event = line[found.end():end].strip(' 	:;,.-–—•')
+            if not event or not any(char.isalpha() for char in event):
+                continue
+            rows.append((key, {'date': normalized, 'event': event}))
+    rows.sort(key=lambda row: row[0])
+    return [row for _, row in rows[:limit]]
+
+
+def _timeline_selftest():
+    assert timeline('2020-05-01 Launch.\n1947 Independence.\n15 August Holiday') == [
+        {'date': '1947', 'event': 'Independence'},
+        {'date': '2020-05-01', 'event': 'Launch'},
+        {'date': '--08-15', 'event': 'Holiday'}]
+    assert timeline('2020 year\n2020-01-01 day', limit=1) == [
+        {'date': '2020', 'event': 'year'}]
+    assert timeline('15 August 1947 Independence') == [
+        {'date': '1947-08-15', 'event': 'Independence'}]
+    assert timeline('\ufeff- 2020-05-01: शुरू\r\n1947 — ادھورا\n1947: second') == [
+        {'date': '1947', 'event': 'ادھورا'},
+        {'date': '1947', 'event': 'second'},
+        {'date': '2020-05-01', 'event': 'शुरू'}]
+    assert timeline('2021 Later; 1947 Earlier') == [
+        {'date': '1947', 'event': 'Earlier'}, {'date': '2021', 'event': 'Later'}]
+    assert timeline('29 Feb leap\n1 JAN first') == [
+        {'date': '--01-01', 'event': 'first'}, {'date': '--02-29', 'event': 'leap'}]
+    assert timeline('2024-02-29 leap\n29 Feb 2023 invalid\n31 April impossible') == [
+        {'date': '2024-02-29', 'event': 'leap'}]
+    for text in ('', 'no dates here', '1947', '15 August :', '2020-05-',
+                 '2020-02-30 invalid', '0000 invalid', 'abc1947 label',
+                 '12020 count', '2020/05/01 unsupported'):
+        assert timeline(text) == [], text
+    for kwargs in ({}, {'text': 42}, {'text': 'x', 'limit': 0},
+                   {'text': 'x', 'limit': True}, {'text': 'x', 'limit': 1.5},
+                   {'text': 'x' * (MAX_BYTES + 1)},
+                   {'text': 'जल' * MAX_BYTES}):
+        try:
+            timeline(**kwargs)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('invalid timeline argument accepted')
+    from unittest.mock import patch
+    with tempfile.TemporaryDirectory() as temp:
+        root = Path(temp)
+        note = root / 'events.MD'
+        note.write_bytes(b'\xef\xbb\xbf1947: Independence\r\n2020-05-01 unfinished')
+        assert timeline(path=note) == timeline('1947: Independence\n2020-05-01 unfinished')
+        for kwargs in ({'path': 42}, {'text': 'x', 'path': note},
+                       {'path': root}, {'path': root / 'missing.txt'},
+                       {'path': root / 'events.csv'}):
+            try:
+                timeline(**kwargs)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError('invalid timeline source accepted')
+        with patch.object(Path, 'open', side_effect=OSError('denied')):
+            try:
+                timeline(path=note)
+            except OSError:
+                pass
+            else:
+                raise AssertionError('timeline swallowed I/O error')
+        with patch.object(Path, 'is_symlink', return_value=True):
+            try:
+                timeline(path=note)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError('timeline accepted symlink')
+        for data in (b'\xff', b'x' * (MAX_BYTES + 1)):
+            note.write_bytes(data)
+            try:
+                timeline(path=note)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError('invalid timeline document accepted')
+
+
 def selftest():
+    _timeline_selftest()
     _glossary_selftest()
     _folder_selftest()
     _answer_selftest()
@@ -989,9 +1153,20 @@ def main():
     term_source.add_argument('--text')
     term_source.add_argument('--path')
     terms.add_argument('--limit', type=int, default=50)
+    events = commands.add_parser('timeline')
+    event_source = events.add_mutually_exclusive_group(required=True)
+    event_source.add_argument('--text')
+    event_source.add_argument('--path')
+    events.add_argument('--limit', type=int, default=50)
     args = parser.parse_args()
     if args.test:
         selftest()
+    elif args.command == 'timeline':
+        try:
+            result = timeline(args.text, args.limit, path=args.path)
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
+        print(json.dumps({'timeline': result}, ensure_ascii=True))
     elif args.command == 'glossary':
         try:
             result = glossary(args.text, args.limit, path=args.path)
