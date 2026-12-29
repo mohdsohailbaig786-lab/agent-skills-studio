@@ -16,6 +16,8 @@ queue.deadline_status(today="2026-12-29") for overdue unfinished tasks and
 next_up (active task or next prerequisite-ready task). With no date supplied,
 use the local calendar date. Due today is not overdue. Dates do not change
 priority or handoffs; invalid dates raise ValueError.
+Call queue.workload() for per-member unfinished counts, free/overloaded names
+and advisory new-task allocation (no reassignment). See its docstring for policy.
 Call queue.progress() for finished, remaining and total task counts and percent.
 Active/blocked tasks count as remaining; empty plans report 0.0 percent.
 This read-only snapshot never assigns work or changes deadlines or handoffs.
@@ -141,6 +143,51 @@ class PlannerQueue:
         task = self._active
         return dict(task, depends_on=task["depends_on"][:])
 
+    def workload(self, members=None, overload_threshold=2):
+        """Return advisory unfinished-task counts without changing assignments.
+
+        Active and dependency-blocked tasks count; completed tasks do not.
+        Default roster: the six Studio members. An explicit list/tuple extends
+        the roster discovered from task member labels (trimmed, case-sensitive).
+        Missing/invalid task member labels count as unassigned, never as free.
+        Free means zero unfinished tasks; overloaded means strictly more than
+        overload_threshold (default 2, a count policy, not a capacity estimate).
+        Suggestions prefer zero-load members, otherwise all least-loaded ones.
+        They concern NEW work only and never bypass prerequisites or reassign.
+        Invalid roster/threshold raises ValueError. Returned containers detach.
+        """
+        if members is None:
+            members = ("Shaheen", "Toofan", "Bijli", "Sitara", "Kohinoor", "Parwaaz")
+        if not isinstance(members, (list, tuple)) or any(
+            not isinstance(member, str) or not member.strip() for member in members
+        ):
+            raise ValueError("members must be a list or tuple of nonempty names")
+        if type(overload_threshold) is not int or overload_threshold < 0:
+            raise ValueError("overload_threshold must be a nonnegative integer")
+        counts = dict.fromkeys([member.strip() for member in members], 0)
+        for member in self._members.values():
+            counts.setdefault(member, 0)
+        unassigned = 0
+        unfinished = ([self._active] if self._active is not None else []) + self._pending
+        for task in unfinished:
+            member = self._members.get(task["id"])
+            if member is None:
+                unassigned += 1
+            else:
+                counts[member] += 1
+        least = min(counts.values()) if counts else None
+        preferred = [member for member, count in counts.items() if count == least]
+        return {
+            "pending_counts": counts,
+            "unassigned": unassigned,
+            "free": [member for member, count in counts.items() if count == 0],
+            "overloaded": [member for member, count in counts.items()
+                           if count > overload_threshold],
+            "overload_threshold": overload_threshold,
+            "suggestion": {"action": "assign_new_tasks", "members": preferred}
+                          if preferred else None,
+        }
+
     def progress(self):
         """Return a detached, task-count snapshot without assigning work.
 
@@ -198,6 +245,76 @@ class PlannerQueue:
 def selftest():
     """Run the offline planner tests and fail if any assertion fails."""
     class PlannerTests(unittest.TestCase):
+        def test_workload_normal_and_handoff(self):
+            queue = PlannerQueue("Release", [
+                {"id": "a", "title": "Draft", "member": "Parwaaz"},
+                {"id": "b", "title": "Review", "member": "Parwaaz", "depends_on": ["a"]},
+                {"id": "c", "title": "Ship", "member": "Parwaaz", "depends_on": ["b"]},
+            ])
+            before = queue.deadline_status("2026-12-29")
+            report = queue.workload()
+            self.assertEqual(report["pending_counts"]["Parwaaz"], 3)
+            self.assertEqual(report["overloaded"], ["Parwaaz"])
+            self.assertEqual(report["suggestion"]["members"], report["free"])
+            self.assertEqual(len(report["free"]), 5)
+            self.assertEqual(report["unassigned"], 0)
+            self.assertEqual(queue.deadline_status("2026-12-29"), before)
+            self.assertEqual(queue.assign()["id"], "a")
+            self.assertEqual(queue.workload(), report)
+            self.assertEqual(queue.complete("a")["id"], "b")
+            self.assertEqual(queue.workload()["pending_counts"]["Parwaaz"], 2)
+            self.assertEqual(queue.workload()["overloaded"], [])
+            queue.complete("b")
+            queue.complete("c")
+            self.assertEqual(queue.progress()["percent"], 100.0)
+            self.assertEqual(len(queue.workload()["free"]), 6)
+
+        def test_workload_messy_snapshot_and_balanced(self):
+            queue = PlannerQueue("Goal", [
+                {"id": " a ", "title": " A ", "member": " Toofan "},
+                {"id": "b", "title": "B", "member": "Guest"},
+                {"id": "c", "title": "C", "member": "Toofan"},
+            ])
+            report = queue.workload([" Toofan ", "Guest", "Guest"], 1)
+            self.assertEqual(report["pending_counts"], {"Toofan": 2, "Guest": 1})
+            self.assertEqual(report["free"], [])
+            self.assertEqual(report["overloaded"], ["Toofan"])
+            self.assertEqual(report["suggestion"]["members"], ["Guest"])
+            report["pending_counts"]["Toofan"] = 100
+            report["suggestion"]["members"].clear()
+            self.assertEqual(queue.workload(["Toofan", "Guest"])["pending_counts"]["Toofan"], 2)
+            queue.assign()
+            queue.complete("a")
+            tied = queue.workload(["Toofan", "Guest"])
+            self.assertEqual(tied["suggestion"]["members"], ["Toofan", "Guest"])
+
+        def test_workload_incomplete_and_unassigned(self):
+            for tasks in (None, [], ()):
+                queue = PlannerQueue("Undivided goal", tasks)
+                self.assertEqual(sum(queue.workload()["pending_counts"].values()), 0)
+                self.assertEqual(len(queue.workload()["free"]), 6)
+                self.assertIsNone(queue.workload([])["suggestion"])
+                self.assertTrue(queue.questions)
+            tasks = [{"id": str(i), "title": "Task", "member": member}
+                     for i, member in enumerate((None, " ", 7))]
+            tasks.append({"id": "missing", "title": "No owner"})
+            queue = PlannerQueue("Goal", tasks)
+            self.assertEqual(queue.workload([])["unassigned"], 4)
+            self.assertEqual(queue.workload([])["pending_counts"], {})
+            self.assertEqual(queue.progress()["remaining"], 4)
+
+        def test_workload_failure_preserves_queue(self):
+            queue = PlannerQueue("Draft; Review")
+            before = queue.deadline_status("2026-12-29")
+            for members in ("Toofan", {}, [None], [" "], [7]):
+                with self.subTest(members=members), self.assertRaisesRegex(ValueError, "members"):
+                    queue.workload(members)
+            for threshold in (True, -1, 1.5, "2", None):
+                with self.subTest(threshold=threshold), self.assertRaisesRegex(ValueError, "threshold"):
+                    queue.workload(overload_threshold=threshold)
+            self.assertEqual(queue.deadline_status("2026-12-29"), before)
+            self.assertEqual(queue.assign()["id"], "step-1")
+
         def test_overdue_normal_and_messy(self):
             queue = PlannerQueue("Release", [
                 {"id": "qa", "title": "QA", "due_date": " 2026-12-27 ", "member": " Toofan "},
