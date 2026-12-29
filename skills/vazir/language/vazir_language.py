@@ -21,6 +21,12 @@ nearest mood vote within three tokens in the same clause; ties attach left.
 Repeated negators cancel in pairs. Punctuation and contrast words end scope.
 This is a lexical heuristic, not sarcasm or grammatical understanding.
 Existing analyze values and other commands are unchanged.
+V6 adds detect_language(text, with_confidence=True) and CLI detect-language
+"Hello world": {"language": "english", "confidence": 0.85}. The score is
+heuristic, not calibrated; unknown/ambiguous input returns unknown/0.0.
+Urdu-script identifies Arabic-script text, not Urdu versus Arabic/Persian.
+Roman Urdu/Hindi are grouped; short, mixed or unseen vocabulary is unreliable.
+Default detect_language(text) and analyze retain their legacy string hints.
 V5 upgrades romanize/CLI romanize with whole-word Urdu readings and aspirate
 fallbacks (کھانا -> khana). Missing vowels and ambiguous readings remain lossy;
 analyze and search retain legacy romanization for compatibility.
@@ -154,8 +160,59 @@ def detect_script(text):
     return next(iter(scripts)) if len(scripts) == 1 else 'mixed' if scripts else 'unknown'
 
 
-def detect_language(text):
-    """Conservative heuristic; English-only Latin text remains unknown."""
+def _language_confidence(text):
+    """Return uncalibrated lexical/script evidence, never a probability."""
+    normalized = normalize_roman(text)
+    letters = [c for c in normalized if ud.category(c).startswith('L')]
+    if not letters:
+        return {'language': 'unknown', 'confidence': 0.0}
+    arabic = sum(ud.name(c, '').startswith('ARABIC') for c in letters)
+    if arabic / len(letters) >= 0.6:
+        # Arabic script is shared by several languages: label the script only.
+        return {'language': 'urdu-script',
+                'confidence': round(0.8 * arabic / len(letters), 3)}
+    english = set(('the is are am you your this that these those hello world '
+                   'hello thanks thank good morning evening how what where '
+                   'when why with for from have has was were will would '
+                   'could should can not yes no it its an and of to in '
+                   'please open close read write file book water today '
+                   'tomorrow weather my we they she he').split())
+    # Shared English words must not become Roman Urdu evidence merely because
+    # they also occur in the transliteration dictionary (main, do, band, ...).
+    roman = (set(ROMAN_URDU) | set(('kya kia mera meri mere tumhara tumhari '
+                                  'hum ham aaj kal bahut bohat shukriya '
+                                  'salam salaam namaste dost chahiye').split()))
+    roman -= english | {'main', 'me', 'us', 'hi', 'or', 'so', 'par', 'se'}
+    words = tokens(normalized)
+    r = sum(w in roman for w in words)
+    e = sum(w in english for w in words)
+    recognized = r + e
+    latin = sum(ud.name(c, '').startswith('LATIN') for c in letters)
+    if not recognized or latin / len(letters) < 0.6 or r == e:
+        return {'language': 'unknown', 'confidence': 0.0}
+    winner = max(r, e)
+    coverage = winner / max(len(words), 1)
+    margin = abs(r - e) / recognized
+    # One-word fragments stay weak; repetitions cannot create high confidence.
+    distinct = len({w for w in words if w in (roman if r > e else english)})
+    confidence = min(0.95, 0.35 + 0.4 * coverage * margin
+                     + 0.05 * min(distinct, 4)) * latin / len(letters)
+    return {'language': 'roman-hinglish-urdu' if r > e else 'english',
+            'confidence': round(confidence, 3)}
+
+
+def detect_language(text, with_confidence=False):
+    """Language hint; opt into V6 evidence with with_confidence=True.
+
+    Default string results preserve the V2 API and analyze/integration output.
+    Opt-in returns {language, confidence}; confidence is an uncalibrated score
+    in [0, 1], not statistical certainty. Unsupported/ambiguous text abstains.
+    Roman Hindi/Urdu are grouped, not distinguished. Non-strings raise TypeError.
+    """
+    if not isinstance(with_confidence, bool):
+        raise TypeError('with_confidence must be a bool')
+    if with_confidence:
+        return _language_confidence(text)
     script = detect_script(text)
     if script == 'urdu':
         return 'urdu-script'
@@ -354,6 +411,51 @@ def search(query, documents):
 
 
 def selftest():
+    # V6: opt-in detection leaves every legacy call/result unchanged.
+    cases = (
+        ('آپ کیسے ہیں؟', 'urdu-script'), ('  کِـتاب پانی! ', 'urdu-script'),
+        ('KYA haal hai?', 'roman-hinglish-urdu'),
+        ('  MJE   PAANI  CHAHIYE!!! ', 'roman-hinglish-urdu'),
+        ('namaste dost', 'roman-hinglish-urdu'),
+        ('Hello world!', 'english'), ('Please open the file', 'english'),
+        ('HOW are YOU today?', 'english'), ('hello', 'english'),
+        ('mujhe...', 'roman-hinglish-urdu'),
+        ('', 'unknown'), ('... 123 🙂', 'unknown'), ('中文', 'unknown'),
+        ('नमस्ते', 'unknown'), ('xyz qwerty', 'unknown'),
+        ('main do band', 'unknown'), ('hello kya', 'unknown'),
+        ('hello 中文 中文', 'unknown'))
+    for text, label in cases:
+        result = detect_language(text, with_confidence=True)
+        assert set(result) == {'language', 'confidence'}
+        assert result['language'] == label, (text, result)
+        assert isinstance(result['confidence'], float)
+        assert 0.0 <= result['confidence'] <= 1.0
+        assert (result['confidence'] == 0.0) == (label == 'unknown')
+        assert result == detect_language(text, with_confidence=True)
+        assert isinstance(detect_language(text), str)
+        assert analyze(text)['language_hint'] == detect_language(text)
+    assert detect_language('hello', True)['confidence'] < 0.9
+    assert detect_language('hello ' * 100, True)['confidence'] < 0.9
+    for bad in (None, 1, b'abc', [], {}):
+        try:
+            detect_language(bad, with_confidence=True)
+        except TypeError:
+            pass
+        else:
+            raise AssertionError('invalid V6 text did not fail')
+    for bad in (None, 1, 'yes', []):
+        try:
+            detect_language('hello', with_confidence=bad)
+        except TypeError:
+            pass
+        else:
+            raise AssertionError('invalid V6 option did not fail')
+    import contextlib
+    import io
+    output = io.StringIO()
+    with contextlib.redirect_stdout(output):
+        main(['detect-language', 'Hello world'])
+    assert json.loads(output.getvalue()) == detect_language('Hello world', True)
     # V5 normal, messy, incomplete, unknown and failure paths.
     for text, expected in (
         ('کھانا', 'khana'), ('پانی کتاب', 'pani kitab'),
@@ -499,7 +601,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--test', action='store_true')
     sub = parser.add_subparsers(dest='command')
-    for name in ('analyze', 'romanize', 'transliterate', 'intent', 'sentiment'):
+    for name in ('analyze', 'romanize', 'transliterate', 'intent', 'sentiment', 'detect-language'):
         sub.add_parser(name).add_argument('text')
     find = sub.add_parser('search')
     find.add_argument('query')
@@ -518,6 +620,8 @@ def main(argv=None):
         result = transliterate(args.text)
     elif args.command == 'sentiment':
         result = detect_sentiment(args.text)
+    elif args.command == 'detect-language':
+        result = detect_language(args.text, with_confidence=True)
     elif args.command == 'intent':
         result = detect_intent(args.text)
     else:
