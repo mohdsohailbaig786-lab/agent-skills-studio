@@ -1,6 +1,16 @@
 """Index and search local UTF-8 text offline, with line-level citations.
 
 Usage:
+v16 API: flashcards(text, limit=5) or flashcards(path="notes.md")
+python3 vazir_knowledge.py flashcards --text "API: Application interface"
+Returns [{term, definition, citation}] (CLI: {"flashcards": rows}). Explicit
+glossary-style definitions in source order; no inferred terms. Skips fenced
+code and duplicate pairs; retains unfinished definitions. Display definitions
+are whitespace-normalized and capped at 160 characters including ellipsis.
+Citations use physical source lines. Empty input returns []; invalid inputs
+raise ValueError, file I/O raises OSError, CLI errors exit nonzero. UTF-8
+.txt/.md/.rst, MAX_BYTES; offline stdlib. --test includes failure paths.
+
 v15 API: quiz(text, limit=5) or quiz(path="notes.md")
 python3 vazir_knowledge.py quiz --text "Water supports life." --limit 5
 Returns [{question, answer, citation}] (CLI: {"quiz": rows}). Blanks one
@@ -1614,6 +1624,7 @@ def _outline_selftest():
 
 
 def selftest():
+    _flashcards_selftest()
     _quiz_selftest()
     _bullets_selftest()
     _outline_selftest()
@@ -1783,6 +1794,139 @@ def _bullets_selftest():
             note.write_bytes(data)
             rejected(path=note)
         assert subprocess.run(cmd + ['--path', str(note)], capture_output=True).returncode != 0
+
+
+def flashcards(text=None, limit=5, *, path=None):
+    """Return source-ordered {term, definition, citation} practice cards.
+
+    Explicit glossary-style definitions only, not inferred facts. Skip fenced
+    code and duplicate term/definition pairs. Keep unfinished definitions;
+    cap display at 160 characters (ellipsis included). Validation and file
+    rules match glossary(); citations refer to physical input lines.
+    """
+    glossary(text, limit, path=path)
+    if path is not None:
+        with Path(path).open('rb') as stream:
+            data = stream.read(MAX_BYTES + 1)
+        if len(data) > MAX_BYTES:
+            raise ValueError('file exceeds 2,000,000 bytes')
+        try:
+            text = data.decode('utf-8-sig')
+        except UnicodeDecodeError as error:
+            raise ValueError('document is not valid UTF-8') from error
+    source = Path(path).name if path is not None else '<text>'
+    rows, seen, fence = [], set(), None
+    for number, line in enumerate(text.removeprefix('\ufeff').splitlines(), 1):
+        marker = re.match(r'^([\x60]{3,}|~{3,})(.*)$', line.strip())
+        if fence:
+            if marker and marker[1][0] == fence[0] and len(marker[1]) >= len(fence) and not marker[2].strip():
+                fence = None
+            continue
+        if marker:
+            fence = marker[1]
+            continue
+        for entry in glossary(line, 1):
+            pair = (entry['term'], entry['definition'])
+            if pair in seen:
+                continue
+            seen.add(pair)
+            definition = ' '.join(entry['definition'].split())
+            if len(definition) > 160:
+                definition = definition[:159].rstrip() + '…'
+            rows.append({'term': entry['term'], 'definition': definition,
+                         'citation': Passage(source, number, number, '').citation()})
+            if len(rows) == limit:
+                return rows
+    return rows
+
+
+def _flashcards_selftest():
+    from unittest.mock import patch
+    import subprocess
+    normal = 'API: Application programming interface'
+    expected = [{'term': 'API', 'definition': 'Application programming interface',
+                 'citation': '<text>:1'}]
+    assert flashcards(normal) == expected
+    messy = ('\ufeff\n  - **जल** ： पानी।\r\n* علم: جاننا\n'
+             'API: first: second\nAPI: first: second\n'
+             'missing colon\nEmpty:   \n: missing term\n12:30\n'
+             'https://example.invalid\nTail: unfinished')
+    rows = flashcards(messy)
+    assert rows == [
+        {'term': 'जल', 'definition': 'पानी।', 'citation': '<text>:2'},
+        {'term': 'علم', 'definition': 'جاننا', 'citation': '<text>:3'},
+        {'term': 'API', 'definition': 'first: second', 'citation': '<text>:4'},
+        {'term': 'Tail', 'definition': 'unfinished', 'citation': '<text>:11'}]
+    assert flashcards(messy, 2) == rows[:2]
+    assert flashcards(messy) == rows
+    assert flashcards('Same: one\nSame: two')[1]['definition'] == 'two'
+    assert flashcards('Term: ' + 'x' * 200)[0]['definition'] == 'x' * 159 + '…'
+    assert flashcards('Term: a   b')[0]['definition'] == 'a b'
+    for empty in ('', ' ', 'Term:', ': definition', 'अधूरा', 'نامکمل',
+                  '\x60\x60\x60\nHidden: code\n\x60\x60\x60', '~~~\nHidden: unfinished'):
+        assert flashcards(empty) == []
+    assert flashcards('~~~python\nHidden: code\n~~~\nReal: value')[0]['citation'] == '<text>:4'
+    for kwargs in ({}, {'text': 12}, {'text': normal, 'path': 'x.md'},
+                   {'text': 'x' * (MAX_BYTES + 1)},
+                   {'text': 'जल' * MAX_BYTES}, {'path': 123}):
+        try:
+            flashcards(**kwargs)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('expected invalid flashcards source')
+    for bad in (0, -1, True, 1.5, '2', None):
+        try:
+            flashcards(normal, bad)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('expected invalid flashcards limit')
+    with tempfile.TemporaryDirectory() as temp:
+        root = Path(temp)
+        note = root / 'notes.md'
+        note.write_bytes(('\ufeff' + messy.removeprefix('\ufeff')).encode('utf-8'))
+        assert flashcards(path=note) == [dict(row, citation=row['citation'].replace('<text>', 'notes.md')) for row in rows]
+        for name, data in (('bad.md', b'\xff'), ('large.txt', b'x' * (MAX_BYTES + 1)), ('bad.csv', b'A: B')):
+            item = root / name
+            item.write_bytes(data)
+            try:
+                flashcards(path=item)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError('expected invalid document')
+        for item in (root, root / 'missing.md'):
+            try:
+                flashcards(path=item)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError('expected invalid path')
+        link = root / 'link.md'
+        link.symlink_to(note)
+        try:
+            flashcards(path=link)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('expected symlink rejection')
+        with patch.object(Path, 'open', side_effect=PermissionError('denied')):
+            try:
+                flashcards(path=note)
+            except OSError:
+                pass
+            else:
+                raise AssertionError('expected file error')
+        command = [sys.executable, str(Path(__file__)), 'flashcards']
+        result = subprocess.run(command + ['--path', str(note), '--limit', '2'], capture_output=True, text=True)
+        assert result.returncode == 0, result.stderr
+        assert json.loads(result.stdout)['flashcards'] == flashcards(path=note, limit=2)
+    result = subprocess.run(command + ['--text', normal], capture_output=True, text=True)
+    assert result.returncode == 0 and json.loads(result.stdout) == {'flashcards': expected}
+    for args in ([], ['--text', normal, '--limit', '0'], ['--path', 'missing.md'],
+                 ['--text', normal, '--path', 'notes.md']):
+        assert subprocess.run(command + args, capture_output=True).returncode != 0
 
 
 def quiz(text=None, limit=5, *, path=None):
@@ -1985,6 +2129,11 @@ def main():
     metrics_source = metrics.add_mutually_exclusive_group(required=True)
     metrics_source.add_argument('--text')
     metrics_source.add_argument('--path')
+    cards = commands.add_parser('flashcards')
+    card_source = cards.add_mutually_exclusive_group(required=True)
+    card_source.add_argument('--text')
+    card_source.add_argument('--path')
+    cards.add_argument('--limit', type=int, default=5)
     practice = commands.add_parser('quiz')
     quiz_source = practice.add_mutually_exclusive_group(required=True)
     quiz_source.add_argument('--text')
@@ -2002,6 +2151,12 @@ def main():
     args = parser.parse_args()
     if args.test:
         selftest()
+    elif args.command == 'flashcards':
+        try:
+            result = flashcards(args.text, args.limit, path=args.path)
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
+        print(json.dumps({'flashcards': result}, ensure_ascii=True))
     elif args.command == 'quiz':
         try:
             result = quiz(args.text, args.limit, path=args.path)
