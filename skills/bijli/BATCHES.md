@@ -178,7 +178,7 @@ Copyright (c) 2013 James Lyons. Each module retains the full MIT notice, source 
 upstream commit and adaptation notes after its usage docstring.
 
 | Skill | Upstream routine | Purpose / limits |
-|---|---|
+|---|---|---|
 | [speech_frames](speech_frames.py) | sigproc.py:framesig | Split mono audio into zero-padded overlapping rectangular speech frames. Integer frame controls only; rectangular window, no FFT or speech recognition. Empty input yields one zero frame. |
 | [speech_overlap_add](speech_overlap_add.py) | sigproc.py:deframesig | Reconstruct rectangular speech frames by overlap-add and coverage normalization. Rectangular analysis windows only; no custom-window inversion. Frames must be a nonempty rectangular matrix; hop <= frame width. siglen 0 means full padded length. |
 | [speech_mel_scale](speech_mel_scale.py) | base.py:hz2mel,mel2hz | Convert speech feature frequency coordinates between Hertz and HTK Mel units. HTK-style scale only, not a resampler or audio pitch shifter. Hz 0..384000; Mel 0..10000. |
