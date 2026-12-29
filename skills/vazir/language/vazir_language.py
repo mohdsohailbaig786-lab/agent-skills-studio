@@ -182,7 +182,7 @@ def _language_confidence(text):
     roman = (set(ROMAN_URDU) | set(('kya kia mera meri mere tumhara tumhari '
                                   'hum ham aaj kal bahut bohat shukriya '
                                   'salam salaam namaste dost chahiye').split()))
-    roman -= english | {'main', 'me', 'us', 'hi', 'or', 'so', 'par', 'se'}
+    roman -= english | {'main', 'do', 'band', 'me', 'us', 'hi', 'or', 'so', 'par', 'se'}
     words = tokens(normalized)
     r = sum(w in roman for w in words)
     e = sum(w in english for w in words)
