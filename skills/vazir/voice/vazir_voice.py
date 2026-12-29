@@ -11,6 +11,13 @@
   python3 vazir_voice.py --test
 
 
+v5 adds punctuation pauses and slow/normal/fast speed control.
+Use wav TEXT PATH --speed slow (also normal/fast); Python synthesize/write_wav
+accept keyword-only speed, default normal. Invalid speed raises ValueError.
+Speech delegates punctuation to offline eSpeak NG, using 120/175/240 words/min;
+normal retains the engine default. Tone fallback inserts 180/360/440 ms pauses
+for comma/stop/question; repeated marks use the longest pause. Speed scales
+tone and pause duration, keeping pitch. Token API is unchanged.
 v4 expands numbers/dates before speech and tone rendering (stdlib only).
 Auto detects Hindi/Urdu scripts, otherwise English; --voice hi/ur selects
 Roman Hindi/Urdu number cues (15 -> pandrah; 2026 -> do hazaar chhabbis).
@@ -259,22 +266,98 @@ URDU_CUES = str.maketrans(dict(zip(
 )))
 
 
-def synthesize(text, *, voice=None):
+
+_SPEEDS = {'slow': 120, 'normal': 175, 'fast': 240}
+_PAUSES = {',': 0.18, '،': 0.18, '.': 0.36, '۔': 0.36,
+           '?': 0.44, '؟': 0.44, '।': 0.36}
+
+
+def _speed_value(speed):
+    if not isinstance(speed, str) or speed not in _SPEEDS:
+        raise ValueError('speed must be slow, normal, or fast')
+    return _SPEEDS[speed]
+
+
+def _tone_tokens(text):
+    # Keep the public tokenizer and its integration contract unchanged.
+    tokenize(text)  # reject tokenless input, even if it contains punctuation
+    result = []
+    for part in re.split(r'([,،.۔?؟।]+)', text):
+        if not part:
+            continue
+        if all(char in _PAUSES for char in part):
+            # One bounded pause for repeated/mixed punctuation, not one per mark.
+            result.append('<pause:%s>' % max(_PAUSES[c] for c in part))
+        else:
+            try:
+                result.extend(tokenize(part))
+            except ValueError:
+                pass  # whitespace/unsupported-only fragment; whole text validated
+    return result
+
+
+def _prosody_selftest():
+    from unittest.mock import patch
+
+    def frames(text, speed='normal'):
+        with wave.open(io.BytesIO(synthesize(text, speed=speed)), 'rb') as wav:
+            return wav.getnframes()
+
+    assert frames('hello', 'slow') > frames('hello') > frames('hello', 'fast')
+    assert frames('hello, world') < frames('hello. world') < frames('hello? world')
+    assert frames('hello???') == frames('hello?')
+    assert frames('hello،') == frames('hello,')
+    assert frames('hello؟') == frames('hello?')
+    assert frames('  hello,  🙂 world?  ') > frames('hello world')
+    assert frames('12.5') == frames('twelve point five')
+    for value in ('', 'SLOW', 'turbo', None, True, 1, []):
+        try:
+            synthesize('hello', speed=value)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('invalid speed accepted')
+    for text in ('???', ' , . ', '2026-12-'):
+        try:
+            synthesize(text, speed='slow')
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('incomplete/tokenless input accepted')
+    data = synthesize('hello')
+    with patch.object(shutil, 'which', return_value='/mock/espeak-ng'), patch.object(subprocess, 'run') as run:
+        run.return_value.stdout = data
+        for speed, rate in _SPEEDS.items():
+            assert synthesize('hello, world?', voice='en', speed=speed) == data
+            command = run.call_args.args[0]
+            assert run.call_args.kwargs['input'] == b'hello, world?'
+            if speed != 'normal':
+                assert command[-2:] == ['-s', str(rate)]
+        run.side_effect = subprocess.TimeoutExpired('espeak-ng', 15)
+        assert synthesize('hello, world?', voice='en', speed='slow') == synthesize('hello, world?', speed='slow')
+    print('vazir_voice v5: PASS (pauses, speed, messy, incomplete, failures, speech fallback)')
+
+
+def synthesize(text, *, voice=None, speed='normal'):
+    rate = _speed_value(speed)
     """Return WAV bytes without touching disk; invalid input fails before rendering."""
     text = expand_numbers(text, voice)
     if voice is not None:
-        speech = _speech(text, voice)
+        speech = _speech(text, voice, speed=speed)
         if speech is not None:
             return speech
         text = _normalize(text).translate(URDU_CUES)
-    tokens = tokenize(text)
+    tokens = _tone_tokens(text)
     bank = {}
     for token in dict.fromkeys(tokens):
+        if token.startswith('<pause:'):
+            bank[token] = bytes(2 * round(RATE * float(token[7:-1]) * 175 / rate))
+            continue
         if token == '<gap>':
-            bank[token] = bytes(2 * 640)
+            bank[token] = bytes(2 * round(640 * 175 / rate))
             continue
         voiced = token in {'a', 'aa', 'i', 'ee', 'u', 'oo', 'e', 'ai', 'o', 'au', 'ri', 'uh'}
-        length = 1120 if voiced else 640
+        length = round((1120 if voiced else 640) * 175 / rate)
         frequency = 180 + sum((i + 1) * ord(c) for i, c in enumerate(token)) % 380
         signal = bytearray(2 * length)
         for j in range(length):
@@ -292,7 +375,8 @@ def synthesize(text, *, voice=None):
 
 
 
-def _speech(text, voice):
+def _speech(text, voice, *, speed='normal'):
+    rate = _speed_value(speed)
     text = _normalize(text)
     if voice not in ('auto', 'hi', 'ur', 'en'):
         raise ValueError('voice must be auto, hi, ur, or en')
@@ -310,7 +394,8 @@ def _speech(text, voice):
         return None
     try:
         result = subprocess.run(
-            [engine, '-v', voice, '--stdout', '--stdin'],
+            [engine, '-v', voice, '--stdout', '--stdin'] +
+            ([] if speed == 'normal' else ['-s', str(rate)]),
             input=text.encode('utf-8'), stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL, check=True, timeout=15,
         )
@@ -329,9 +414,9 @@ def _speech(text, voice):
         return None
 
 
-def write_wav(text, path, *, voice=None):
+def write_wav(text, path, *, voice=None, speed='normal'):
     """Write WAV to a new file, never replacing an existing path."""
-    data = synthesize(text, voice=voice)
+    data = synthesize(text, voice=voice, speed=speed)
     with Path(path).open('xb') as output:
         output.write(data)
 
@@ -577,6 +662,7 @@ def selftest():
         else:
             raise AssertionError('overwrote existing output')
         assert path.read_bytes() == data
+    _prosody_selftest()
     _text_selftest()
     _wav_selftest()
     print('vazir_voice: PASS')
@@ -592,6 +678,7 @@ def main():
     wav = commands.add_parser('wav')
     wav.add_argument('text')
     wav.add_argument('path')
+    wav.add_argument('--speed', choices=('slow', 'normal', 'fast'), default='normal')
     mode = wav.add_mutually_exclusive_group()
     mode.add_argument('--voice', choices=('auto', 'hi', 'ur', 'en'), default='auto')
     mode.add_argument('--tones', action='store_true')
@@ -622,7 +709,7 @@ def main():
             edit_wav(args.path, args.output, start=args.start, end=args.end,
                      normalize=args.command == 'normalize', target_peak=args.target_peak)
         else:
-            write_wav(args.text, args.path, voice=None if args.tones else args.voice)
+            write_wav(args.text, args.path, voice=None if args.tones else args.voice, speed=args.speed)
     except (ValueError, OSError) as exc:
         parser.error(str(exc))
 
