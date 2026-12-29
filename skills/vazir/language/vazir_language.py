@@ -104,7 +104,7 @@ def expand(text):
         return text
     words = set(re.findall(r'[a-z]+', text.lower()))
     words.update(tokens(normalize_roman(text)))
-    roman = set(ROMAN_URDU) - {'please', 'do', 'band', 'par'}
+    roman = set(ROMAN_URDU) - {'please'}
     roman |= set('kya kia mera meri mere hum ham aaj kal bohat bahut shukriya salam salaam dost chahiye nahi nahin nhi nai ap mujhay mujhy kr kro hn hy han acha achha theek thik'.split())
     if words & roman:
         return text
@@ -805,6 +805,8 @@ def selftest():
         ('pls help u', 'please help you'),
         ('Plz reply, thx.', 'Please reply, thanks.'),
         ('mai u plz', 'mai u plz'),
+        ('u par plz', 'u par plz'),
+        ('u do thx', 'u do thx'),
         ('  U,\tPLZ reply; Thx!\n', '  YOU,\tPLEASE reply; Thanks!\n'),
         ('plz help u! 🙂', 'please help you! 🙂'),
         ('', ''), ('  \t\n', '  \t\n'), ('pl th...', 'pl th...'),
