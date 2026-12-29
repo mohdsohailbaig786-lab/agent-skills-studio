@@ -47,54 +47,6 @@ Six new offline, standard-library Python modules (2026-12-28). Each accepts JSON
 | [record_diff](record_diff.py) | Compare two supplied object snapshots at the top-level field boundary; preserve before/after values. Nested values are compared as whole JSON values, not recursively patched; no persistence or merge. |
 | [markdown_sections](markdown_sections.py) | Outline ATX headings with line numbers and heading paths, excluding fenced code. A narrow parser, not full CommonMark: no Setext headings, indented-code or HTML-block interpretation. Unclosed fences hide the remaining text. |
 | [checklist_audit](checklist_audit.py) | Audit explicit unordered Markdown checkboxes into done/open/blank groups, with source lines; ignore fenced code. No prose-to-task extraction, numbered lists, HTML or full CommonMark parsing. |
-
-## Batch 1 — Memory and organization
-
-- [memory_capture](memory_capture.py) — Propose memory from structured candidate notes without mutating existing records.
-- [memory_recall](memory_recall.py) — Recall records by exact case-insensitive key and retain provenance.
-- [notes_dedupe](notes_dedupe.py) — Group identical notes and flag similar same-deadline notes for review.
-- [task_extract](task_extract.py) — Extract commitments explicitly marked COMMIT:; do not infer from prose.
-- [project_index](project_index.py) — Index supplied source paths and cross-reference open tasks without reading files.
-- [handoff_digest](handoff_digest.py) — Arrange supplied handoff entries by explicit status without rewriting claims.
-
-All six use local JSON and Python standard library only. The task extractor requires explicit COMMIT markers; recall matches normalized exact keys; the project index checks only the supplied path inventory. The handoff digest reports supplied evidence labels, not independently verified events.
-
-Validation: run each module with `python3 skills/kohinoor/<module>.py --test`, or consult [Skill selftests](../../actions/workflows/skill-selftests.yml).
-
-## Batch 2 — Structured organization helpers
-
-Six new offline, standard-library Python modules (2026-12-28). Each accepts JSON on stdin, emits JSON on stdout, and rejects missing/invalid required fields with stderr and exit 2. No file writes, network, credentials, API calls or import-time execution. Run each with `python3 skills/kohinoor/<name>.py --test`.
-
-| Skill | Purpose and deliberate limits |
-|---|---|
-| [retention_plan](retention_plan.py) | Explicit as-of date plus explicit expiry dates yields review/keep/unspecified buckets. Expiry is a review suggestion, never permission to delete. No live clock or legal retention inference. |
-| [alias_resolve](alias_resolve.py) | Follow a supplied casefolded alias map; reject normalized-key collisions and cycles. Only the queried chain is traversed; no fuzzy matching or global ontology validation. |
-| [record_diff](record_diff.py) | Compare two supplied object snapshots at the top-level field boundary; preserve before/after values. Nested values are compared as whole JSON values, not recursively patched; no persistence or merge. |
-
-## Batch 1 — Memory and organization
-
-- [memory_capture](memory_capture.py) — Propose memory from structured candidate notes without mutating existing records.
-- [memory_recall](memory_recall.py) — Recall records by exact case-insensitive key and retain provenance.
-- [notes_dedupe](notes_dedupe.py) — Group identical notes and flag similar same-deadline notes for review.
-- [task_extract](task_extract.py) — Extract commitments explicitly marked COMMIT:; do not infer from prose.
-- [project_index](project_index.py) — Index supplied source paths and cross-reference open tasks without reading files.
-- [handoff_digest](handoff_digest.py) — Arrange supplied handoff entries by explicit status without rewriting claims.
-
-All six use local JSON and Python standard library only. The task extractor requires explicit COMMIT markers; recall matches normalized exact keys; the project index checks only the supplied path inventory. The handoff digest reports supplied evidence labels, not independently verified events.
-
-Validation: run each module with `python3 skills/kohinoor/<module>.py --test`, or consult [Skill selftests](../../actions/workflows/skill-selftests.yml).
-
-## Batch 2 — Structured organization helpers
-
-Six new offline, standard-library Python modules (2026-12-28). Each accepts JSON on stdin, emits JSON on stdout, and rejects missing/invalid required fields with stderr and exit 2. No file writes, network, credentials, API calls or import-time execution. Run each with `python3 skills/kohinoor/<name>.py --test`.
-
-| Skill | Purpose and deliberate limits |
-|---|---|
-| [retention_plan](retention_plan.py) | Explicit as-of date plus explicit expiry dates yields review/keep/unspecified buckets. Expiry is a review suggestion, never permission to delete. No live clock or legal retention inference. |
-| [alias_resolve](alias_resolve.py) | Follow a supplied casefolded alias map; reject normalized-key collisions and cycles. Only the queried chain is traversed; no fuzzy matching or global ontology validation. |
-| [record_diff](record_diff.py) | Compare two supplied object snapshots at the top-level field boundary; preserve before/after values. Nested values are compared as whole JSON values, not recursively patched; no persistence or merge. |
-| [markdown_sections](markdown_sections.py) | Outline ATX headings with line numbers and heading paths, excluding fenced code. A narrow parser, not full CommonMark: no Setext headings, indented-code or HTML-block interpretation. Unclosed fences hide the remaining text. |
-| [checklist_audit](checklist_audit.py) | Audit explicit unordered Markdown checkboxes into done/open/blank groups, with source lines; ignore fenced code. No prose-to-task extraction, numbered lists, HTML or full CommonMark parsing. |
 | [tag_rollup](tag_rollup.py) | Invert supplied tags into record-ID lists and counts; trim/casefold tags, count repeated tags once per record, report empty tag lists. No semantic tag generation, note deduplication or source inventory scanning. |
 
 ### Validation and review evidence
@@ -227,7 +179,6 @@ Only skills/kohinoor files changed by this batch. TEAM.md, shared README, workfl
 - [`section_budget.py`](section_budget.py) — Compare counted words per supplied section against explicit limits.
 
 Each module uses only the Python standard library, reads JSON from stdin, and writes JSON to stdout. Run `python3 skills/kohinoor/<module>.py --test` for normal, messy, and incomplete-input checks. No network or file writes. Reviewed against Kohinoor Batches 1–6 and the Signal Desk skill indexes.
-
 
 ## Open Source Collection
 
