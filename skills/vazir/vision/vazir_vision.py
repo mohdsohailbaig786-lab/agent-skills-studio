@@ -1,10 +1,12 @@
-"""Vazir Vision v5: offline OCR for a single scanned page or image.
+"""Vazir Vision v6: offline OCR for a single scanned page or image.
 
 
 
 
 Usage: python3 vazir_vision.py page.png [--lang eng|hin|urd|eng+hin+urd] [--no-cleanup]
 Grayscale contrast and mild sharpening help faint or mildly blurred text.
+Low-light cleanup lifts shadows with a bounded gamma curve before contrast;
+normal exposures and near-uniform pages skip this extra step. No pixels move.
 Use --no-cleanup for baseline grayscale OCR; severe blur cannot be recovered.
 Before cleanup/OCR, low Laplacian variance adds a blur/low-detail warning.
 OCR still runs; sharp images get no extra warning. This heuristic is not a
@@ -98,10 +100,40 @@ def blur_warning(gray):
     return BLUR_WARNING if moment / count < BLUR_THRESHOLD else None
 
 
+def low_light_lut(histogram):
+    """Return a shadow-lifting LUT for dark, non-flat grayscale input, else None.
+
+    Percentiles ignore isolated highlights/noise; a fixed gamma (0.65) avoids
+    unbounded gain. This is a heuristic, not recovery of clipped/lost detail.
+    Kept pure so offline self-tests need neither Pillow nor Tesseract.
+    """
+    if len(histogram) != 256 or any(n < 0 for n in histogram):
+        raise ValueError('Expected a 256-bin grayscale histogram')
+    total = sum(histogram)
+    if not total:
+        return None
+
+    def percentile(percent):
+        count = 0
+        for value, frequency in enumerate(histogram):
+            count += frequency
+            if count * 100 >= total * percent:
+                return value
+        return 255
+
+    low, median, high = (percentile(p) for p in (5, 50, 95))
+    if high - low < 8 or not (high < 160 or (median < 96 and high < 220)):
+        return None
+    return [round(255 * (value / 255) ** 0.65) for value in range(256)]
+
+
 def clean_photo(gray):
-    """Stretch contrast and sharpen without resizing or cropping."""
+    """Lift dark shadows, stretch contrast and sharpen without moving pixels."""
     from PIL import ImageFilter, ImageOps
 
+    lut = low_light_lut(gray.histogram())
+    if lut is not None:
+        gray = gray.point(lut)
     return ImageOps.autocontrast(gray, cutoff=0.5).filter(
         ImageFilter.UnsharpMask(radius=1.5, percent=120, threshold=3))
 
@@ -336,6 +368,48 @@ def selftest():
     large, pixels = photo((4000, 4000), lambda x, y: 128)
     assert blur_warning(large) == BLUR_WARNING
     assert pixels.reads <= 5 * 40000
+
+    # Normal, dark/dull, messy highlights, incomplete and invalid histograms.
+    def histogram(*pairs):
+        bins = [0] * 256
+        for value, count in pairs:
+            bins[value] = count
+        return bins
+
+    assert low_light_lut(histogram((0, 50), (255, 50))) is None
+    assert low_light_lut([0] * 256) is None
+    for value in (0, 80, 255):
+        assert low_light_lut(histogram((value, 100))) is None
+    assert low_light_lut(histogram((80, 50), (84, 50))) is None
+    dark_hist = histogram((20, 30), (70, 69), (255, 1))
+    lut = low_light_lut(dark_hist)
+    assert lut is not None and lut[0] == 0 and lut[255] == 255
+    assert all(a <= b for a, b in zip(lut, lut[1:]))
+    assert all(value < lut[value] <= 255 for value in range(1, 255))
+    assert low_light_lut(histogram((60, 50), (100, 50))) is not None
+    for invalid in ([], [0] * 255, [-1] + [0] * 255):
+        try:
+            low_light_lut(invalid)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('Expected invalid histogram failure')
+    filters = SimpleNamespace(UnsharpMask=MagicMock(return_value='sharpen'))
+    ops = SimpleNamespace(autocontrast=MagicMock())
+    with patch.dict(sys.modules, {'PIL': SimpleNamespace(
+            ImageFilter=filters, ImageOps=ops)}):
+        gray = MagicMock()
+        gray.histogram.return_value = dark_hist
+        assert clean_photo(gray) is ops.autocontrast.return_value.filter.return_value
+        gray.point.assert_called_once_with(lut)
+        ops.autocontrast.assert_called_once_with(gray.point.return_value, cutoff=0.5)
+        ops.autocontrast.return_value.filter.assert_called_once_with('sharpen')
+        gray.reset_mock()
+        ops.autocontrast.reset_mock()
+        gray.histogram.return_value = histogram((0, 50), (255, 50))
+        clean_photo(gray)
+        gray.point.assert_not_called()
+        ops.autocontrast.assert_called_once_with(gray, cutoff=0.5)
 
     for slope in (-0.05, 0.05):
         points = [(x, base + slope * x) for base in (30, 65, 100)
