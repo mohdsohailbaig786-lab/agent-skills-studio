@@ -26,13 +26,13 @@ def demo():
         value = memory.recall('preferences', 'language')
         removed = memory.forget('preferences', 'language')
         return {'recalled': value, 'removed': removed,
-                'after_forget': memory.recall('preferences', 'language')}
+                'after_forget': memory.recall('preferences')}
 
 
 def selftest():
     result = demo()
     assert result['recalled'] == 'Hindi'
-    assert result['removed'] and result['after_forget'] is None
+    assert result['removed'] and result['after_forget'] == {}
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / 'broken.json'
         path.write_text('{broken', encoding='utf-8')
@@ -57,4 +57,4 @@ def main():
 
 if __name__ == '__main__':
     main()
-  
+    
