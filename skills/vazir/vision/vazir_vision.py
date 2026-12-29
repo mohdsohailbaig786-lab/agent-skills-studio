@@ -1,16 +1,20 @@
-"""Vazir Vision v1: offline OCR for a single scanned page or image.
+"""Vazir Vision v2: offline OCR for a single scanned page or image.
 
-Usage: python3 vazir_vision.py page.png [--lang eng]
+
+Usage: python3 vazir_vision.py page.png [--lang eng|hin|urd|eng+hin+urd]
 Tests: python3 vazir_vision.py --test (standard library only).
 Input: local PNG, JPEG or single-frame TIFF; max 20 MiB and 16 MP.
-Output: JSON with dimensions, text, ordered lines, word boxes and confidence.
+Output: JSON with dimensions, text, lines, word boxes and confidence, plus
+block/paragraph layout in Tesseract reading order. Install local hin and urd
+traineddata for Hindi and Urdu; hi and ur are accepted aliases.
 Boxes are [x, y, width, height] in pixels after EXIF orientation correction.
 Runtime needs local Pillow, Tesseract 5 and the selected language data.
 No network, credentials or paid API. No input or OCR text is written to disk.
 Blank OCR is successful with a warning. Invalid input or unavailable OCR
 returns a JSON error and exits 2. PDF, handwriting and complex layouts are
-outside v1; rasterize PDF pages locally before use.
+outside this module; rasterize PDF pages locally before use.
 """
+
 
 import argparse
 import csv
@@ -19,16 +23,22 @@ import json
 import re
 import subprocess
 import sys
+import unicodedata
 from pathlib import Path
 from unittest.mock import patch
+
 
 MAX_BYTES = 20 * 1024**2
 MAX_PIXELS = 16_000_000
 FIELDS = 'level page_num block_num par_num line_num word_num left top width height conf text'.split()
 
 
+
+
 class VisionError(Exception):
     """Expected input or OCR failure."""
+
+
 
 
 def prepare(path):
@@ -56,6 +66,34 @@ def prepare(path):
             return output.getvalue(), bg.size
     except (OSError, ValueError, SyntaxError, Image.DecompressionBombError) as exc:
         raise VisionError('Cannot decode local image') from exc
+
+
+
+
+def layout_regions(lines):
+    """Group contiguous lines by OCR hierarchy without reordering RTL text."""
+    blocks = []
+    for index, line in enumerate(lines):
+        block_id, para_id = line['id'][:2], line['id'][:3]
+        if not blocks or blocks[-1]['id'] != block_id:
+            blocks.append({'id': block_id, 'paragraphs': [], 'line_indices': []})
+        block = blocks[-1]
+        paragraphs = block['paragraphs']
+        if not paragraphs or paragraphs[-1]['id'] != para_id:
+            paragraphs.append({'id': para_id, 'line_indices': []})
+        paragraphs[-1]['line_indices'].append(index)
+        block['line_indices'].append(index)
+    for block in blocks:
+        for region in [block, *block['paragraphs']]:
+            members = [lines[i] for i in region['line_indices']]
+            boxes = [line['box'] for line in members]
+            x, y = min(b[0] for b in boxes), min(b[1] for b in boxes)
+            region['box'] = [x, y, max(b[0]+b[2] for b in boxes)-x,
+                             max(b[1]+b[3] for b in boxes)-y]
+            direction = next((d for line in members for ch in line['text']
+                              if (d := unicodedata.bidirectional(ch)) in ('L', 'R', 'AL')), None)
+            region['direction'] = {'L': 'ltr', 'R': 'rtl', 'AL': 'rtl'}.get(direction)
+    return blocks
 
 
 def parse_layout(tsv, width, height):
@@ -93,13 +131,17 @@ def parse_layout(tsv, width, height):
     if not result:
         warnings.append('No text recognized')
     return {'schema_version': 1, 'width': width, 'height': height,
-            'text': '\n'.join(line['text'] for line in result), 'lines': result, 'warnings': warnings}
+            'text': '\n'.join(line['text'] for line in result), 'lines': result, 'warnings': warnings, 'blocks': layout_regions(result)}
+
+
 
 
 def analyze(path, lang='eng'):
     """Recognize a local page using a bounded, shell-free subprocess."""
     if not re.fullmatch(r'[a-zA-Z0-9_]{1,24}(?:\+[a-zA-Z0-9_]{1,24}){0,3}', lang):
         raise VisionError('Invalid OCR language code')
+    aliases = {'hi': 'hin', 'ur': 'urd'}
+    lang = '+'.join(aliases.get(code.lower(), code) for code in lang.split('+'))
     png, size = prepare(path)
     try:
         proc = subprocess.run(['tesseract', 'stdin', 'stdout', '-l', lang, '--psm', '3', 'tsv'],
@@ -116,6 +158,8 @@ def analyze(path, lang='eng'):
         raise VisionError('OCR output is not UTF-8') from exc
 
 
+
+
 def selftest():
     """Exercise normal, messy, incomplete and failure cases without OCR dependencies."""
     header = '\t'.join(FIELDS) + '\n'
@@ -130,6 +174,18 @@ def selftest():
         assert result['lines'][0]['box'] == [1,2,11,3]
         assert result['lines'][0]['words'][0]['confidence'] == 95.2
         assert run.call_args.kwargs['timeout'] == 30
+        assert result['schema_version'] == 1
+        assert result['blocks'][0]['box'] == [1,2,11,9]
+        assert result['blocks'][0]['paragraphs'][0]['line_indices'] == [0, 1]
+        mixed = (header + first.replace('Hello', 'سلام')
+                 + second.replace('world', 'دنیا')
+                 + third.replace('5\t1\t1\t1\t2', '5\t1\t2\t1\t2').replace('Next', 'नमस्ते'))
+        run.return_value = subprocess.CompletedProcess([], 0, mixed.encode('utf-8'))
+        multilingual = analyze('unused.png', 'eng+hi+ur')
+        assert run.call_args.args[0][4] == 'eng+hin+urd'
+        assert multilingual['text'] == 'سلام دنیا\nनमस्ते'
+        assert [b['direction'] for b in multilingual['blocks']] == ['rtl', 'ltr']
+        assert multilingual['blocks'][1]['paragraphs'][0]['line_indices'] == [1]
         for failure in (FileNotFoundError(), subprocess.TimeoutExpired('tesseract', 30),
                         subprocess.CalledProcessError(1, 'tesseract')):
             run.side_effect = failure
@@ -142,12 +198,16 @@ def selftest():
     print('Vazir Vision selftest PASS (mocked OCR)')
 
 
+
+
 def expect_error(func):
     try:
         func()
     except VisionError:
         return
     raise AssertionError('Expected VisionError')
+
+
 
 
 def main():
@@ -167,6 +227,8 @@ def main():
     except VisionError as exc:
         print(json.dumps({'error': str(exc)}), file=sys.stderr)
         return 2
+
+
 
 
 if __name__ == '__main__':
