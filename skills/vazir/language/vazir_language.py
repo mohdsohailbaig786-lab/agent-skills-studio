@@ -27,6 +27,9 @@ heuristic, not calibrated; unknown/ambiguous input returns unknown/0.0.
 Urdu-script identifies Arabic-script text, not Urdu versus Arabic/Persian.
 Roman Urdu/Hindi are grouped; short, mixed or unseen vocabulary is unreliable.
 Default detect_language(text) and analyze retain their legacy string hints.
+V15 adds opt-in expand(text) and CLI expand TEXT: u -> you, plz/pls ->
+please, thx -> thanks. Conservative whole-token English chat only; see
+expand's docstring for language/reference abstention and ambiguity limits.
 V14 adds opt-in shorten(text) and CLI shorten TEXT: conservative English
 filler removal; see its docstring for allowlist and abstention limits.
 Roman Urdu/Urdu is not translated; previous APIs/routes remain unchanged.
@@ -75,6 +78,55 @@ from collections import Counter
 import json
 import re
 import unicodedata as ud
+
+
+def expand(text):
+    """Expand four English chat tokens: u/you, plz/please, pls/please, thx/thanks.
+
+    Example: expand('u, plz reply; thx!') == 'you, please reply; thanks!'.
+    CLI: expand TEXT emits a JSON string. Offline, stdlib-only and opt-in;
+    analyze() and Vazir's language route never apply this transformation.
+    Empty/unknown/incomplete tokens stay as supplied; non-str raises TypeError.
+    Whole tokens only; lower/title/upper case and spacing are preserved.
+    Ambiguous r/ur/b4/etc. are deliberately not guessed. Non-ASCII letters or
+    marks (including Urdu), known Roman Urdu cues, and code/link-like input
+    cause whole-input abstention. Emoji and ordinary punctuation stay intact.
+    Roman Urdu detection is a conservative cue heuristic, not language proof;
+    unknown code-switching and the English-chat sense of 'u' remain ambiguous.
+    No translation, grammar rewriting or automatic cleanup is attempted.
+    """
+    if not isinstance(text, str):
+        raise TypeError('text must be a string')
+    if any(not c.isascii() and ud.category(c)[0] in 'LM' for c in text):
+        return text
+    # Leave references, quoted text, identifiers and code-like input untouched.
+    if re.search(r"[\"'@/\\_`{}<>=]|https?:|www\.", text):
+        return text
+    words = set(re.findall(r'[a-z]+', text.lower()))
+    words.update(tokens(normalize_roman(text)))
+    roman = set(ROMAN_URDU) - {'please', 'do', 'band', 'par'}
+    roman |= set('kya kia mera meri mere hum ham aaj kal bohat bahut shukriya salam salaam dost chahiye nahi nahin nhi nai ap mujhay mujhy kr kro hn hy han acha achha theek thik'.split())
+    if words & roman:
+        return text
+    replacements = {'u': 'you', 'plz': 'please', 'pls': 'please', 'thx': 'thanks'}
+
+    def replace(match):
+        word = match[0]
+        full = replacements.get(word.lower())
+        if full is None:
+            return word
+        if word.islower():
+            return full
+        if word.isupper():
+            return full.upper()
+        if word.istitle():
+            return full.capitalize()
+        return word
+
+    # Preserve domain references, but allow sentence-final punctuation.
+    if re.search(r'(?:[\w-]+\.)+[A-Za-z]{2,}', text):
+        return text
+    return re.sub(r'(?<![\w-])[A-Za-z]+(?![\w-])', replace, text)
 
 
 def shorten(text):
@@ -747,6 +799,46 @@ def search(query, documents):
 
 
 def selftest():
+    # V15: normal, messy, incomplete, abstention and failure paths.
+    expand_cases = (
+        ('u plz thx', 'you please thanks'),
+        ('pls help u', 'please help you'),
+        ('Plz reply, thx.', 'Please reply, thanks.'),
+        ('mai u plz', 'mai u plz'),
+        ('  U,\tPLZ reply; Thx!\n', '  YOU,\tPLEASE reply; Thanks!\n'),
+        ('plz help u! 🙂', 'please help you! 🙂'),
+        ('', ''), ('  \t\n', '  \t\n'), ('pl th...', 'pl th...'),
+        ('r ur b4 idk', 'r ur b4 idk'), ('pLz tHx', 'pLz tHx'),
+        ('supply thxful u2 plz123', 'supply thxful u2 plz123'),
+        ('u-turn thx.invalid plz.txt', 'u-turn thx.invalid plz.txt'),
+        ('user_u u', 'user_u u'), ('u = 1', 'u = 1'),
+        ('https://example.invalid/u plz', 'https://example.invalid/u plz'),
+        ('u@example.invalid thx', 'u@example.invalid thx'),
+        ('/tmp/u plz', '/tmp/u plz'), ('"u" plz', '"u" plz'),
+        ('kya u kal aao plz', 'kya u kal aao plz'),
+        ('plz mujhy batao thx', 'plz mujhy batao thx'),
+        ('plz آپ کیسے ہیں thx', 'plz آپ کیسے ہیں thx'),
+        ('नमस्ते u', 'नमस्ते u'), ('é u', 'é u'),
+    )
+    preserved = (analyze, transliterate, romanize, detect_intent,
+                 detect_sentiment, sentiment_score, detect_language,
+                 clean_text, redact, tone_check, fix_typos, simplify, shorten)
+    for text, expected in expand_cases:
+        before = [fn(text) for fn in preserved]
+        template_before = fill_template('Hi {name}', {'name': text})
+        assert expand(text) == expected, (text, expand(text))
+        assert expand(expected) == expected
+        assert [fn(text) for fn in preserved] == before
+        assert fill_template('Hi {name}', {'name': text}) == template_before
+        assert 'expand' not in analyze(text)
+    for bad in (None, 1, True, 1.5, b'u', [], {}):
+        try:
+            expand(bad)
+        except TypeError:
+            pass
+        else:
+            raise AssertionError('expand must reject non-strings')
+
     # V14: opt-in shortening, normal/messy/incomplete and failure paths.
     shorten_cases = (
         ('Basically, we need this in order to save time.', 'we need this to save time.'),
@@ -1164,7 +1256,7 @@ def selftest():
                 raise AssertionError('invalid V2 input did not fail')
     import contextlib
     import io
-    for args in (['simplify'], ['simplify', 'a', 'b'], ['fix-typos'], ['fix-typos', 'a', 'b'], ['fill-template'], ['fill-template', '{name}', '{}'], ['fill-template', '{name', '{}'], ['fill-template', 'x', '[]'], ['fill-template', 'x', 'bad json'], [], ['romanize'], ['romanize', 'a', 'b'], ['intent'], ['transliterate'], ['sentiment'], ['sentiment', 'a', 'b'], ['unknown'], ['redact'], ['redact', 'a', 'b'], ['tone-check'], ['tone-check', 'a', 'b']):
+    for args in (['expand'], ['expand', 'a', 'b'], ['simplify'], ['simplify', 'a', 'b'], ['fix-typos'], ['fix-typos', 'a', 'b'], ['fill-template'], ['fill-template', '{name}', '{}'], ['fill-template', '{name', '{}'], ['fill-template', 'x', '[]'], ['fill-template', 'x', 'bad json'], [], ['romanize'], ['romanize', 'a', 'b'], ['intent'], ['transliterate'], ['sentiment'], ['sentiment', 'a', 'b'], ['unknown'], ['redact'], ['redact', 'a', 'b'], ['tone-check'], ['tone-check', 'a', 'b']):
         with contextlib.redirect_stderr(io.StringIO()):
             try:
                 main(args)
@@ -1172,7 +1264,9 @@ def selftest():
                 assert exc.code != 0
             else:
                 raise AssertionError('invalid CLI did not fail')
-    for args, expected in ((['shorten', 'Basically, we need this file.'], 'we need this file.'),
+    for args, expected in ((['expand', 'u plz thx'], 'you please thanks'),
+                           (['expand', ''], ''),
+                           (['shorten', 'Basically, we need this file.'], 'we need this file.'),
                            (['shorten', ''], ''),
                            (['simplify', 'Utilize this purchase'], 'Use this buy'),
                            (['simplify', ''], ''),
@@ -1195,14 +1289,14 @@ def selftest():
             main(args)
         assert json.loads(output.getvalue()) == expected
     assert analyze('achha')['sentiment'] == 'positive'
-    print('Vazir language v14 selftests PASS')
+    print('Vazir language v15 selftests PASS')
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--test', action='store_true')
     sub = parser.add_subparsers(dest='command')
-    for name in ('analyze', 'romanize', 'transliterate', 'intent', 'sentiment', 'detect-language', 'redact', 'tone-check', 'fix-typos', 'simplify', 'shorten'):
+    for name in ('analyze', 'romanize', 'transliterate', 'intent', 'sentiment', 'detect-language', 'redact', 'tone-check', 'fix-typos', 'simplify', 'shorten', 'expand'):
         sub.add_parser(name).add_argument('text')
     fill = sub.add_parser('fill-template')
     fill.add_argument('template')
@@ -1231,6 +1325,8 @@ def main(argv=None):
         result = detect_sentiment(args.text)
     elif args.command == 'detect-language':
         result = detect_language(args.text, with_confidence=True)
+    elif args.command == 'expand':
+        result = expand(args.text)
     elif args.command == 'shorten':
         result = shorten(args.text)
     elif args.command == 'simplify':
