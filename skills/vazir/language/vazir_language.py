@@ -27,6 +27,10 @@ heuristic, not calibrated; unknown/ambiguous input returns unknown/0.0.
 Urdu-script identifies Arabic-script text, not Urdu versus Arabic/Persian.
 Roman Urdu/Hindi are grouped; short, mixed or unseen vocabulary is unreliable.
 Default detect_language(text) and analyze retain their legacy string hints.
+V10 adds opt-in tone_check(text) and CLI tone-check "aap kripya":
+formal/casual/neutral, using address, slang, emoji and chat Hinglish cues.
+Ties/unknown/empty input are neutral; not a politeness or intent judgment.
+Existing analyze output, commands and Vazir integration remain unchanged.
 V9 adds opt-in redact(text) and CLI redact: sensitive email/URL/number spans
 become [REDACTED]. Unicode digits work in Hindi/Urdu/English text; this is a
 heuristic, not guaranteed anonymization. No legacy API applies it implicitly.
@@ -51,6 +55,42 @@ from collections import Counter
 import json
 import re
 import unicodedata as ud
+
+
+def tone_check(text):
+    """Return 'formal', 'casual' or 'neutral' from explicit register cues.
+
+    Offline lexical heuristic, not a politeness judgment or language detector.
+    Whole-word aap/tum equivalents (Roman, Hindi, Urdu) count two votes;
+    honorific requests, slang and chat-style Hinglish count one. Any emoji
+    contributes one casual vote (not one per code point). Higher score wins;
+    ties, empty and cue-free/incomplete input are neutral. Ordinary Hinglish
+    words such as hai/kya alone do not imply casual tone. Non-str: TypeError.
+    Example: tone_check('Aap kripya bhejiye') == 'formal'.
+    analyze(), all legacy APIs and Vazir routing are deliberately unchanged.
+    """
+    if not isinstance(text, str):
+        raise TypeError('text must be a string')
+    words = tokens(normalize_roman(text))
+    formal_address = {'aap', 'आप', 'آپ'}
+    casual_address = {'tum', 'tu', 'तुम', 'तू', 'تم', 'تو'}
+    polite = {'kripya', 'kripaya', 'kijiye', 'kariye', 'bataye', 'bhejiye',
+              'ji', 'sir', 'madam', 'regards', 'sincerely', 'kindly',
+              'कृपया', 'कीजिए', 'बताइए', 'जी', 'براہ', 'فرمائیں', 'کیجیے', 'جناب'}
+    chat = {'yaar', 'yar', 'bro', 'dude', 'lol', 'lmao', 'haha', 'hey',
+            'arre', 'arey', 'mast', 'bindaas', 'bindass', 'jugaad', 'chill',
+            'btw', 'idk', 'thx', 'cya',
+            'यार', 'अरे', 'मस्त', 'یار', 'ارے'}
+    # Keep raw chat abbreviations: normalize_roman maps plz to please.
+    raw_words = tokens(text)
+    formal = sum(2 if w in formal_address else int(w in polite) for w in words)
+    casual = sum(2 if w in casual_address else int(w in chat) for w in words)
+    casual += sum(w in {'plz', 'pls'} for w in raw_words)
+    emoji = re.search(
+        r'[#*0-9]\ufe0f?\u20e3|[\U0001f000-\U0001faff\u2600-\u27bf'
+        r'\u2b50\u2b55\u3030\u303d\u3297\u3299]', text)
+    casual += int(emoji is not None)
+    return 'formal' if formal > casual else 'casual' if casual > formal else 'neutral'
 
 
 def redact(text):
@@ -538,6 +578,39 @@ def search(query, documents):
 
 
 def selftest():
+    # V10: normal, messy, incomplete, mixed, Unicode and failure cases.
+    tone_cases = (
+        ('Aap kripya bhejiye', 'formal'), ('tum kal aana', 'casual'),
+        ('AAP, kindly reply.', 'formal'), ('  TuM!! yaar 😂 ', 'casual'),
+        ('आप कृपया बताइए', 'formal'), ('آپ کیجیے', 'formal'),
+        ('तुम यार', 'casual'), ('تم یار', 'casual'),
+        ('aap tum', 'neutral'), ('aap bro 😂', 'neutral'),
+        ('aap 🙂', 'formal'), ('aap 🙂🙂🙂', 'formal'),
+        ('hello 👩🏽‍💻', 'casual'), ('❤️', 'casual'), ('🇮🇳', 'casual'),
+        ('1️⃣', 'casual'), ('  PLZ\tfile bhejo...', 'casual'),
+        ('pls', 'casual'), ('mast jugaad bro', 'casual'),
+        ('', 'neutral'), ('  \t\n', 'neutral'), ('...', 'neutral'),
+        ('123', 'neutral'), ('mujhe...', 'neutral'), ('aa...', 'neutral'),
+        ('kya hai', 'neutral'), ('中文', 'neutral'),
+        ('aapka tumhara broccoli lolly', 'neutral'),
+        ('ＡＡＰ kindly', 'formal'),
+    )
+    legacy_functions = (analyze, transliterate, romanize, detect_intent,
+                        detect_sentiment, sentiment_score, detect_language,
+                        clean_text, redact)
+    for text, expected in tone_cases:
+        before = [fn(text) for fn in legacy_functions]
+        assert tone_check(text) == expected, (text, tone_check(text))
+        assert [fn(text) for fn in legacy_functions] == before
+        assert 'tone' not in analyze(text)
+    for bad in (None, 1, 1.5, True, b'aap', [], {}):
+        try:
+            tone_check(bad)
+        except TypeError:
+            pass
+        else:
+            raise AssertionError('tone_check must reject non-strings')
+
     # V9: synthetic data only; normal, messy, incomplete and failure paths.
     cases = (
         ('Call +91 98765-43210!', 'Call [REDACTED]!'),
@@ -783,7 +856,7 @@ def selftest():
                 raise AssertionError('invalid V2 input did not fail')
     import contextlib
     import io
-    for args in ([], ['romanize'], ['romanize', 'a', 'b'], ['intent'], ['transliterate'], ['sentiment'], ['sentiment', 'a', 'b'], ['unknown'], ['redact'], ['redact', 'a', 'b']):
+    for args in ([], ['romanize'], ['romanize', 'a', 'b'], ['intent'], ['transliterate'], ['sentiment'], ['sentiment', 'a', 'b'], ['unknown'], ['redact'], ['redact', 'a', 'b'], ['tone-check'], ['tone-check', 'a', 'b']):
         with contextlib.redirect_stderr(io.StringIO()):
             try:
                 main(args)
@@ -791,7 +864,10 @@ def selftest():
                 assert exc.code != 0
             else:
                 raise AssertionError('invalid CLI did not fail')
-    for args, expected in ((['redact', 'a@example.invalid'], '[REDACTED]'),
+    for args, expected in ((['tone-check', 'aap'], 'formal'),
+                           (['tone-check', 'bro 😂'], 'casual'),
+                           (['tone-check', ''], 'neutral'),
+                           (['redact', 'a@example.invalid'], '[REDACTED]'),
                            (['romanize', 'کھانا'], 'khana'),
                            (['transliterate', 'salam'], 'سلام'),
                            (['intent', 'Kya?'], 'sawal'),
@@ -804,14 +880,14 @@ def selftest():
             main(args)
         assert json.loads(output.getvalue()) == expected
     assert analyze('achha')['sentiment'] == 'positive'
-    print('Vazir language v9 selftests PASS')
+    print('Vazir language v10 selftests PASS')
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--test', action='store_true')
     sub = parser.add_subparsers(dest='command')
-    for name in ('analyze', 'romanize', 'transliterate', 'intent', 'sentiment', 'detect-language', 'redact'):
+    for name in ('analyze', 'romanize', 'transliterate', 'intent', 'sentiment', 'detect-language', 'redact', 'tone-check'):
         sub.add_parser(name).add_argument('text')
     find = sub.add_parser('search')
     find.add_argument('query')
@@ -832,6 +908,8 @@ def main(argv=None):
         result = detect_sentiment(args.text)
     elif args.command == 'detect-language':
         result = detect_language(args.text, with_confidence=True)
+    elif args.command == 'tone-check':
+        result = tone_check(args.text)
     elif args.command == 'redact':
         result = redact(args.text)
     elif args.command == 'intent':
