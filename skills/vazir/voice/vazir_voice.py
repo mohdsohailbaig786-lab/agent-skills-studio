@@ -11,6 +11,16 @@
   python3 vazir_voice.py --test
 
 
+v6 adds line voices: wav "[narrator] Hello!\n[budha] Namaste!\n[bachcha] Hi!" story.wav.
+Use actual newlines between lines. Labels are case-insensitive; blank lines are
+ignored, untagged lines use narrator. Unknown/incomplete/empty labels fail.
+Presets: narrator pitch 50/normal, budha 30/slow, bachcha 75/fast.
+Non-normal --speed overrides preset speed for all lines. Pitch uses eSpeak -p
+or tone frequency scaling; these are stylized cues, not cloned voices.
+No new CLI options or dependencies; tagged text also works through Vazir's
+existing voice text/path route. Unmarked text and tokenize stay unchanged.
+Mixed engine/fallback formats rerender the complete story as tones.
+
 v5 adds punctuation pauses and slow/normal/fast speed control.
 Use wav TEXT PATH --speed slow (also normal/fast); Python synthesize/write_wav
 accept keyword-only speed, default normal. Invalid speed raises ValueError.
@@ -338,12 +348,118 @@ def _prosody_selftest():
     print('vazir_voice v5: PASS (pauses, speed, messy, incomplete, failures, speech fallback)')
 
 
-def synthesize(text, *, voice=None, speed='normal'):
+# v6: line-oriented character presets; no speaker cloning or network.
+_CHARACTERS = {'narrator': (50, 'normal'), 'budha': (30, 'slow'),
+               'bachcha': (75, 'fast')}
+
+
+def _story_lines(text, voice):
+    text = _normalize(text)
+    lines = []
+    for line in text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        character = 'narrator'
+        if line.startswith('['):
+            match = re.fullmatch(r'\[([a-z]+)\]\s*(.+)', line)
+            if match is None or match[1] not in _CHARACTERS:
+                raise ValueError('expected [narrator], [budha], or [bachcha] and text')
+            character, line = match.groups()
+        line = expand_numbers(line, voice)
+        tokenize(line)  # validate every line before starting an engine
+        lines.append((character, line))
+    if not lines:
+        raise ValueError('empty story')
+    if sum(len(line) for _, line in lines) > LIMIT:
+        raise ValueError('expanded story exceeds 1,000 characters')
+    return lines
+
+
+def _story(text, voice, speed):
+    lines = _story_lines(text, voice)
+
+    def render(selected_voice):
+        parts, format_ = [], None
+        for character, line in lines:
+            pitch, preset_speed = _CHARACTERS[character]
+            data = synthesize(line, voice=selected_voice,
+                              speed=preset_speed if speed == 'normal' else speed,
+                              _pitch=pitch, _lines=False)
+            with wave.open(io.BytesIO(data), 'rb') as wav:
+                current = (wav.getnchannels(), wav.getsampwidth(), wav.getframerate())
+                if format_ is not None and current != format_:
+                    return None
+                format_ = current
+                parts.append(wav.readframes(wav.getnframes()))
+        output = io.BytesIO()
+        with wave.open(output, 'wb') as wav:
+            wav.setparams((*format_, 0, 'NONE', 'not compressed'))
+            wav.writeframes(b''.join(parts))
+        return output.getvalue()
+
+    # Mixed speech/fallback sample rates must never be joined incorrectly.
+    data = render(voice)
+    return data if data is not None else render(None)
+
+
+def _character_selftest():
+    from tempfile import TemporaryDirectory
+    from unittest.mock import patch
+
+    def frames(data):
+        with wave.open(io.BytesIO(data), 'rb') as wav:
+            return wav.getnframes()
+
+    text = '[narrator] Hello!\n[budha] Hello!\n[bachcha] Hello!'
+    data = synthesize(text)
+    assert data == synthesize(text)
+    pieces = [synthesize('hello!', speed=s, _pitch=p)
+              for p, s in _CHARACTERS.values()]
+    assert frames(data) == sum(frames(p) for p in pieces)
+    assert frames(pieces[1]) > frames(pieces[0]) > frames(pieces[2])
+    assert synthesize('hello', _pitch=30) != synthesize('hello', _pitch=75)
+    assert _story_lines(' \n [BUDHA] 15! \n\nhello ', 'hi') == [
+        ('budha', 'pandrah!'), ('narrator', 'hello')]
+    for bad in ('[budha]', '[budha', '[unknown] hello', '[bachcha] ???',
+                '[budha] 2026-12-', '[narrator] ' + 'a' * LIMIT):
+        try:
+            synthesize(bad)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('expected story rejection')
+    with patch.object(shutil, 'which', return_value=None):
+        assert synthesize(text, voice='auto') == data
+    with patch.object(shutil, 'which', return_value='/mock/espeak-ng'), patch.object(subprocess, 'run') as run:
+        run.return_value.stdout = synthesize('hello')
+        synthesize(text, voice='en')
+        commands = [call.args[0] for call in run.call_args_list]
+        assert [c[c.index('-p') + 1] for c in commands] == ['50', '30', '75']
+        assert [c[c.index('-s') + 1] for c in commands] == ['175', '120', '240']
+        run.side_effect = subprocess.TimeoutExpired('espeak-ng', 15)
+        assert synthesize(text, voice='en') == data
+    with TemporaryDirectory() as directory:
+        path = Path(directory) / 'story.wav'
+        write_wav(text, path)
+        assert path.read_bytes() == data
+        try:
+            write_wav(text, path)
+        except FileExistsError:
+            pass
+        else:
+            raise AssertionError('overwrote story')
+    print('vazir_voice v6: PASS (characters, pitch, speed, messy, incomplete, failures, fallback)')
+
+
+def synthesize(text, *, voice=None, speed='normal', _pitch=None, _lines=True):
     rate = _speed_value(speed)
     """Return WAV bytes without touching disk; invalid input fails before rendering."""
+    if _lines and isinstance(text, str) and any(line.lstrip().startswith('[') for line in text.splitlines()):
+        return _story(text, voice, speed)
     text = expand_numbers(text, voice)
     if voice is not None:
-        speech = _speech(text, voice, speed=speed)
+        speech = _speech(text, voice, speed=speed, pitch=_pitch)
         if speech is not None:
             return speech
         text = _normalize(text).translate(URDU_CUES)
@@ -359,6 +475,8 @@ def synthesize(text, *, voice=None, speed='normal'):
         voiced = token in {'a', 'aa', 'i', 'ee', 'u', 'oo', 'e', 'ai', 'o', 'au', 'ri', 'uh'}
         length = round((1120 if voiced else 640) * 175 / rate)
         frequency = 180 + sum((i + 1) * ord(c) for i, c in enumerate(token)) % 380
+        if _pitch is not None:
+            frequency *= 2 ** ((_pitch - 50) / 50)
         signal = bytearray(2 * length)
         for j in range(length):
             phase = math.tau * frequency * j / RATE
@@ -375,7 +493,7 @@ def synthesize(text, *, voice=None, speed='normal'):
 
 
 
-def _speech(text, voice, *, speed='normal'):
+def _speech(text, voice, *, speed='normal', pitch=None):
     rate = _speed_value(speed)
     text = _normalize(text)
     if voice not in ('auto', 'hi', 'ur', 'en'):
@@ -395,7 +513,8 @@ def _speech(text, voice, *, speed='normal'):
     try:
         result = subprocess.run(
             [engine, '-v', voice, '--stdout', '--stdin'] +
-            ([] if speed == 'normal' else ['-s', str(rate)]),
+            ([] if speed == 'normal' and pitch is None else ['-s', str(rate)]) +
+            ([] if pitch is None else ['-p', str(pitch)]),
             input=text.encode('utf-8'), stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL, check=True, timeout=15,
         )
@@ -662,6 +781,7 @@ def selftest():
         else:
             raise AssertionError('overwrote existing output')
         assert path.read_bytes() == data
+    _character_selftest()
     _prosody_selftest()
     _text_selftest()
     _wav_selftest()
