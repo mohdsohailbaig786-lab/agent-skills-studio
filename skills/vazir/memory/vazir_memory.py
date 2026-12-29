@@ -21,7 +21,7 @@ V4: save(..., importance=1) accepts an integer from 1 (default) to 5.
 Recall/filter searches return key/value mappings ordered by descending importance
 within each category; equal scores retain insertion order. Exact-key recall and
 the grouped category order are unchanged. Legacy records have importance 1.
-Replacing without importance resets to 1. Snapshots retain importance metadata;
+V8 merges retain the maximum existing importance. Snapshots retain importance metadata;
 forget and expiry remove it. Invalid scores are rejected without modifying data.
 V5: stats() returns total live records, per-category counts, normalized tag
 record counts, importance counts for scores 1..5, and expired records pruned by
@@ -34,6 +34,13 @@ Pins survive restart, replacement and snapshots, and prevent expiry pruning.
 Unpinning restores the original expiry (pruned on the next operation). Explicit
 forget still deletes pins. Missing/expired keys raise KeyError; pinned must be
 a bool. Example: m.pin('tasks', 'release'). No background work or network.
+V8: save merges same-category keys or exact JSON values, retaining the requested
+key/latest value and save expiry; normalized tags are unioned, importance is the
+maximum and pins survive. Other categories and archives remain independent.
+dedupe(category=None) cleans imported/legacy live duplicates, retaining the first
+key, merged metadata and the latest expiry (indefinite wins); returns removed count.
+JSON object key order is ignored, but types/case/whitespace/list order are not.
+Tag unions above 32 fail without truncation. No fuzzy matching or aliases.
 V7: archive(category, key) moves one live record into the separate _archive
 store inside the same JSON file; unarchive(category, key) restores it. Both
 return None, raise KeyError when missing, and commit value and all metadata in
@@ -250,6 +257,57 @@ class Memory:
         if category not in CATEGORIES:
             raise ValueError('Expected preferences, conversations or tasks')
 
+    @staticmethod
+    def _value_token(value):
+        # JSON types remain distinct (not Python's True == 1); object order does not.
+        return json.dumps(value, ensure_ascii=False, sort_keys=True,
+                          separators=(',', ':'), allow_nan=False)
+
+    @staticmethod
+    def _merge_metadata(data, category, target, sources, *, labels=(), score=1):
+        labels = list(labels)
+        pinned = False
+        for key in sources:
+            for tag in data.get('_tags', {}).get(category, {}).get(key, []):
+                if tag not in labels:
+                    labels.append(tag)
+            score = max(score, data.get('_importance', {}).get(category, {}).get(key, 1))
+            pinned = pinned or data.get('_pinned', {}).get(category, {}).get(key, False)
+        # Fail closed instead of truncating tags when their union exceeds the limit.
+        Memory._set_tags(data, category, target, _tags(labels))
+        Memory._set_metadata(data, '_importance', category, target,
+                             score if score != 1 else None)
+        Memory._set_metadata(data, '_pinned', category, target, True if pinned else None)
+
+    def dedupe(self, category=None):
+        """Merge equal live values per category; return the number removed.
+
+        The first inserted key survives. Archives are deliberately untouched.
+        Expiry is the latest deadline, or indefinite if any member is indefinite.
+        """
+        if category is not None:
+            self._category(category)
+        data = self._read()
+        removed = 0
+        for cat in (CATEGORIES if category is None else (category,)):
+            groups = {}
+            for key, value in data[cat].items():
+                groups.setdefault(self._value_token(value), []).append(key)
+            for keys in groups.values():
+                if len(keys) < 2:
+                    continue
+                target = keys[0]
+                deadlines = [data.get('_expires', {}).get(cat, {}).get(k) for k in keys]
+                deadline = None if None in deadlines else max(deadlines)
+                self._merge_metadata(data, cat, target, keys)
+                self._set_metadata(data, '_expires', cat, target, deadline)
+                for key in keys[1:]:
+                    self._drop(data, cat, key)
+                    removed += 1
+        if removed:
+            self._write(data)
+        return removed
+
     def save(self, category, key, value, *, tags=(), expires_in=None, importance=1):
         self._category(category)
         _validate_key(key)
@@ -273,11 +331,16 @@ class Memory:
             if not math.isfinite(deadline) or deadline <= 0:
                 raise ValueError('Expiry timestamp out of range')
         data = self._read()
+        token = self._value_token(normalized)
+        sources = [name for name, saved in data[category].items()
+                   if name == key or self._value_token(saved) == token]
+        # Preserve save's requested key and latest value/expiry contract.
         data[category][key] = normalized
-        self._set_tags(data, category, key, labels)
+        self._merge_metadata(data, category, key, sources, labels=labels, score=importance)
         self._set_metadata(data, '_expires', category, key, deadline)
-        self._set_metadata(data, '_importance', category, key,
-                           importance if importance != 1 else None)
+        for name in sources:
+            if name != key:
+                self._drop(data, category, name)
         self._write(data)
 
     @staticmethod
@@ -448,6 +511,102 @@ def selftest():
             self.path = Path(directory) / 'memory.json'
             self.memory = Memory(self.path)
 
+        def test_v8_save_merges_key_value_metadata_and_restart(self):
+            self.memory.save('tasks', 'first', {'a': [1, False], 'b': 'हिंदी'},
+                             tags=[' Work '], importance=5)
+            self.memory.pin('tasks', 'first')
+            self.memory.save('tasks', 'second', {'b': 'हिंदी', 'a': [1, False]},
+                             tags=['HOME', 'work'], importance=2)
+            self.assertEqual(self.memory.stats()['total'], 1)
+            self.assertEqual(list(self.memory.recall('tasks')), ['second'])
+            with self.assertRaises(KeyError):
+                self.memory.recall('tasks', 'first')
+            self.memory.save('tasks', 'second', 'latest', tags=['new'])
+            other = Memory(self.path)
+            self.assertEqual(other.recall('tasks', 'second', tags=['home', 'work', 'new']), 'latest')
+            data = json.loads(other.export_json())
+            self.assertEqual(data['_importance']['tasks']['second'], 5)
+            self.assertTrue(data['_pinned']['tasks']['second'])
+            self.assertEqual(other.dedupe(), 0)
+            other.archive('tasks', 'second')
+            other.save('tasks', 'live', 'latest')
+            self.assertEqual(other.dedupe(), 0)
+            other.unarchive('tasks', 'second')
+            self.assertEqual(other.dedupe(), 1)
+            self.assertEqual(other.stats()['total'], 1)
+            self.assertIs(other.forget('tasks', 'live'), True)
+
+        def test_v8_dedupe_import_metadata_expiry_and_scope(self):
+            data = {cat: {} for cat in CATEGORIES}
+            data['tasks'] = {'first': {'b': 2, 'a': 1}, 'second': {'a': 1, 'b': 2},
+                             'third': {'a': 1, 'b': 2}, 'bool': True, 'int': 1,
+                             'float': 1.0, 'text': '1', 'list': [1]}
+            data['preferences'] = {'a': 7, 'b': 7}
+            data['_tags'] = {'tasks': {'first': ['work'], 'second': ['home']}}
+            data['_importance'] = {'tasks': {'second': 5}}
+            data['_pinned'] = {'tasks': {'second': True}}
+            data['_expires'] = {'tasks': {'first': 1010, 'second': 1020, 'third': 1030}}
+            with patch.object(time, 'time', return_value=1000):
+                self.assertEqual(self.memory.import_json(json.dumps(data)), 10)
+                self.assertEqual(self.memory.dedupe('tasks'), 2)
+                snapshot = json.loads(self.memory.export_json())
+                self.assertEqual(snapshot['_expires']['tasks']['first'], 1030)
+                self.assertEqual(snapshot['_tags']['tasks']['first'], ['work', 'home'])
+                self.assertEqual(snapshot['_importance']['tasks']['first'], 5)
+                self.assertTrue(snapshot['_pinned']['tasks']['first'])
+                self.assertEqual(self.memory.dedupe(), 1)
+                self.assertEqual(self.memory.dedupe(), 0)
+                self.assertEqual(self.memory.stats()['total'], 7)
+                other = Memory(self.path.with_name('copy.json'))
+                other.import_json(self.memory.export_json())
+                self.assertEqual(other.export_json(), self.memory.export_json())
+            with patch.object(time, 'time', return_value=1030):
+                self.assertEqual(self.memory.stats()['total'], 7)
+                self.memory.pin('tasks', 'first', False)
+                self.assertEqual(self.memory.stats()['expired'], 1)
+
+        def test_v8_messy_partial_and_failed_merges(self):
+            data = {cat: {} for cat in CATEGORIES}
+            data['tasks'] = {'a': 'same', 'b': 'same'}
+            self.memory.import_json(json.dumps(data))
+            before = self.path.read_bytes()
+            for operation in (lambda: self.memory.dedupe(),
+                              lambda: self.memory.save('tasks', 'c', 'same')):
+                with patch.object(os, 'replace', side_effect=OSError('disk failure')):
+                    with self.assertRaises(OSError):
+                        operation()
+                self.assertEqual(self.path.read_bytes(), before)
+                self.assertEqual(list(self.path.parent.iterdir()), [self.path])
+            with self.assertRaises(ValueError):
+                self.memory.dedupe('unknown')
+            self.assertEqual(self.path.read_bytes(), before)
+            data['_tags'] = {'tasks': {'a': ['a' + str(i) for i in range(32)], 'b': ['extra']}}
+            self.memory.import_json(json.dumps(data))
+            before = self.path.read_bytes()
+            for operation in (lambda: self.memory.dedupe(),
+                              lambda: self.memory.save('tasks', 'a', 'same', tags=['more'])):
+                with self.assertRaises(ValueError):
+                    operation()
+                self.assertEqual(self.path.read_bytes(), before)
+            for raw in (b'{', b'{}', b'{"tasks":', b''):
+                self.path.write_bytes(raw)
+                with self.assertRaises(ValueError):
+                    self.memory.dedupe()
+                self.assertEqual(self.path.read_bytes(), raw)
+
+        def test_v8_indefinite_expired_and_empty(self):
+            self.assertEqual(self.memory.dedupe(), 0)
+            self.assertFalse(self.path.exists())
+            data = {cat: {} for cat in CATEGORIES}
+            data['tasks'] = {'a': 'same', 'b': 'same', 'gone': 'same'}
+            data['_expires'] = {'tasks': {'a': 1010, 'gone': 999}}
+            with patch.object(time, 'time', return_value=1000):
+                self.assertEqual(self.memory.import_json(json.dumps(data)), 2)
+                self.assertEqual(self.memory.dedupe(), 1)
+                self.assertNotIn('_expires', json.loads(self.memory.export_json()))
+            with patch.object(time, 'time', return_value=2000):
+                self.assertEqual(self.memory.recall('tasks'), {'a': 'same'})
+
         def test_v7_archive_normal_messy_restart_and_snapshot(self):
             for cat in CATEGORIES:
                 self.memory.save(cat, ' काम ', {'note': ['Plan', None, True]},
@@ -577,7 +736,7 @@ def selftest():
         def test_v6_pin_rank_filters_restart_and_replacement(self):
             for cat in CATEGORIES:
                 for key, score in [('high', 5), ('first', 1), ('second', 1)]:
-                    self.memory.save(cat, key, 'Plan हिंदी', tags=[' Work '],
+                    self.memory.save(cat, key, 'Plan हिंदी' if key == 'first' else 'Plan ' + key, tags=[' Work '],
                                      importance=score)
                 self.assertIsNone(self.memory.pin(cat, 'first'))
                 self.memory.pin(cat, 'second')
@@ -598,7 +757,7 @@ def selftest():
         def test_v6_pin_expiry_import_stats_and_forget(self):
             with patch.object(time, 'time', return_value=1000):
                 for key in ('keep', 'gone'):
-                    self.memory.save('tasks', key, 'Plan', tags=['work'],
+                    self.memory.save('tasks', key, 'Plan' if key == 'keep' else 'Plan gone', tags=['work'],
                                      importance=4, expires_in=10)
                 self.memory.pin('tasks', 'keep')
                 snapshot = self.memory.export_json()
@@ -681,7 +840,7 @@ def selftest():
         def test_v5_stats_messy_tags_and_roundtrip(self):
             for score in range(1, 6):
                 self.memory.save(CATEGORIES[(score - 1) % 3], str(score),
-                                 [None, {'text': 'Plan'}], importance=score,
+                                 [score, {'text': 'Plan'}], importance=score,
                                  tags=[' Work ', 'WORK', 'हिंदी'])
             before = self.path.read_bytes()
             result = self.memory.stats()
@@ -694,12 +853,12 @@ def selftest():
             other.import_json(self.memory.export_json())
             self.assertEqual(other.stats(), result)
             self.memory.save('preferences', '1', 'replacement')
-            self.assertEqual(self.memory.stats()['tags']['work'], 4)
+            self.assertEqual(self.memory.stats()['tags']['work'], 5)
             self.memory.forget('tasks')
             self.assertEqual(self.memory.stats()['importance'][3], 0)
             self.assertEqual(self.memory.recall('conversations', keyword='plan',
                                               tags=['work']),
-                             {'5': [None, {'text': 'Plan'}], '2': [None, {'text': 'Plan'}]})
+                             {'5': [5, {'text': 'Plan'}], '2': [2, {'text': 'Plan'}]})
 
         def test_v5_stats_expiry_boundary_and_restart(self):
             with patch.object(time, 'time', return_value=1000):
@@ -749,7 +908,7 @@ def selftest():
                 self.memory.save(category, 'high', {'plan': 'हिन्दी'},
                                  tags=[' Work ', 'work'], importance=5)
                 self.memory.save(category, 'tie', 'PLAN', tags=['work'], importance=5)
-                self.memory.save(category, 'middle', 'plan', tags=['home'], importance=3)
+                self.memory.save(category, 'middle', 'plan middle', tags=['home'], importance=3)
             other = Memory(self.path)
             for category in CATEGORIES:
                 self.assertEqual(list(other.recall(category)),
@@ -776,8 +935,8 @@ def selftest():
             self.assertEqual(other.export_json(), snapshot)
             self.assertEqual(list(other.recall('tasks')), ['second', 'first'])
             other.save('tasks', 'second', 3)
-            self.assertNotIn('_importance', json.loads(other.export_json()))
-            self.assertEqual(list(other.recall('tasks')), ['first', 'second'])
+            self.assertEqual(json.loads(other.export_json())['_importance']['tasks']['second'], 4)
+            self.assertEqual(list(other.recall('tasks')), ['second', 'first'])
             other.save('tasks', 'first', 1, importance=2)
             other.save('tasks', 'second', 3, importance=1)
             self.assertEqual(other.recall('tasks', 'second'), 3)
