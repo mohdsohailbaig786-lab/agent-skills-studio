@@ -28,6 +28,35 @@ Each starts with purpose, CLI example, input/output, failure and network documen
 
 Run each: `python3 skills/sitara/<name>.py --test`. For real usage, pass `--data` with the documented JSON object. Missing arguments or malformed data exit 2; failed tests exit nonzero.
 
+
+## Batch 1
+
+- [image_resize](image_resize.py)
+- [image_border](image_border.py)
+- [contact_sheet](contact_sheet.py)
+- [image_convert](image_convert.py)
+- [watermark_overlay](watermark_overlay.py)
+- [svg_badge](svg_badge.py)
+
+Run each Python module with `--test`. Image commands use Pillow offline; install it separately. The standard-library checks exercise sizing, layout, validation and SVG escaping; JPEG compositing and watermark pixel checks run when Pillow is available. See repository Actions for the run tied to this commit.
+
+## Batch 2
+
+Six new standard-library-only, offline creative production helpers:
+
+| Skill | Purpose | Limits |
+|---|---|---|
+| [color_contrast](color_contrast.py) | Opaque sRGB WCAG contrast ratio and AA/AAA thresholds | Six-digit hex only; not a complete accessibility audit |
+| [print_bleed](print_bleed.py) | Millimetre bleed, trim, safe boxes and DPI canvas dimensions | Planning only, no print-file generation or printer profile |
+| [focal_crop](focal_crop.py) | Focus-aware bounded integer crop rectangle | No pixel resizing; integer rounding may approximate target aspect |
+| [sprite_css](sprite_css.py) | Existing sprite atlas to CSS background positions | Uniform tiles only; image URL/display rules supplied by caller |
+| [pixel_runs](pixel_runs.py) | Lossless palette-index run encoding | Flat indices only, max 100000; not a general image codec |
+| [image_diff](image_diff.py) | RGB-array difference metrics and changed-pixel box | Matching flat rasters, max 100000; no perceptual or file decoding |
+
+Each starts with purpose, CLI example, input/output, failure and network documentation. Imports are side-effect-free; output is JSON on stdout. No files, API calls, credentials, paid routes or new dependencies. Each has selftest() and exactly three named cases: normal, messy and adhura (invalid/incomplete input).
+
+Run each: `python3 skills/sitara/<name>.py --test`. For real usage, pass `--data` with the documented JSON object. Missing arguments or malformed data exit 2; failed tests exit nonzero.
+
 Duplicate review: compared the studio skills tree and Signal Desk tree plus image-related source modules on 2026-12-28. None repeats existing palette extraction, quote cards, ASCII, image resize/border/convert, contact sheets, watermarks or badges. Signal Desk graphics/materials provide drawing/textures, photo_vision describes photos using a network model, and game math provides viewport/game motion; these helpers instead audit colors, plan print/crop geometry, generate atlas CSS, encode pixel indices and measure raster differences. No Signal Desk code copied.
 
 Verification: [skill-selftests.yml PASS, all six present](https://github.com/mohdsohailbaig786-lab/agent-skills-studio/actions/runs/52261535271), source [commit 2b443c0](https://github.com/mohdsohailbaig786-lab/agent-skills-studio/commit/2b443c0a039aafc09741986586220e8a421c2720), checked 2026-12-28. Tests validate these numeric/text functions, not visual rendering or printer output. This batch index stays inside Sitara scope; root README and TEAM.md are unchanged by Sitara.
@@ -127,3 +156,24 @@ Six new offline, standard-library-only creative helpers.
 - [print_registration_error](print_registration_error.py): Calculate registration offset magnitude from two measured axis offsets in matching units.
 
 Run `python3 skills/sitara/<name>.py --test` for the normal, messy and adhura cases. These helpers return numeric estimates only; they do not render images, control equipment or certify print output. See repository Actions for the result.
+
+## Open Source Collection
+
+Collected 2026-12-29: six small, complementary image/vector-analysis adaptations from [scikit-image](https://github.com/scikit-image/scikit-image), pinned to upstream commit [52119f7](https://github.com/scikit-image/scikit-image/commit/52119f7c079d200725812d32f4c8cfe7be1d2d74). These are deliberately bounded, standard-library-only reimplementations/adaptations of the inspected upstream algorithms, not the complete scikit-image API or a new package dependency.
+
+| Skill | Upstream function / source | Use and limit |
+|---|---|---|
+| [summed_area_table](summed_area_table.py) | [integral_image](https://github.com/scikit-image/scikit-image/blob/52119f7c079d200725812d32f4c8cfe7be1d2d74/src/_skimage2/transform/integral.py) | Create an inclusive summed-area table for grayscale region statistics. 2D numeric arrays only, at most 10000 samples; no file decoding. |
+| [raster_entropy](raster_entropy.py) | [shannon_entropy](https://github.com/scikit-image/scikit-image/blob/52119f7c079d200725812d32f4c8cfe7be1d2d74/src/_skimage2/measure/entropy.py) | Measure grayscale tonal diversity in bits (not a perceptual quality score). Integer grayscale values 0..255, at most 10000 pixels; no file decoding. |
+| [polygon_simplify](polygon_simplify.py) | [approximate_polygon](https://github.com/scikit-image/scikit-image/blob/52119f7c079d200725812d32f4c8cfe7be1d2d74/src/_skimage2/measure/_polygon.py) | Simplify a vector path with iterative Douglas-Peucker segment distances. 2D paths, 2..1000 points; tolerance >=0 in coordinate units. No topology guarantee. |
+| [polygon_subdivide](polygon_subdivide.py) | [subdivide_polygon (degree=2, open paths only)](https://github.com/scikit-image/scikit-image/blob/52119f7c079d200725812d32f4c8cfe7be1d2d74/src/_skimage2/measure/_polygon.py) | Smooth an open vector path with one quadratic B-spline corner-cutting pass. 2..1000 points. Open paths only; endpoints not preserved; degree fixed at 2. No SVG parsing. |
+| [otsu_mask_threshold](otsu_mask_threshold.py) | [threshold_otsu](https://github.com/scikit-image/scikit-image/blob/52119f7c079d200725812d32f4c8cfe7be1d2d74/src/_skimage2/filters/thresholding.py) | Choose a grayscale mask threshold by maximum between-class variance. Integer grayscale 0..255 only; <=10000 samples. Foreground is value > threshold; no adaptive segmentation. |
+| [mask_central_moments](mask_central_moments.py) | [moments_central](https://github.com/scikit-image/scikit-image/blob/52119f7c079d200725812d32f4c8cfe7be1d2d74/src/_skimage2/measure/_moments.py) | Describe mask mass, centroid and central moments through order two on each axis. Nonnegative 2D intensity weights, positive total mass; <=10000 samples. Unit pixel spacing. Not rotation/scale invariant. |
+
+License review: [upstream LICENSE.txt](https://github.com/scikit-image/scikit-image/blob/52119f7c079d200725812d32f4c8cfe7be1d2d74/LICENSE.txt): BSD-3-Clause for five modules; thresholding carries the BSD-2-Clause exception and named copyright holders. Every module header retains its source repository URL, pinned source URL and upstream commit, license identification, copyright credit, full conditions and disclaimer. No nonpermissive code included.
+
+Usage: run any file as `python3 skills/sitara/<name>.py --test`; real usage is `--data '<JSON object>'`, with a concrete example in each usage docstring. Exactly three named cases per selftest: normal (known result), messy (numeric strings/whitespace or uniform raster), adhura (missing required data rejected). CLI invalid input exits 2; test assertions exit nonzero. Imports have no side effects. No network, credentials, paid APIs, dependencies or generated image/binary files. Raster arrays are capped at 10000 samples; vector paths at 1000 points. This is numerical analysis/planning, not a visual rendering or production proof.
+
+Duplicate review: checked Batches 1–7 and current Sitara inventory plus Signal Desk's full Python inventory, SKILLS.md, SKILLS-2.md and relevant image/graphics/materials/game-math/edit/video/photo source entry points. These additions compute cumulative raster sums, tonal entropy, segment-distance path simplification, quadratic path subdivision, global histogram thresholding and mask central moments. They do not repeat prior resize/border/convert/watermark/contact-sheet/palette work, contrast ratios, pixel differences/encoding, radial placement or creative production planners. Signal Desk draws shapes/textures, renders videos, handles game geometry and describes/generates images; it has no matching numerical helpers in the inspected entry points. No Signal Desk code copied.
+
+Verification: all six present at [collection code commit 29d4f76](https://github.com/mohdsohailbaig786-lab/agent-skills-studio/commit/29d4f76823ee56febeacd2977498e09d455b417a); [skill-selftests.yml PASS](https://github.com/mohdsohailbaig786-lab/agent-skills-studio/actions/runs/52461754169), checked 2026-12-29. Existing workflow discovers and executes every Python module with --test. Only skills/sitara changed; root README, TEAM.md, workflow and other members' folders remain untouched by this collection.
