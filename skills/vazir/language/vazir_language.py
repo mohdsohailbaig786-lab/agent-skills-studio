@@ -27,6 +27,9 @@ heuristic, not calibrated; unknown/ambiguous input returns unknown/0.0.
 Urdu-script identifies Arabic-script text, not Urdu versus Arabic/Persian.
 Roman Urdu/Hindi are grouped; short, mixed or unseen vocabulary is unreliable.
 Default detect_language(text) and analyze retain their legacy string hints.
+V14 adds opt-in shorten(text) and CLI shorten TEXT: conservative English
+filler removal; see its docstring for allowlist and abstention limits.
+Roman Urdu/Urdu is not translated; previous APIs/routes remain unchanged.
 V13 adds opt-in simplify(text) and CLI simplify "Utilize this purchase".
 Returns "Use this buy" (CLI: JSON string). Four explicit English words only:
 utilize -> use, purchase -> buy, approximately -> about, sufficient -> enough.
@@ -72,6 +75,46 @@ from collections import Counter
 import json
 import re
 import unicodedata as ud
+
+
+def shorten(text):
+    """Conservatively remove English padding; return a string, offline.
+
+    Example: shorten('Basically, we need this in order to save time.')
+    returns 'we need this to save time.'. CLI: shorten TEXT emits JSON.
+    Only leading 'basically,'/'actually,' and 'in order to' before an
+    allowlisted English verb are eligible. Actually without a comma can
+    signal contrast; basically inside a clause can qualify meaning: keep both.
+    Empty/incomplete/uncertain input is unchanged; non-str raises TypeError.
+    No summary, truncation, translation or global whitespace normalization.
+    ASCII English evidence is required; known Roman Urdu cues, non-ASCII,
+    quotes, URLs, addresses, paths and code-like text cause abstention.
+    Language evidence is heuristic, not a guarantee for unseen code-switching.
+    Opt-in only: no existing API or integration route calls this function.
+    """
+    if not isinstance(text, str):
+        raise TypeError('text must be a string')
+    if not text or not text.isascii():
+        return text
+    if re.search(r"[\"'@/\\_\x60{}<>]|https?:|www\.", text):
+        return text
+    words = set(tokens(normalize_roman(text)))
+    roman = set(ROMAN_URDU) - {'please'}
+    roman |= set('kya kia mera meri mere hum ham aaj kal bohat bahut shukriya salam salaam dost chahiye'.split())
+    if words & roman:
+        return text
+    evidence = _language_confidence(text)
+    if evidence['language'] != 'english' or evidence['confidence'] < 0.65:
+        return text
+    # Do not consume paragraph boundaries or remove a filler-only fragment.
+    text = re.sub(
+        r'\A([ \t]*)(?:basically|actually),[ \t]+(?=[A-Za-z])',
+        r'\1', text, flags=re.IGNORECASE)
+    # Whole phrases only, not identifiers/joined words; no incomplete purpose.
+    return re.sub(
+        r'(?<![\w.-])in[ \t]+order[ \t]+to(?=[ \t]+(?:save|help|make|keep|find|learn|reduce|improve|avoid|complete|finish|use|read|write|open|close)\b)',
+        lambda m: 'TO' if m[0].isupper() else 'To' if m[0][0].isupper() else 'to',
+        text, flags=re.IGNORECASE)
 
 
 def simplify(text):
@@ -704,6 +747,40 @@ def search(query, documents):
 
 
 def selftest():
+    # V14: opt-in shortening, normal/messy/incomplete and failure paths.
+    shorten_cases = (
+        ('Basically, we need this in order to save time.', 'we need this to save time.'),
+        ('Actually, we need this file.', 'we need this file.'),
+        ('  Basically,\twe need this in  order\tto save time!\n',
+         '  we need this to save time!\n'),
+        ('We need this IN ORDER TO SAVE time.', 'We need this TO SAVE time.'),
+        ('In order to save time, we need this.', 'To save time, we need this.'),
+        ('', ''), ('  \n', '  \n'), ('Basically,', 'Basically,'),
+        ('We need this in order to', 'We need this in order to'),
+        ('We actually need this file.', 'We actually need this file.'),
+        ('This is basically correct.', 'This is basically correct.'),
+        ('Actually this is not the file.', 'Actually this is not the file.'),
+        ('Basically, aap ko yeh file chahiye', 'Basically, aap ko yeh file chahiye'),
+        ('Actually, we need this file kal', 'Actually, we need this file kal'),
+        ('یہ فائل اصل میں ضروری ہے۔', 'یہ فائل اصل میں ضروری ہے۔'),
+        ('Actually, we need this فائل', 'Actually, we need this فائل'),
+        ('Basically, xyz...', 'Basically, xyz...'),
+        ('https://example.invalid/in/order/to', 'https://example.invalid/in/order/to'),
+        ('We need this in-order-to save time.', 'We need this in-order-to save time.'),
+        ('We need this in order to unknown.', 'We need this in order to unknown.'),
+        ('We need "in order to save" in this file.', 'We need "in order to save" in this file.'),
+    )
+    for text, expected in shorten_cases:
+        assert shorten(text) == expected, (text, shorten(text))
+        assert shorten(expected) == expected
+    for bad in (None, 1, True, 1.5, b'Basically,', [], {}):
+        try:
+            shorten(bad)
+        except TypeError:
+            pass
+        else:
+            raise AssertionError('shorten must reject non-strings')
+
     # V13: normal, messy, incomplete, unchanged-language and failure paths.
     simplify_cases = (
         ('utilize purchase approximately sufficient', 'use buy about enough'),
@@ -1095,7 +1172,9 @@ def selftest():
                 assert exc.code != 0
             else:
                 raise AssertionError('invalid CLI did not fail')
-    for args, expected in ((['simplify', 'Utilize this purchase'], 'Use this buy'),
+    for args, expected in ((['shorten', 'Basically, we need this file.'], 'we need this file.'),
+                           (['shorten', ''], ''),
+                           (['simplify', 'Utilize this purchase'], 'Use this buy'),
                            (['simplify', ''], ''),
                            (['fix-typos', 'teh tehk recieve'], 'the theek receive'),
                            (['fix-typos', ''], ''),
@@ -1116,14 +1195,14 @@ def selftest():
             main(args)
         assert json.loads(output.getvalue()) == expected
     assert analyze('achha')['sentiment'] == 'positive'
-    print('Vazir language v13 selftests PASS')
+    print('Vazir language v14 selftests PASS')
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--test', action='store_true')
     sub = parser.add_subparsers(dest='command')
-    for name in ('analyze', 'romanize', 'transliterate', 'intent', 'sentiment', 'detect-language', 'redact', 'tone-check', 'fix-typos', 'simplify'):
+    for name in ('analyze', 'romanize', 'transliterate', 'intent', 'sentiment', 'detect-language', 'redact', 'tone-check', 'fix-typos', 'simplify', 'shorten'):
         sub.add_parser(name).add_argument('text')
     fill = sub.add_parser('fill-template')
     fill.add_argument('template')
@@ -1152,6 +1231,8 @@ def main(argv=None):
         result = detect_sentiment(args.text)
     elif args.command == 'detect-language':
         result = detect_language(args.text, with_confidence=True)
+    elif args.command == 'shorten':
+        result = shorten(args.text)
     elif args.command == 'simplify':
         result = simplify(args.text)
     elif args.command == 'fix-typos':
