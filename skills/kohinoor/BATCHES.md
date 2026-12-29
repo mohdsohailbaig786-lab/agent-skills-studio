@@ -47,6 +47,54 @@ Six new offline, standard-library Python modules (2026-12-28). Each accepts JSON
 | [record_diff](record_diff.py) | Compare two supplied object snapshots at the top-level field boundary; preserve before/after values. Nested values are compared as whole JSON values, not recursively patched; no persistence or merge. |
 | [markdown_sections](markdown_sections.py) | Outline ATX headings with line numbers and heading paths, excluding fenced code. A narrow parser, not full CommonMark: no Setext headings, indented-code or HTML-block interpretation. Unclosed fences hide the remaining text. |
 | [checklist_audit](checklist_audit.py) | Audit explicit unordered Markdown checkboxes into done/open/blank groups, with source lines; ignore fenced code. No prose-to-task extraction, numbered lists, HTML or full CommonMark parsing. |
+
+## Batch 1 — Memory and organization
+
+- [memory_capture](memory_capture.py) — Propose memory from structured candidate notes without mutating existing records.
+- [memory_recall](memory_recall.py) — Recall records by exact case-insensitive key and retain provenance.
+- [notes_dedupe](notes_dedupe.py) — Group identical notes and flag similar same-deadline notes for review.
+- [task_extract](task_extract.py) — Extract commitments explicitly marked COMMIT:; do not infer from prose.
+- [project_index](project_index.py) — Index supplied source paths and cross-reference open tasks without reading files.
+- [handoff_digest](handoff_digest.py) — Arrange supplied handoff entries by explicit status without rewriting claims.
+
+All six use local JSON and Python standard library only. The task extractor requires explicit COMMIT markers; recall matches normalized exact keys; the project index checks only the supplied path inventory. The handoff digest reports supplied evidence labels, not independently verified events.
+
+Validation: run each module with `python3 skills/kohinoor/<module>.py --test`, or consult [Skill selftests](../../actions/workflows/skill-selftests.yml).
+
+## Batch 2 — Structured organization helpers
+
+Six new offline, standard-library Python modules (2026-12-28). Each accepts JSON on stdin, emits JSON on stdout, and rejects missing/invalid required fields with stderr and exit 2. No file writes, network, credentials, API calls or import-time execution. Run each with `python3 skills/kohinoor/<name>.py --test`.
+
+| Skill | Purpose and deliberate limits |
+|---|---|
+| [retention_plan](retention_plan.py) | Explicit as-of date plus explicit expiry dates yields review/keep/unspecified buckets. Expiry is a review suggestion, never permission to delete. No live clock or legal retention inference. |
+| [alias_resolve](alias_resolve.py) | Follow a supplied casefolded alias map; reject normalized-key collisions and cycles. Only the queried chain is traversed; no fuzzy matching or global ontology validation. |
+| [record_diff](record_diff.py) | Compare two supplied object snapshots at the top-level field boundary; preserve before/after values. Nested values are compared as whole JSON values, not recursively patched; no persistence or merge. |
+
+## Batch 1 — Memory and organization
+
+- [memory_capture](memory_capture.py) — Propose memory from structured candidate notes without mutating existing records.
+- [memory_recall](memory_recall.py) — Recall records by exact case-insensitive key and retain provenance.
+- [notes_dedupe](notes_dedupe.py) — Group identical notes and flag similar same-deadline notes for review.
+- [task_extract](task_extract.py) — Extract commitments explicitly marked COMMIT:; do not infer from prose.
+- [project_index](project_index.py) — Index supplied source paths and cross-reference open tasks without reading files.
+- [handoff_digest](handoff_digest.py) — Arrange supplied handoff entries by explicit status without rewriting claims.
+
+All six use local JSON and Python standard library only. The task extractor requires explicit COMMIT markers; recall matches normalized exact keys; the project index checks only the supplied path inventory. The handoff digest reports supplied evidence labels, not independently verified events.
+
+Validation: run each module with `python3 skills/kohinoor/<module>.py --test`, or consult [Skill selftests](../../actions/workflows/skill-selftests.yml).
+
+## Batch 2 — Structured organization helpers
+
+Six new offline, standard-library Python modules (2026-12-28). Each accepts JSON on stdin, emits JSON on stdout, and rejects missing/invalid required fields with stderr and exit 2. No file writes, network, credentials, API calls or import-time execution. Run each with `python3 skills/kohinoor/<name>.py --test`.
+
+| Skill | Purpose and deliberate limits |
+|---|---|
+| [retention_plan](retention_plan.py) | Explicit as-of date plus explicit expiry dates yields review/keep/unspecified buckets. Expiry is a review suggestion, never permission to delete. No live clock or legal retention inference. |
+| [alias_resolve](alias_resolve.py) | Follow a supplied casefolded alias map; reject normalized-key collisions and cycles. Only the queried chain is traversed; no fuzzy matching or global ontology validation. |
+| [record_diff](record_diff.py) | Compare two supplied object snapshots at the top-level field boundary; preserve before/after values. Nested values are compared as whole JSON values, not recursively patched; no persistence or merge. |
+| [markdown_sections](markdown_sections.py) | Outline ATX headings with line numbers and heading paths, excluding fenced code. A narrow parser, not full CommonMark: no Setext headings, indented-code or HTML-block interpretation. Unclosed fences hide the remaining text. |
+| [checklist_audit](checklist_audit.py) | Audit explicit unordered Markdown checkboxes into done/open/blank groups, with source lines; ignore fenced code. No prose-to-task extraction, numbered lists, HTML or full CommonMark parsing. |
 | [tag_rollup](tag_rollup.py) | Invert supplied tags into record-ID lists and counts; trim/casefold tags, count repeated tags once per record, report empty tag lists. No semantic tag generation, note deduplication or source inventory scanning. |
 
 ### Validation and review evidence
@@ -179,3 +227,63 @@ Only skills/kohinoor files changed by this batch. TEAM.md, shared README, workfl
 - [`section_budget.py`](section_budget.py) — Compare counted words per supplied section against explicit limits.
 
 Each module uses only the Python standard library, reads JSON from stdin, and writes JSON to stdout. Run `python3 skills/kohinoor/<module>.py --test` for normal, messy, and incomplete-input checks. No network or file writes. Reviewed against Kohinoor Batches 1–6 and the Signal Desk skill indexes.
+
+
+## Open Source Collection
+
+Six small offline Python adaptations collected on 2026-12-29. All use only the
+standard library, JSON stdin/stdout, a usage docstring, selftest() and --test.
+Invalid/incomplete inputs write stderr and exit 2; imports do not execute work.
+No network, credentials, file writes or paid routes. Inputs are not mutated.
+
+### Source, license and selection
+
+All six deliberately come from one mature utility repository:
+[mahmoud/boltons](https://github.com/mahmoud/boltons), pinned at
+[d31d821d56c8f7756af9c30a864077f2e5855321](https://github.com/mahmoud/boltons/commit/d31d821d56c8f7756af9c30a864077f2e5855321).
+The [BSD-3-Clause license](https://github.com/mahmoud/boltons/blob/d31d821d56c8f7756af9c30a864077f2e5855321/LICENSE)
+was read, including copyright (c) 2013 Mahmoud Hashemi. Every module retains the
+full copyright, conditions and disclaimer in its header, plus repository URL,
+upstream commit and precise upstream function credit. These are narrowed
+adaptations, not an installed boltons dependency or a claim of endorsement.
+Chosen for small auditable implementations, deterministic offline behavior,
+permissive licensing and distinct practical memory/organization operations.
+Wrappers, bounds and normal/messy/incomplete tests are local additions.
+
+| Skill | Upstream function/file | Purpose and limits |
+|---|---|---|
+| [context_windows](context_windows.py) | [windowed_iter, iterutils.py](https://github.com/mahmoud/boltons/blob/d31d821d56c8f7756af9c30a864077f2e5855321/boltons/iterutils.py) | Overlapping full context windows over ordered notes. Not fixed pagination; no padding or semantic search. At most 10000 input items, size 1–1000 and 100000 output slots. |
+| [separator_groups](separator_groups.py) | split_iter, iterutils.py | Split string-label streams at an exact explicit separator; preserve empty leading/trailing/intermediate groups. No Markdown parsing or section inference. Max 10000 labels. |
+| [nested_note_flatten](nested_note_flatten.py) | flatten_iter, iterutils.py | Flatten only nested list containers; dictionaries, strings and null remain atomic. Max nesting 40 and 10000 visited values. Not lineage paths or dedupe. |
+| [boundary_trim](boundary_trim.py) | strip_iter/lstrip_iter/rstrip_iter, iterutils.py | Remove exact explicit placeholder strings only at boundaries; preserve all interior placeholders. All-marker input counts removal on the left. Max 10000 labels. |
+| [ansi_note_clean](ansi_note_clean.py) | [strip_ansi/ANSI_SEQUENCES, strutils.py](https://github.com/mahmoud/boltons/blob/d31d821d56c8f7756af9c30a864077f2e5855321/boltons/strutils.py) | Strip recognized ANSI ESC/CSI sequences from log notes, not ordinary whitespace. Unsupported/incomplete escapes remain. Not a security sanitizer or terminal emulator. Max 200000 characters. |
+| [literal_note_replace](literal_note_replace.py) | MultiReplace, strutils.py | One-pass literal substitutions; longest source key wins, no cascading or regex input. Max 100 keys, each source/replacement up to 1000 characters; text up to 200000, output up to 1000000. Duplicate/empty source keys rejected. |
+
+### Usage and validation
+
+Run each module as: python3 skills/kohinoor/<name>.py --test
+
+Each selftest exercises normal, messy and adhura/incomplete inputs, plus selected
+empty, boundary and invalid cases. No local shell execution is claimed.
+All six published sources were read back and matched the prepared implementations
+apart from editor-added trailing whitespace.
+Full [Skill selftests run 52465851289](https://github.com/mohdsohailbaig786-lab/agent-skills-studio/actions/runs/52465851289)
+at [implementation commit 8e163407d9056cf81b1825290193f6a4c3155896](https://github.com/mohdsohailbaig786-lab/agent-skills-studio/commit/8e163407d9056cf81b1825290193f6a4c3155896)
+passed.
+This index-only commit triggers a fresh full workflow; its result is verified
+and linked in the task report rather than claiming the earlier run covered it.
+
+### Duplicate and change scope review
+
+Compared against every Kohinoor Batch 1–7 entry above and Signal Desk's
+[SKILLS.md](https://github.com/shkshair-create/signal-desk-agent/blob/main/SKILLS.md),
+[SKILLS-2.md](https://github.com/shkshair-create/signal-desk-agent/blob/main/SKILLS-2.md)
+and root implementation inventory. Overlapping windows differ from fixed record
+pages; separator-based stream groups differ from Markdown sections and boolean
+partitioning; nested-list flattening differs from parent lineage and table unpivot;
+boundary-only trimming differs from global note deduplication/reflow; ANSI escape
+removal differs from slugging and note wrapping; simultaneous literal text edits
+differ from field renaming, exact text-span location and alias traversal. No
+Signal Desk provider, reminder, calendar, status, media or research skill is copied.
+Only skills/kohinoor/ changed; shared README, TEAM, workflows and other member
+folders are untouched. This BATCHES section is the folder-local collection index.
