@@ -11,6 +11,26 @@
   python3 vazir_voice.py --test
 
 
+v7 adds chapter WAV directories through the existing write_wav(text, path) route:
+  wav "[chapter 1] Hello!\n[chapter 2] [budha] Goodbye!" chapters --tones
+Use actual newlines. Labels are case-insensitive, standalone or before text;
+positive unique chapter numbers (1..9999) name chapter-N.wav in PATH (a directory).
+No combined WAV is made. Plain text still writes the same single WAV as before.
+To regenerate only one chapter: wav TEXT chapters --chapter 2 --replace.
+Python: write_chapters(TEXT, directory, chapter=2, replace=True); write_wav
+accepts the same optional chapter/replace keywords. No other chapter is rendered
+or changed. Without --replace existing files fail; replace requires --chapter.
+Vazir's unchanged text/path interface accepts chapter scripts and returns PATH,
+now the chapter directory. tokenize/synthesize remain the single-WAV/token APIs.
+Chapter scripts allow 100,000 characters before/after NFKC normalization, words
+up to 800 characters; chunks still obey the existing 1,000-character expansion
+limit. Blank lines are ignored. Empty/duplicate/malformed labels, preamble text,
+invalid character tags/numbers and tokenless chunks fail before audio or files.
+Chunk boundaries add normal line-join prosody; no seamless audiobook guarantee.
+Each chapter has a consistent WAV format, with per-chapter tone fallback for
+mixed speech formats. I/O failure may leave earlier completed chapter files.
+Offline, stdlib only; no models/network. Tests include mocked failure/fallback.
+
 v6 adds line voices: wav "[narrator] Hello!\n[budha] Namaste!\n[bachcha] Hi!" story.wav.
 Use actual newlines between lines. Labels are case-insensitive; blank lines are
 ignored, untagged lines use narrator. Unknown/incomplete/empty labels fail.
@@ -377,8 +397,10 @@ def _story_lines(text, voice):
 
 
 def _story(text, voice, speed):
-    lines = _story_lines(text, voice)
+    return _render_story_lines(_story_lines(text, voice), voice, speed)
 
+
+def _render_story_lines(lines, voice, speed):
     def render(selected_voice):
         parts, format_ = [], None
         for character, line in lines:
@@ -533,8 +555,207 @@ def _speech(text, voice, *, speed='normal', pitch=None):
         return None
 
 
-def write_wav(text, path, *, voice=None, speed='normal'):
+
+# v7: chapter labels opt into a directory of independently rendered WAVs.
+_CHAPTER_LIMIT = 100000
+
+
+def _has_chapters(text):
+    return isinstance(text, str) and bool(re.search(
+        r'^\s*\[chapter', unicodedata.normalize('NFKC', text), re.I | re.M))
+
+
+def _chapters(text, voice):
+    if not isinstance(text, str):
+        raise TypeError('text must be str')
+    if len(text) > _CHAPTER_LIMIT:
+        raise ValueError('chapter story exceeds 100,000 characters')
+    text = unicodedata.normalize('NFKC', text).lower()
+    if len(text) > _CHAPTER_LIMIT:
+        raise ValueError('normalized chapter story exceeds 100,000 characters')
+    chapters, current = {}, None
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        if line.startswith('[chapter'):
+            label = re.fullmatch(r'\[chapter\s+([1-9][0-9]{0,3})\]\s*(.*)', line)
+            if label is None:
+                raise ValueError('expected [chapter N], N from 1 to 9999')
+            current = int(label[1])
+            if current in chapters:
+                raise ValueError('duplicate chapter number')
+            chapters[current] = []
+            line = label[2]
+            if not line:
+                continue
+        if current is None:
+            raise ValueError('text before first chapter label')
+        character = 'narrator'
+        if line.startswith('['):
+            tag = re.fullmatch(r'\[([a-z]+)\]\s*(.+)', line)
+            if tag is None or tag[1] not in _CHARACTERS:
+                raise ValueError('expected character label and text')
+            character, line = tag.groups()
+        # Split only at whitespace: never split a number/date or character tag.
+        # Each bounded chunk reuses the existing number/phoneme validation.
+        chunk = ''
+        for word in line.split():
+            if len(word) > 800:
+                raise ValueError('chapter word exceeds 800 characters')
+            if chunk and len(chunk) + len(word) + 1 > 800:
+                expanded = expand_numbers(chunk, voice)
+                tokenize(expanded)
+                chapters[current].append((character, expanded))
+                chunk = ''
+            chunk = (chunk + ' ' + word).strip()
+        if chunk:
+            expanded = expand_numbers(chunk, voice)
+            tokenize(expanded)
+            chapters[current].append((character, expanded))
+    if not chapters or any(not lines for lines in chapters.values()):
+        raise ValueError('each chapter needs supported text')
+    return chapters
+
+
+def write_chapters(text, directory, *, voice=None, speed='normal',
+                   chapter=None, replace=False):
+    """Write chapter-N.wav files; replace requires one explicitly selected chapter.
+
+    Validate the whole script before audio/I/O. Only selected chapters render.
+    Existing outputs fail by default. Replacement is atomic per file; earlier
+    completed files may remain if a later chapter encounters an I/O failure.
+    Returns output Paths in script order (or the selected chapter only).
+    """
+    import os
+    import tempfile
+    _speed_value(speed)
+    if chapter is not None and (isinstance(chapter, bool) or
+                                not isinstance(chapter, int) or chapter <= 0):
+        raise ValueError('chapter must be a positive integer')
+    if not isinstance(replace, bool) or (replace and chapter is None):
+        raise ValueError('replace requires one selected chapter')
+    chapters = _chapters(text, voice)
+    if chapter is not None:
+        if chapter not in chapters:
+            raise ValueError('selected chapter not found')
+        chapters = {chapter: chapters[chapter]}
+    directory = Path(directory)
+    if directory.exists() and not directory.is_dir():
+        raise FileExistsError('chapter output path is not a directory')
+    paths = [directory / ('chapter-%d.wav' % n) for n in chapters]
+    for path in paths:
+        if path.is_symlink() or (path.exists() and (not replace or not path.is_file())):
+            raise FileExistsError(str(path))
+    directory.mkdir(exist_ok=True)
+    for path, lines in zip(paths, chapters.values()):
+        data = _render_story_lines(lines, voice, speed)
+        if not replace:
+            with path.open('xb') as output:
+                output.write(data)
+        else:
+            temporary = None
+            try:
+                with tempfile.NamedTemporaryFile(dir=directory, delete=False) as output:
+                    temporary = Path(output.name)
+                    output.write(data)
+                os.replace(temporary, path)
+            finally:
+                if temporary is not None:
+                    temporary.unlink(missing_ok=True)
+    return paths
+
+
+def _chapter_selftest():
+    from tempfile import TemporaryDirectory
+    from unittest.mock import patch
+    text = ' \n [CHAPTER 1] \n[BUDHA] Hello 15!\n\n[chapter 7] Hi?'
+    with TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        directory = root / 'chapters'
+        paths = write_chapters(text, directory)
+        assert [p.name for p in paths] == ['chapter-1.wav', 'chapter-7.wav']
+        assert paths[0].read_bytes() == synthesize('[budha] Hello 15!')
+        assert paths[1].read_bytes() == synthesize('hi?', _pitch=50)
+        untouched = (paths[0].read_bytes(), paths[0].stat().st_mtime_ns)
+        with patch(__name__ + '._render_story_lines', wraps=_render_story_lines) as render:
+            write_chapters(text.replace('Hi?', 'Goodbye!'), directory, chapter=7, replace=True)
+            assert render.call_count == 1
+            assert render.call_args.args[0] == [('narrator', 'goodbye!')]
+        assert untouched == (paths[0].read_bytes(), paths[0].stat().st_mtime_ns)
+        assert paths[1].read_bytes() == synthesize('goodbye!', _pitch=50)
+        with patch.object(shutil, 'which', return_value=None):
+            write_wav('[chapter 2] Hello', root / 'route', voice='auto')
+        assert (root / 'route' / 'chapter-2.wav').read_bytes() == synthesize('hello', _pitch=50)
+        long = '[chapter 1] ' + 'hello! ' * 220 + '\n[chapter 2] Bye!'
+        assert len(long) > LIMIT
+        write_chapters(long, root / 'long')
+        assert suno(root / 'long' / 'chapter-1.wav')['duration'] > 0
+        for bad in ('', 'hello\n[chapter 1] hi', '[chapter 1]',
+                    '[chapter 1] hi\n[chapter 1] bye', '[chapter 0] hi',
+                    '[chapter -1] hi', '[chapter 1', '[chapter] hi',
+                    '[chapter 1] [budha]', '[chapter 1] [unknown] hi',
+                    '[chapter 1] hi\n[chapter 2] ???',
+                    '[chapter 1] 2026-12-', '[chapter 1] ' + 'x' * 801,
+                    '[chapter 1] ' + 'a' * _CHAPTER_LIMIT):
+            with patch(__name__ + '._render_story_lines') as render:
+                try:
+                    write_chapters(bad, root / 'invalid')
+                except ValueError:
+                    pass
+                else:
+                    raise AssertionError('accepted invalid chapter story')
+                render.assert_not_called()
+                assert not (root / 'invalid').exists()
+        for options in ({}, {'chapter': 9}, {'chapter': True}, {'chapter': '1'},
+                        {'replace': True}, {'speed': 'warp'}, {'voice': 'bad'}):
+            with patch(__name__ + '._render_story_lines') as render:
+                try:
+                    write_chapters(text, directory, **options)
+                except (ValueError, FileExistsError):
+                    pass
+                else:
+                    raise AssertionError('expected chapter option/output rejection')
+                render.assert_not_called()
+        with patch.object(shutil, 'which', return_value='/mock/espeak-ng'), patch.object(subprocess, 'run') as run:
+            run.return_value.stdout = synthesize('hello')
+            write_chapters(text, root / 'speech', voice='en', chapter=7)
+            assert run.call_count == 1
+            assert run.call_args.kwargs['input'] == b'hi?'
+            run.side_effect = subprocess.TimeoutExpired('espeak-ng', 15)
+            write_chapters(text, root / 'fallback', voice='en', chapter=7)
+            assert (root / 'fallback' / 'chapter-7.wav').read_bytes() == synthesize('hi?', _pitch=50)
+        # A chapter alone rerenders as tones when speech/fallback formats differ.
+        odd = io.BytesIO()
+        with wave.open(odd, 'wb') as wav:
+            wav.setparams((1, 2, 22050, 0, 'NONE', 'not compressed'))
+            wav.writeframes(bytes(100))
+        mixed = '[chapter 3] [budha] Hello!\n[bachcha] Hi!'
+        with patch.object(shutil, 'which', return_value='/mock/espeak-ng'), patch.object(subprocess, 'run') as run:
+            run.side_effect = [type('Result', (), {'stdout': odd.getvalue()})(),
+                               subprocess.TimeoutExpired('espeak-ng', 15)]
+            write_chapters(mixed, root / 'mixed', voice='en')
+        assert (root / 'mixed' / 'chapter-3.wav').read_bytes() == synthesize('[budha] Hello!\n[bachcha] Hi!')
+        before = paths[1].read_bytes()
+        with patch(__name__ + '._render_story_lines', side_effect=OSError('mock failure')):
+            try:
+                write_chapters(text, directory, chapter=7, replace=True)
+            except OSError:
+                pass
+            else:
+                raise AssertionError('expected renderer failure')
+        assert paths[1].read_bytes() == before
+        assert sorted(p.name for p in directory.iterdir()) == ['chapter-1.wav', 'chapter-7.wav']
+    print('vazir_voice v7: PASS (chapters, long, selected-only, messy, incomplete, failures)')
+
+
+def write_wav(text, path, *, voice=None, speed='normal', chapter=None, replace=False):
     """Write WAV to a new file, never replacing an existing path."""
+    if _has_chapters(text):
+        return write_chapters(text, path, voice=voice, speed=speed,
+                              chapter=chapter, replace=replace)
+    if chapter is not None or replace:
+        raise ValueError('chapter/replace requires chapter labels')
     data = synthesize(text, voice=voice, speed=speed)
     with Path(path).open('xb') as output:
         output.write(data)
@@ -781,6 +1002,7 @@ def selftest():
         else:
             raise AssertionError('overwrote existing output')
         assert path.read_bytes() == data
+    _chapter_selftest()
     _character_selftest()
     _prosody_selftest()
     _text_selftest()
@@ -798,6 +1020,8 @@ def main():
     wav = commands.add_parser('wav')
     wav.add_argument('text')
     wav.add_argument('path')
+    wav.add_argument('--chapter', type=int)
+    wav.add_argument('--replace', action='store_true')
     wav.add_argument('--speed', choices=('slow', 'normal', 'fast'), default='normal')
     mode = wav.add_mutually_exclusive_group()
     mode.add_argument('--voice', choices=('auto', 'hi', 'ur', 'en'), default='auto')
@@ -829,7 +1053,8 @@ def main():
             edit_wav(args.path, args.output, start=args.start, end=args.end,
                      normalize=args.command == 'normalize', target_peak=args.target_peak)
         else:
-            write_wav(args.text, args.path, voice=None if args.tones else args.voice, speed=args.speed)
+            write_wav(args.text, args.path, voice=None if args.tones else args.voice, speed=args.speed,
+                      chapter=args.chapter, replace=args.replace)
     except (ValueError, OSError) as exc:
         parser.error(str(exc))
 
