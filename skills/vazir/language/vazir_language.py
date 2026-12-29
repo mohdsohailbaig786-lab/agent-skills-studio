@@ -21,6 +21,9 @@ nearest mood vote within three tokens in the same clause; ties attach left.
 Repeated negators cancel in pairs. Punctuation and contrast words end scope.
 This is a lexical heuristic, not sarcasm or grammatical understanding.
 Existing analyze values and other commands are unchanged.
+V5 upgrades romanize/CLI romanize with whole-word Urdu readings and aspirate
+fallbacks (کھانا -> khana). Missing vowels and ambiguous readings remain lossy;
+analyze and search retain legacy romanization for compatibility.
 """
 
 import argparse
@@ -231,7 +234,7 @@ def tokens(text):
     return out + ([word] if word else [])
 
 
-def romanize(text):
+def _legacy_romanize(text):
     """Approximate script-to-Roman conversion; leave unknown characters intact."""
     text = normalize(text)
     out = []
@@ -257,11 +260,58 @@ def romanize(text):
     return ''.join(out)
 
 
+# Explicit whole-word readings recover vowels which Urdu normally omits.
+# First spelling wins where the forward table contains Roman synonyms.
+URDU_ROMAN = {}
+for _roman, _script in ROMAN_URDU.items():
+    URDU_ROMAN.setdefault(normalize(_script), _roman)
+URDU_ROMAN.update({'اچھا': 'achha', 'ہوں': 'hoon', 'یہ': 'yeh', 'وہ': 'woh',
+                   'نہیں': 'nahi', 'کھانا': 'khana', 'سلام': 'salam',
+                   'خوش': 'khush', 'خراب': 'kharab', 'برا': 'bura'})
+URDU_ASPIRATES = {'بھ': 'bh', 'پھ': 'ph', 'تھ': 'th', 'ٹھ': 'th',
+                  'جھ': 'jh', 'چھ': 'chh', 'دھ': 'dh', 'ڈھ': 'dh',
+                  'ڑھ': 'rh', 'کھ': 'kh', 'گھ': 'gh'}
+
+
+def romanize(text):
+    """Urdu to Roman Hinglish/Urdu, offline and deterministic (not translation).
+
+    Known whole words use conventional readings; unknown words use a lossy
+    letter/aspirate fallback, without guessing missing short vowels. Ambiguous
+    words have one fixed reading. Arabic marks/forms and Urdu letter variants
+    are normalized. Non-Urdu text, spacing, numbers and punctuation survive;
+    Devanagari keeps the original approximate conversion. Non-str raises
+    TypeError. analyze/search deliberately retain their legacy V1-V4 values.
+    Example: romanize('کھانا') == 'khana'.
+    """
+    if not isinstance(text, str):
+        raise TypeError('expected a string')
+
+    def word(match):
+        value = normalize(match[0])
+        if value in URDU_ROMAN:
+            return URDU_ROMAN[value]
+        out, i = [], 0
+        while i < len(value):
+            pair = value[i:i + 2]
+            if pair in URDU_ASPIRATES:
+                out.append(URDU_ASPIRATES[pair])
+                i += 2
+            else:
+                out.append(URDU.get(value[i], value[i]))
+                i += 1
+        return ''.join(out)
+
+    text = ud.normalize('NFKC', text)
+    text = re.sub(r'[\u0620-\u065f\u066e-\u06d3\u06d5-\u06ed\u06fa-\u06ff\u0750-\u077f\u08a0-\u08ff\u200c-\u200f\u202a-\u202c\u2066-\u2069\ufeff]+', word, text)
+    return re.sub(r'[\u0900-\u097f]+', lambda m: _legacy_romanize(m[0]), text)
+
+
 def _key(word):
     for group in ALIASES:
         if word in group:
             return group[0]
-    return romanize(word)
+    return _legacy_romanize(word)
 
 
 def analyze(text):
@@ -274,7 +324,7 @@ def analyze(text):
             counts[next((s.lower() for s in ('LATIN', 'DEVANAGARI', 'ARABIC')
                          if name.startswith(s)), 'other')] += 1
     return {'tokens': words, 'keys': [_key(w) for w in words],
-            'scripts': dict(counts), 'romanized': romanize(text),
+            'scripts': dict(counts), 'romanized': _legacy_romanize(text),
             'normalized': normalize_roman(text), 'script': detect_script(text),
             'language_hint': detect_language(text), 'urdu': transliterate(text),
             'intent': detect_intent(text), 'sentiment': detect_sentiment(text)}
@@ -304,6 +354,27 @@ def search(query, documents):
 
 
 def selftest():
+    # V5 normal, messy, incomplete, unknown and failure paths.
+    for text, expected in (
+        ('کھانا', 'khana'), ('پانی کتاب', 'pani kitab'),
+        ('آپ کیسے ہیں؟', 'aap kaise hain؟'),
+        ('  کِـتاب  کھانا!  ', '  kitab  khana!  '),
+        ('كِتاب', 'kitab'), ('ﮐﮭﺎﻧﺎ', 'khana'),
+        ('API کھانا 123، ۱۲۳!', 'API khana 123، ۱۲۳!'),
+        ('کھ', 'kh'), ('بھگھ', 'bhgh'), ('ژژ', 'zhzh'),
+        ('کت', 'kt'), ('', ''), ('... 123', '... 123'),
+        ('Hello WORLD', 'Hello WORLD'), ('中文 🙂', '中文 🙂'),
+        ('खाना', 'khaanaa')):
+        assert romanize(text) == expected, (text, romanize(text), expected)
+    assert analyze('سلام کھانا')['romanized'] == _legacy_romanize('سلام کھانا')
+    assert analyze('ژژ')['keys'] == [_legacy_romanize('ژژ')]
+    for bad in (None, 1, b'abc', [], {}):
+        try:
+            romanize(bad)
+        except TypeError:
+            pass
+        else:
+            raise AssertionError('invalid romanize input did not fail')
     # V4 normal, messy, incomplete and bounded-scope cases.
     for text, expected in (
         ('achha nahi', 'negative'), ('nahi achha', 'negative'),
@@ -344,7 +415,8 @@ def selftest():
     assert tokens('كِتاب، کـتاب') == ['کتاب', 'کتاب']
     assert analyze('Kal موسم कैसा?')['scripts'] == {'latin': 3, 'arabic': 4, 'devanagari': 2}
     assert romanize('नमस्ते') == 'namaste'
-    assert romanize('سلام') == 'slam'
+    assert _legacy_romanize('سلام') == 'slam'
+    assert romanize('سلام') == 'salam'
     hits = search('MAUSAM', ['آج کا موسم', 'मौसम', 'mausam', 'kitab'])
     assert [h['index'] for h in hits] == [2, 0, 1]
     assert search('mau', ['موسم'])[0]['score'] == 1
@@ -400,7 +472,7 @@ def selftest():
                 raise AssertionError('invalid V2 input did not fail')
     import contextlib
     import io
-    for args in ([], ['intent'], ['transliterate'], ['sentiment'], ['sentiment', 'a', 'b'], ['unknown']):
+    for args in ([], ['romanize'], ['romanize', 'a', 'b'], ['intent'], ['transliterate'], ['sentiment'], ['sentiment', 'a', 'b'], ['unknown']):
         with contextlib.redirect_stderr(io.StringIO()):
             try:
                 main(args)
@@ -408,7 +480,8 @@ def selftest():
                 assert exc.code != 0
             else:
                 raise AssertionError('invalid CLI did not fail')
-    for args, expected in ((['transliterate', 'salam'], 'سلام'),
+    for args, expected in ((['romanize', 'کھانا'], 'khana'),
+                           (['transliterate', 'salam'], 'سلام'),
                            (['intent', 'Kya?'], 'sawal'),
                            (['sentiment', 'BADHIYA!'], 'positive'),
                            (['sentiment', 'achha nahi'], 'negative'),
@@ -419,7 +492,7 @@ def selftest():
             main(args)
         assert json.loads(output.getvalue()) == expected
     assert analyze('achha')['sentiment'] == 'positive'
-    print('Vazir language v4 selftests PASS')
+    print('Vazir language v5 selftests PASS')
 
 
 def main(argv=None):
