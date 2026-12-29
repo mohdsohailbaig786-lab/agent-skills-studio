@@ -11,6 +11,15 @@
   python3 vazir_voice.py --test
 
 
+v9 adds explicit *word* emphasis (CAPS stays case-insensitive as before).
+Example: wav "Hello *dost*!" greeting.wav --voice en (or --tones).
+Star-delimited spoken words use eSpeak SSML loud/high prosody; fallback cues
+are 30% longer and louder. Spaces inside a span are allowed, but punctuation,
+newlines, nested/empty or unfinished stars fail before audio/output files.
+Chapter spans must fit one bounded chunk. Public tokens omit the star markers;
+text/path, speed, character, pronunciation and chapter interfaces are unchanged.
+Unmarked audio keeps the old path. Offline stdlib only; no network.
+
 v8 adds optional custom pronunciations before speech or tone rendering.
 Python: synthesize("Hyderabad", pronunciations={"Hyderabad": "Haidarabad"});
 write_wav/write_chapters/tokenize accept the same optional keyword. Existing
@@ -260,10 +269,25 @@ def _text_selftest():
     print('vazir_voice v4 text: PASS (numbers, dates, Unicode, messy, incomplete, failures)')
 
 
+# v9: explicit star-delimited emphasis; no change to unmarked utterances.
+def _emphasis_parts(text):
+    parts = text.split('*')
+    if len(parts) % 2 == 0:
+        raise ValueError('unfinished emphasis: use *word*')
+    for marked in parts[1::2]:
+        if (not marked.strip() or '\n' in marked or '\r' in marked
+                or not any(c.isalpha() for c in marked)
+                or any(not (c.isalpha() or c.isspace() or
+                            unicodedata.category(c).startswith('M')) for c in marked)):
+            raise ValueError('emphasis requires spoken words inside *stars*')
+    return [(i % 2 == 1, part) for i, part in enumerate(parts)]
+
+
 def tokenize(text, *, pronunciations=None):
     """Return spelling cues separated by <gap>; pronunciation is approximate."""
     text = apply_pronunciations(text, pronunciations)
     text = expand_numbers(text).translate(URDU_CUES)
+    text = "".join(part for _, part in _emphasis_parts(text))
     out, i = [], 0
     while i < len(text):
         ch = text[i]
@@ -322,6 +346,7 @@ def _speed_value(speed):
 
 def _tone_tokens(text):
     # Keep the public tokenizer and its integration contract unchanged.
+    _emphasis_parts(text)  # validate all markers before any rendering
     tokenize(text)  # reject tokenless input, even if it contains punctuation
     result = []
     for part in re.split(r'([,،.۔?؟।]+)', text):
@@ -331,10 +356,23 @@ def _tone_tokens(text):
             # One bounded pause for repeated/mixed punctuation, not one per mark.
             result.append('<pause:%s>' % max(_PAUSES[c] for c in part))
         else:
-            try:
-                result.extend(tokenize(part))
-            except ValueError:
-                pass  # whitespace/unsupported-only fragment; whole text validated
+            if '*' not in text:
+                try:
+                    result.extend(tokenize(part))
+                except ValueError:
+                    pass
+                continue
+            for emphasized, fragment in _emphasis_parts(part):
+                try:
+                    cues = tokenize(fragment)
+                except ValueError:
+                    continue  # whole utterance validated; ignore unsupported fragments
+                if fragment[:1].isspace() and result and not result[-1].startswith('<'):
+                    result.append('<gap>')
+                result.extend(('!' + t if emphasized and not t.startswith('<') else t)
+                              for t in cues)
+                if fragment[-1:].isspace():
+                    result.append('<gap>')
     return result
 
 
@@ -500,7 +538,9 @@ def synthesize(text, *, voice=None, speed='normal', _pitch=None, _lines=True, pr
         text = _normalize(text).translate(URDU_CUES)
     tokens = _tone_tokens(text)
     bank = {}
-    for token in dict.fromkeys(tokens):
+    for key in dict.fromkeys(tokens):
+        emphasized = key.startswith('!')
+        token = key[1:] if emphasized else key
         if token.startswith('<pause:'):
             bank[token] = bytes(2 * round(RATE * float(token[7:-1]) * 175 / rate))
             continue
@@ -508,7 +548,7 @@ def synthesize(text, *, voice=None, speed='normal', _pitch=None, _lines=True, pr
             bank[token] = bytes(2 * round(640 * 175 / rate))
             continue
         voiced = token in {'a', 'aa', 'i', 'ee', 'u', 'oo', 'e', 'ai', 'o', 'au', 'ri', 'uh'}
-        length = round((1120 if voiced else 640) * 175 / rate)
+        length = round((1120 if voiced else 640) * 175 / rate * (1.3 if emphasized else 1))
         frequency = 180 + sum((i + 1) * ord(c) for i, c in enumerate(token)) % 380
         if _pitch is not None:
             frequency *= 2 ** ((_pitch - 50) / 50)
@@ -516,9 +556,9 @@ def synthesize(text, *, voice=None, speed='normal', _pitch=None, _lines=True, pr
         for j in range(length):
             phase = math.tau * frequency * j / RATE
             envelope = min(1.0, j / 96, (length - 1 - j) / 96)
-            sample = 6500 * envelope * (math.sin(phase) + 0.25 * math.sin(2 * phase))
+            sample = (9500 if emphasized else 6500) * envelope * (math.sin(phase) + 0.25 * math.sin(2 * phase))
             struct.pack_into('<h', signal, 2 * j, int(sample))
-        bank[token] = signal
+        bank[key] = signal
     output = io.BytesIO()
     with wave.open(output, 'wb') as wav:
         wav.setparams((1, 2, RATE, 0, 'NONE', 'not compressed'))
@@ -542,12 +582,19 @@ def _speech(text, voice, *, speed='normal', pitch=None):
             voice = 'hi'
         else:
             voice = 'en'
+    parts = _emphasis_parts(text)
+    markup = '*' in text
+    if markup:
+        from html import escape
+        text = ''.join('<prosody volume="loud" pitch="high">' + escape(part) +
+                       '</prosody>' if marked else escape(part)
+                       for marked, part in parts)
     engine = shutil.which('espeak-ng')
     if engine is None:
         return None
     try:
         result = subprocess.run(
-            [engine, '-v', voice, '--stdout', '--stdin'] +
+            [engine, '-v', voice, '--stdout', '--stdin'] + (['-m'] if markup else []) +
             ([] if speed == 'normal' and pitch is None else ['-s', str(rate)]) +
             ([] if pitch is None else ['-p', str(pitch)]),
             input=text.encode('utf-8'), stdout=subprocess.PIPE,
@@ -961,7 +1008,69 @@ def _wav_selftest():
     print('vazir_voice WAV: PASS (PCM widths, stereo, silence, trim, normalize, failures)')
 
 
+def _emphasis_selftest():
+    from tempfile import TemporaryDirectory
+    from unittest.mock import patch
+
+    def audio(data):
+        with wave.open(io.BytesIO(data), 'rb') as wav:
+            frames = wav.getnframes()
+            samples = struct.unpack('<%dh' % frames, wav.readframes(frames))
+            return frames, max(map(abs, samples))
+
+    plain = synthesize('hello')
+    marked = synthesize('*hello*')
+    assert marked == synthesize('*hello*')
+    assert audio(marked)[0] > audio(plain)[0]
+    assert audio(marked)[1] > audio(plain)[1]
+    assert tokenize('*hello* world') == tokenize('hello world')
+    assert synthesize('HELLO') == plain  # CAPS remains legacy case folding
+    assert audio(synthesize('*hello*', speed='slow'))[0] > audio(marked)[0]
+    assert synthesize('  *HELLO* , world? 🙂 ') != synthesize('hello, world?')
+    assert synthesize('*Hyderabad*', pronunciations={'Hyderabad': 'Haidarabad'}) == synthesize('*haidarabad*')
+    assert synthesize('[budha] *hello*') == synthesize('*hello*', speed='slow', _pitch=30)
+    with patch.object(shutil, 'which', return_value=None):
+        assert synthesize('*hello*', voice='en') == marked
+    with patch.object(shutil, 'which', return_value='/mock/espeak-ng'), patch.object(subprocess, 'run') as run:
+        run.return_value.stdout = plain
+        assert synthesize('hello *world*!', voice='en') == plain
+        assert '-m' in run.call_args.args[0]
+        spoken = run.call_args.kwargs['input'].decode('utf-8')
+        assert '<prosody volume="loud" pitch="high">world</prosody>' in spoken
+        assert '*' not in spoken
+        run.side_effect = subprocess.TimeoutExpired('espeak-ng', 15)
+        assert synthesize('*hello*', voice='en') == marked
+    with TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        write_wav('*hello*', root / 'one.wav')
+        assert (root / 'one.wav').read_bytes() == marked
+        write_wav('[chapter 1] [budha] *hello*', root / 'chapters')
+        assert (root / 'chapters' / 'chapter-1.wav').read_bytes() == synthesize('[budha] *hello*')
+        for bad in ('*hello', 'hello*', '**', '**hello**', '* *', '*hello!*', '*hello\nworld*', '*🙂*'):
+            with patch(__name__ + '._speech') as speech:
+                try:
+                    write_wav(bad, root / 'bad.wav')
+                except ValueError:
+                    pass
+                else:
+                    raise AssertionError('accepted malformed emphasis')
+                speech.assert_not_called()
+                assert not (root / 'bad.wav').exists()
+        for bad in ('[budha] *hello', '[chapter 1] hello\n[chapter 2] *bye'):
+            with patch(__name__ + '._render_story_lines') as render:
+                try:
+                    write_wav(bad, root / 'bad-chapters')
+                except ValueError:
+                    pass
+                else:
+                    raise AssertionError('accepted incomplete marked story')
+                render.assert_not_called()
+                assert not (root / 'bad-chapters').exists()
+    print('vazir_voice v9: PASS (emphasis, messy, incomplete, failures, speech fallback, characters, chapters, pronunciations)')
+
+
 def selftest():
+    _emphasis_selftest()
     _pronunciation_selftest()
     from tempfile import TemporaryDirectory
     from unittest.mock import patch
