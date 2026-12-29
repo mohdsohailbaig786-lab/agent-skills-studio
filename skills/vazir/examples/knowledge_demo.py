@@ -33,7 +33,7 @@ def selftest():
     hit = result['hits'][0]
     assert hit['source'] == 'policy.txt'
     assert hit['start_line'] == hit['end_line'] == 1
-    assert result['empty'] == [] and result['warnings'] == []
+    assert result['empty'] == [] and not result['warnings']
     with tempfile.TemporaryDirectory() as tmp:
         try:
             modules().build_index(Path(tmp) / 'missing')
@@ -56,4 +56,4 @@ def main():
 
 if __name__ == '__main__':
     main()
-  
+    
