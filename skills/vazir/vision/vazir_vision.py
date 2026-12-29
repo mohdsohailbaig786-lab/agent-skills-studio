@@ -633,7 +633,7 @@ def selftest():
             assert crop.call_count == 3  # geometry still runs with --no-cleanup
             orient.side_effect = None
             orient.return_value = b'png180'
-            assert prepare(image_path, lang='hin+urd') == (b'png180', (22, 32))
+            assert prepare(image_path, cleanup=False, lang='hin+urd') == (b'png180', (22, 32))
             orient.assert_called_with(b'png', (22, 32), 'hin+urd', None)
             clean.assert_not_called()
             crop.side_effect = OSError('bad crop mask')
