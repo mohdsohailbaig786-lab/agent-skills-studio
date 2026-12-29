@@ -3,6 +3,18 @@
 Run: python3 skills/vazir/memory/vazir_memory.py --test
 Example: m = Memory('private-memory.json'); m.save('preferences', 'language', 'Hindi')
          m.recall('preferences', 'language'); m.forget('preferences', 'language')
+V11: recall(..., fuzzy=True, min_score=0.5) opts into scored fuzzy recall.
+Use exactly one key or keyword (3..128 normalized characters). Returns a list of
+{category, key, value, similarity} hits: exact key/substring matches first, then
+normalized Levenshtein similarity (0..1) descending; pin/importance break ties.
+Key queries match key text/words; keyword queries also match JSON value text.
+Example: recall('tasks', key='homedai', fuzzy=True) can find 'homework due'
+with score 0.5 via 'homework'. This is approximate spelling, not semantic search;
+raise min_score to reduce false positives. Unicode casefold and whitespace are
+normalized only; Roman Urdu is never translated or rewritten. Tags remain exact,
+archives stay excluded, expiry is pruned normally, and recall adds no history.
+Without fuzzy=True every legacy return type, ordering and failure is unchanged.
+No persisted schema changes; the existing Vazir router forwards these options.
 V10: log(category, key, value, **save_options) is a save-compatible revision write.
 All successful value/metadata/link changes automatically record timestamps, action
 and state; history(category, key, archived=False) returns detached oldest-first
@@ -95,6 +107,43 @@ MAX_RECORDS = 256
 MAX_RECORD_BYTES = 16_384
 MAX_STORE_BYTES = 262_144
 MAX_KEY_LENGTH = 128
+
+
+def _edit_similarity(left, right):
+    """Normalized Levenshtein score, using O(min(n, m)) working space."""
+    if left == right:
+        return 1.0
+    if len(left) < len(right):
+        left, right = right, left
+    previous = list(range(len(right) + 1))
+    for row, char in enumerate(left, 1):
+        current = [row]
+        for col, other in enumerate(right, 1):
+            current.append(min(current[-1] + 1, previous[col] + 1,
+                               previous[col - 1] + (char != other)))
+        previous = current
+    return 1.0 - previous[-1] / max(len(left), len(right), 1)
+
+
+def _fuzzy_similarity(query, text):
+    # Unicode casefold/whitespace only: no transliteration or Roman Urdu rewriting.
+    text = ' '.join(text.casefold().split())
+    if query in text:
+        return 1.0
+    words = text.split()
+    width = len(query.split())
+    # Compare a phrase and its words, not a short query against an entire JSON blob.
+    candidates = (words if width == 1 else
+                  (' '.join(words[i:i + width]) for i in range(len(words))))
+    best = 0.0
+    for candidate in candidates:
+        if len(candidate) <= MAX_KEY_LENGTH:
+            # Length bound skips candidates which cannot reach the default cutoff.
+            if min(len(query), len(candidate)) * 2 >= max(len(query), len(candidate)):
+                best = max(best, _edit_similarity(query, candidate))
+    if len(text) <= MAX_KEY_LENGTH:
+        best = max(best, _edit_similarity(query, text))
+    return best
 
 
 def _reject_constant(text):
@@ -643,7 +692,42 @@ class Memory:
                 'tags': dict(sorted(tags.items())), 'importance': importance,
                 'expired': expired}
 
-    def recall(self, category=None, key=None, *, keyword=None, tags=()):
+    def _recall_fuzzy(self, data, category, key, keyword, wanted, min_score):
+        if (key is None) == (keyword is None):
+            raise ValueError('Fuzzy recall needs exactly one key or keyword')
+        if key is not None:
+            _validate_key(key)
+        query = ' '.join((key if key is not None else keyword).casefold().split())
+        if len(query) < 3 or len(query) > MAX_KEY_LENGTH:
+            raise ValueError('Fuzzy query must contain 3 to 128 characters')
+        ranked = []
+        for cat in CATEGORIES if category is None else (category,):
+            for name, value in data[cat].items():
+                labels = data.get('_tags', {}).get(cat, {}).get(name, ())
+                if not wanted.issubset(labels):
+                    continue
+                score = _fuzzy_similarity(query, name)
+                if keyword is not None:
+                    score = max(score, _fuzzy_similarity(
+                        query, _encode(value).decode('utf-8')))
+                if score < min_score:
+                    continue
+                exact = name == key if key is not None else score == 1.0
+                pinned = data.get('_pinned', {}).get(cat, {}).get(name, False)
+                importance = data.get('_importance', {}).get(cat, {}).get(name, 1)
+                ranked.append(((not exact, -score, not pinned, -importance),
+                               {'category': cat, 'key': name, 'value': value,
+                                'similarity': score}))
+        ranked.sort(key=lambda item: item[0])
+        return [item[1] for item in ranked]
+
+    def recall(self, category=None, key=None, *, keyword=None, tags=(),
+               fuzzy=False, min_score=0.5):
+        if type(fuzzy) is not bool:
+            raise ValueError('fuzzy must be a boolean')
+        if (type(min_score) not in (int, float) or not 0.5 <= min_score <= 1
+                or not math.isfinite(min_score)):
+            raise ValueError('min_score must be a finite number from 0.5 to 1')
         if category is not None or key is not None:
             self._category(category)
         wanted = set(_tags(tags))
@@ -652,6 +736,8 @@ class Memory:
                 raise ValueError('Keyword must be nonblank text')
             keyword = keyword.strip().casefold()
         data = self._read()
+        if fuzzy:
+            return self._recall_fuzzy(data, category, key, keyword, wanted, min_score)
 
         def matches(cat, name, value):
             labels = data.get('_tags', {}).get(cat, {}).get(name, ())
@@ -732,6 +818,113 @@ def selftest():
             directory = self.enterContext(tempfile.TemporaryDirectory())
             self.path = Path(directory) / 'memory.json'
             self.memory = Memory(self.path)
+
+        def test_v11_exact_then_closest_and_default_contract(self):
+            m = self.memory
+            m.save('tasks', 'homework due', 'kal', importance=5)
+            m.pin('tasks', 'homework due')
+            m.save('tasks', 'homedai', 'exact')
+            before = self.path.read_bytes()
+            hits = m.recall('tasks', key='homedai', fuzzy=True)
+            self.assertEqual([h['key'] for h in hits], ['homedai', 'homework due'])
+            self.assertEqual([h['similarity'] for h in hits], [1.0, 0.5])
+            self.assertEqual(m.recall('tasks', 'homedai'), 'exact')
+            self.assertEqual(m.recall('tasks'), {'homework due': 'kal', 'homedai': 'exact'})
+            with self.assertRaises(KeyError):
+                m.recall('tasks', 'homewor')
+            self.assertEqual(self.path.read_bytes(), before)
+
+        def test_v11_roman_urdu_messy_keyword_and_tags(self):
+            m = self.memory
+            m.save('tasks', 'Kal dawa lena', {'note': 'Ammi ko dawa deni hai'}, tags=[' Ghar '])
+            m.save('tasks', 'kal dawat', 2, tags=['work'])
+            hits = m.recall('tasks', keyword='  DAWA   DENI HAI  ', tags=['ghar'], fuzzy=True)
+            self.assertEqual(len(hits), 1)
+            self.assertEqual(hits[0]['key'], 'Kal dawa lena')
+            self.assertEqual(hits[0]['similarity'], 1.0)
+            hits = m.recall('tasks', key='kal dawa lenaa', fuzzy=True)
+            self.assertEqual(hits[0]['key'], 'Kal dawa lena')
+            self.assertGreater(hits[0]['similarity'], 0.9)
+            self.assertEqual(m.recall('tasks', key='kal dawa lenaa', tags=['missing'], fuzzy=True), [])
+            hits[0]['value']['note'] = 'changed'
+            self.assertEqual(m.recall('tasks', 'Kal dawa lena')['note'], 'Ammi ko dawa deni hai')
+
+        def test_v11_closest_before_pin_and_stable_ties(self):
+            m = self.memory
+            m.save('tasks', 'planer', 1)
+            m.save('tasks', 'planner', 2)
+            m.save('tasks', 'planet', 3, importance=5)
+            m.pin('tasks', 'planet')
+            hits = m.recall('tasks', key='planer', fuzzy=True)
+            self.assertEqual(hits[0]['key'], 'planer')
+            self.assertEqual(hits[1]['key'], 'planner')
+            self.assertEqual(hits[2]['key'], 'planet')
+            self.assertEqual(m.recall('tasks', key='planer', fuzzy=True, min_score=1), [hits[0]])
+            m.save('preferences', 'planer', False)
+            grouped = m.recall(keyword='planer', fuzzy=True)
+            self.assertEqual([h['category'] for h in grouped[:2]], ['preferences', 'tasks'])
+            self.assertIs(grouped[0]['value'], False)
+
+        def test_v11_expiry_archive_history_and_snapshot(self):
+            m = self.memory
+            with patch.object(time, 'time', return_value=1000):
+                m.save('tasks', 'homework due', 0, expires_in=10)
+                m.save('tasks', 'homework done', None)
+                m.archive('tasks', 'homework done')
+                snapshot = m.export_json()
+                history = m.history('tasks', 'homework due')
+                self.assertEqual(len(m.recall('tasks', key='homedai', fuzzy=True)), 1)
+                self.assertEqual(m.history('tasks', 'homework due'), history)
+                other = Memory(self.path.with_name('copy.json'))
+                other.import_json(snapshot)
+                self.assertEqual(other.recall('tasks', key='homedai', fuzzy=True)[0]['value'], 0)
+            with patch.object(time, 'time', return_value=1010):
+                self.assertEqual(m.recall('tasks', key='homedai', fuzzy=True), [])
+                self.assertEqual(other.recall('tasks', key='homedai', fuzzy=True), [])
+
+        def test_v11_empty_partial_unrelated_and_unicode(self):
+            m = self.memory
+            self.assertEqual(m.recall('tasks', key='adhura', fuzzy=True), [])
+            m.save('tasks', 'homework due', 1)
+            self.assertEqual(m.recall('tasks', key='zzzzzzz', fuzzy=True), [])
+            self.assertEqual(m.recall('tasks', keyword='home', fuzzy=True)[0]['similarity'], 1.0)
+            self.assertEqual(m.recall('tasks', keyword='home'), {'homework due': 1})
+            self.assertEqual(_edit_similarity('kitten', 'sitting'), 1 - 3 / 7)
+            self.assertEqual(_edit_similarity('', ''), 1.0)
+            self.assertEqual(_edit_similarity('abc', ''), 0.0)
+            m.save('preferences', 'زبان اردو', 'اردو')
+            self.assertEqual(m.recall('preferences', key='زبان ارد', fuzzy=True)[0]['key'], 'زبان اردو')
+
+        def test_v11_invalid_requests_are_non_destructive(self):
+            m = self.memory
+            m.save('tasks', 'keep', 1)
+            before = self.path.read_bytes()
+            bad = [dict(), dict(key='keep', keyword='keep'), dict(key=''),
+                   dict(key='ab'), dict(key='x' * 129), dict(keyword=7),
+                   dict(key='keep', min_score=True), dict(key='keep', min_score=0.49),
+                   dict(key='keep', min_score=1.01), dict(key='keep', min_score='0.5'),
+                   dict(key='keep', min_score=float('nan')),
+                   dict(key='keep', min_score=float('inf')),
+                   dict(key='keep', min_score=10 ** 400)]
+            for fields in bad:
+                with self.subTest(fields=fields), self.assertRaises(ValueError):
+                    m.recall('tasks', fuzzy=True, **fields)
+                self.assertEqual(self.path.read_bytes(), before)
+            with self.assertRaises(ValueError):
+                m.recall('tasks', key='keep', fuzzy='yes')
+            with self.assertRaises(ValueError):
+                m.recall('unknown', key='keep', fuzzy=True)
+
+        def test_v11_corrupt_and_io_failures(self):
+            self.path.write_text('{"tasks":', encoding='utf-8')
+            before = self.path.read_bytes()
+            with self.assertRaises(ValueError):
+                self.memory.recall('tasks', key='homework', fuzzy=True)
+            self.assertEqual(self.path.read_bytes(), before)
+            self.path.unlink()
+            with patch.object(Path, 'open', side_effect=PermissionError('denied')):
+                with self.assertRaises(PermissionError):
+                    self.memory.recall('tasks', key='homework', fuzzy=True)
 
         def test_v10_history_normal_restart_and_snapshot(self):
             m = self.memory
