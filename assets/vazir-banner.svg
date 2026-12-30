@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="400" viewBox="0 0 1200 400" role="img" aria-labelledby="title">
+  <title id="title">Vazir v1.0.0 release banner</title>
+  <defs>
+    <linearGradient id="bg"><stop stop-color="#101221"/><stop offset="1" stop-color="#272052"/></linearGradient>
+    <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse"><path d="M32 0H0V32" fill="none" stroke="#fff" stroke-opacity=".07"/></pattern>
+  </defs>
+  <path fill="url(#bg)" d="M0 0h1200v400H0z"/>
+  <path fill="url(#grid)" d="M0 0h1200v400H0z"/>
+  <path fill="#ac96ff" d="M0 0h8v400H0z"/>
+  <g font-family="system-ui,sans-serif">
+    <text x="78" y="114" fill="#c4b5fd" font-size="18" font-weight="700" letter-spacing="5">RELEASE</text>
+    <text x="72" y="231" fill="#fff" font-size="118" font-weight="800">Vazir</text>
+    <rect x="80" y="264" width="151" height="52" rx="26" fill="#d3c5ff"/>
+    <text x="155.5" y="298" text-anchor="middle" fill="#20163f" font-family="monospace" font-size="25" font-weight="700">v1.0.0</text>
+  </g>
+  <g fill="none" stroke="#b9a7ff">
+    <path opacity=".35" d="m930 42 158 158-158 158-158-158z m0 24 134 134-134 134-134-134z"/>
+    <path stroke-width="18" stroke-linecap="round" stroke-linejoin="round" d="m871 161 59 93 59-93"/>
+  </g>
+</svg>
