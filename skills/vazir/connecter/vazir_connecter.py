@@ -12,7 +12,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-VERSION = 6
+VERSION = 7
 KEYS = {"youtube": "YOUTUBE_ACCESS_TOKEN", "telegram": "TELEGRAM_BOT_TOKEN",
         "tiktok": "TIKTOK_ACCESS_TOKEN", "meta": "META_ACCESS_TOKEN",
         "x": "X_ACCESS_TOKEN", "email": "GMAIL_ACCESS_TOKEN", "github": "GITHUB_TOKEN"}
@@ -327,6 +327,39 @@ def feature_test_6():
     assert not c.instagram("123", "caption", "https://example.com/image.jpg", True)["ok"]
 
 
+
+class X(OptionalConnector):
+    """X API v2; disabled unless no-cost access is independently verified.
+    No paid plan is selected, purchased or assumed. OAuth user-context token required.
+    Reference: https://docs.x.com/x-api/posts/create-post
+    """
+    def __init__(self, **kwargs):
+        super().__init__("x", **kwargs)
+
+    def post(self, text, approved=False):
+        if not approved:
+            return result(error="owner approval required")
+        if not isinstance(text, str) or not text.strip() or len(text) > 280:
+            return result(error="text must be 1 to 280 characters")
+        return self.request("https://api.x.com/2/tweets", "POST", {"text": text})
+
+
+def feature_test_7():
+    import io
+    calls = []
+    def mock(req, timeout):
+        calls.append(req)
+        return io.BytesIO(b'{"data":{"id":"tweet"}}')
+    c = X(online=True, enabled=True, free_access=True, env={"X_ACCESS_TOKEN": "fixture"}, transport=mock)
+    assert c.post("hello", True)["ok"]
+    assert json.loads(calls[0].data) == {"text": "hello"}
+    assert not c.post("hello")["ok"]
+    assert not c.post(" " * 281, True)["ok"]
+    assert not c.post(None, True)["ok"]
+    assert not X(env={}).test_connection()["ok"]
+    assert not X(enabled=True, online=True, env={}).post("hello", True)["ok"]
+
+
 def selftest():
     import io
     import unittest
@@ -358,6 +391,7 @@ def selftest():
     feature_test_4()
     feature_test_5()
     feature_test_6()
+    feature_test_7()
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(Tests)
     return unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful()
 
