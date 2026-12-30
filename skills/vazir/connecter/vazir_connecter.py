@@ -12,7 +12,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-VERSION = 3
+VERSION = 4
 KEYS = {"youtube": "YOUTUBE_ACCESS_TOKEN", "telegram": "TELEGRAM_BOT_TOKEN",
         "tiktok": "TIKTOK_ACCESS_TOKEN", "meta": "META_ACCESS_TOKEN",
         "x": "X_ACCESS_TOKEN", "email": "GMAIL_ACCESS_TOKEN", "github": "GITHUB_TOKEN"}
@@ -46,6 +46,11 @@ class Connector:
             req = urllib.request.Request(url, data=body, headers=h, method=method)
             with self.transport(req, timeout=15) as response:
                 data = json.loads(response.read(2097152).decode("utf-8"))
+            if not isinstance(data, dict):
+                return result(error="invalid API response")
+            error = data.get("error")
+            if data.get("ok") is False or (error and (not isinstance(error, dict) or error.get("code") != "ok")):
+                return result(error="platform rejected request")
             return result(True, data=data)
         except urllib.error.HTTPError as exc:
             return result(error="API HTTP " + str(exc.code))
@@ -153,6 +158,46 @@ def feature_test_3():
     assert not YouTube(env={}).upload("x", "title", approved=True)["ok"]
 
 
+
+class Telegram(Connector):
+    def __init__(self, **kwargs):
+        super().__init__("telegram", **kwargs)
+
+    def call(self, method, payload=None):
+        if method not in ("getMe", "getUpdates", "sendMessage"):
+            return result(error="invalid Telegram method")
+        token = self.env.get(KEYS["telegram"], "")
+        return self.request("https://api.telegram.org/bot" + urllib.parse.quote(token, safe=":") + "/" + method, "POST", payload or {})
+
+    def send(self, chat_id, text, approved=False):
+        if not approved:
+            return result(error="owner approval required")
+        if not isinstance(chat_id, (str, int)) or not str(chat_id).strip() or not isinstance(text, str) or not 1 <= len(text) <= 4096:
+            return result(error="invalid chat or text")
+        return self.call("sendMessage", {"chat_id": chat_id, "text": text})
+
+    def read(self, offset=0, limit=20):
+        if type(offset) is not int or offset < 0 or type(limit) is not int or not 1 <= limit <= 100:
+            return result(error="invalid offset or limit")
+        return self.call("getUpdates", {"offset": offset, "limit": limit, "timeout": 0, "allowed_updates": ["message"]})
+
+
+def feature_test_4():
+    import io
+    calls = []
+    def mock(req, timeout):
+        calls.append(req)
+        return io.BytesIO(b'{"ok":true,"result":[]}')
+    c = Telegram(online=True, env={"TELEGRAM_BOT_TOKEN": "fixture"}, transport=mock)
+    assert c.send(1, "hello", approved=True)["ok"]
+    assert c.read(5)["ok"]
+    assert json.loads(calls[1].data)["offset"] == 5
+    assert not c.send(1, "hello")["ok"]
+    assert not c.send(None, "", approved=True)["ok"]
+    assert not c.read(-1)["ok"]
+    assert Telegram(env={}).read()["error"] == "offline"
+
+
 def selftest():
     import io
     import unittest
@@ -181,6 +226,7 @@ def selftest():
                 Connector("missing")
     feature_test_2()
     feature_test_3()
+    feature_test_4()
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(Tests)
     return unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful()
 
