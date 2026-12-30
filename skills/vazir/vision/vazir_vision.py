@@ -1,4 +1,4 @@
-"""Vazir Vision v12: offline OCR for a single scanned page or image.
+"""Vazir Vision v13: offline OCR for a single scanned page or image.
 
 
 
@@ -20,7 +20,7 @@ EXIF orientation is applied first. After the native blur check, near-uniform
 extra borders are auto-cropped using content detection with safety padding;
 confident light tilts (<5 degrees) are then corrected before cleanup and OCR.
 Blank/tiny/sparse pages or ambiguous borders are not cropped. Low-contrast
-content (<24 grayscale levels from the frame) may not be detected; this
+content below the adaptive 12-24 grayscale level threshold may not be detected; this
 conservative heuristic is not perspective correction or semantic segmentation.
 Boxes are [x, y, width, height] in the cropped/corrected image, with white tilt padding;
 width/height describe that image, not the original camera coordinates.
@@ -239,7 +239,7 @@ def auto_crop(gray):
     """Trim only a near-uniform frame, retaining native-pixel content and padding.
 
     Matching corner patches estimate the background (light or dark). A native
-    threshold mask includes EVERY pixel differing by >=24 levels, including
+    threshold mask includes EVERY pixel differing by a noise-adaptive 12-24 levels, including
     disconnected marks; noise may prevent cropping, never force a tighter box.
     Ambiguous corners, blank/tiny/sparse images and negligible trims are no-ops.
     This is not document segmentation or perspective correction. Input limits
@@ -255,7 +255,8 @@ def auto_crop(gray):
     if corners[-1] - corners[0] > 16:
         return gray
     background = corners[len(corners) // 2]
-    bounds = gray.point([255 if abs(v - background) >= 24 else 0
+    threshold = max(12, min(24, corners[-1] - corners[0] + 8))
+    bounds = gray.point([255 if abs(v - background) >= threshold else 0
                          for v in range(256)]).getbbox()
     if bounds is None:
         return gray
@@ -540,6 +541,10 @@ def selftest():
                            foreground if 20 <= x < 80 and 15 <= y < 65 else background)
         assert auto_crop(image) == 'cropped'
         image.crop.assert_called_once_with((16, 11, 84, 69))
+    image = crop_photo((100, 80), lambda x, y:
+                       239 if 20 <= x < 80 and 15 <= y < 65 else 255)
+    assert auto_crop(image) == 'cropped'  # faint document edge on uniform frame
+    image.crop.assert_called_once_with((16, 11, 84, 69))
     # Uneven but near-uniform border and a disconnected content mark survive.
     image = crop_photo((100, 80), lambda x, y:
                        0 if (20 <= x < 80 and 15 <= y < 65) or (x, y) == (8, 8)
