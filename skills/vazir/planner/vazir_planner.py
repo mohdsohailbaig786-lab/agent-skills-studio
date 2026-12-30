@@ -695,10 +695,8 @@ def selftest():
         def test_task_notes(self):
             q = PlannerQueue(" Draft ; Review ")
             self.assertEqual(q.notes(" step-1 "), [])
-            rows = q.add_note(" step-1 ", "  Check wording
-keep detail  ")
-            self.assertEqual(rows, ["Check wording
-keep detail"])
+            rows = q.add_note(" step-1 ", "  Check wording\nkeep detail  ")
+            self.assertEqual(rows, ["Check wording\nkeep detail"])
             rows.clear()
             self.assertEqual(len(q.notes("step-1")), 1)
             for key, text in (("missing", "note"), (None, "note"), ("step-1", " "), ("step-1", 3)):
