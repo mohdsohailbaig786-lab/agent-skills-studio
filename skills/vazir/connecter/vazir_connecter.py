@@ -12,7 +12,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-VERSION = 8
+VERSION = 9
 KEYS = {"youtube": "YOUTUBE_ACCESS_TOKEN", "telegram": "TELEGRAM_BOT_TOKEN",
         "tiktok": "TIKTOK_ACCESS_TOKEN", "meta": "META_ACCESS_TOKEN",
         "x": "X_ACCESS_TOKEN", "email": "GMAIL_ACCESS_TOKEN", "github": "GITHUB_TOKEN"}
@@ -410,6 +410,112 @@ def feature_test_8():
     assert not multi_post("hello", {"t": (telegram, {"approved": True})}, True)["ok"]
 
 
+
+class Gmail(Connector):
+    """Gmail REST API using owner OAuth gmail.readonly/gmail.send scopes.
+    Standard Tier only; no Scaled Tier route, no OAuth token refresh or storage.
+    Reference: https://developers.google.com/workspace/gmail/api/guides/quotas
+    """
+    ROOT = "https://gmail.googleapis.com/gmail/v1/users/me"
+
+    def __init__(self, standard_tier=False, **kwargs):
+        super().__init__("email", **kwargs)
+        self.standard_tier = standard_tier is True
+
+    def request(self, *args, **kwargs):
+        if not self.standard_tier:
+            return result(error="confirm free Standard Tier first")
+        return super().request(*args, **kwargs)
+
+    def read(self, message_id=None, query="", limit=10):
+        if message_id is not None:
+            if not isinstance(message_id, str) or not message_id.isalnum():
+                return result(error="invalid message id")
+            return self.request(self.ROOT + "/messages/" + message_id + "?format=full")
+        if not isinstance(query, str) or type(limit) is not int or not 1 <= limit <= 100:
+            return result(error="invalid query or limit")
+        return self.request(self.ROOT + "/messages?" + urllib.parse.urlencode({"q": query, "maxResults": limit}))
+
+    def send(self, to, subject, body, approved=False, thread_id=None, reply_id=None, references=None):
+        import base64
+        from email.message import EmailMessage
+        from email.utils import parseaddr
+        if not approved:
+            return result(error="owner approval required")
+        if not all(isinstance(x, str) for x in (to, subject, body)) or not body.strip():
+            return result(error="recipient, subject and body required")
+        address = parseaddr(to)[1]
+        if "@" not in address or any(ch in to + subject for ch in "\r\n"):
+            return result(error="invalid email headers")
+        if thread_id is not None and (not isinstance(thread_id, str) or not thread_id.isalnum()):
+            return result(error="invalid thread id")
+        if any(value is not None and (not isinstance(value, str) or "\n" in value or "\r" in value) for value in (reply_id, references)):
+            return result(error="invalid reply headers")
+        message = EmailMessage()
+        message["To"] = to
+        message["Subject"] = subject
+        if reply_id:
+            message["In-Reply-To"] = reply_id
+        if references:
+            message["References"] = references
+        message.set_content(body)
+        payload = {"raw": base64.urlsafe_b64encode(message.as_bytes()).decode("ascii")}
+        if thread_id:
+            payload["threadId"] = thread_id
+        return self.request(self.ROOT + "/messages/send", "POST", payload)
+
+    def reply(self, message_id, body, approved=False):
+        if not approved:
+            return result(error="owner approval required")
+        original = self.read(message_id)
+        if not original["ok"]:
+            return original
+        message = original["data"]
+        payload = message.get("payload")
+        if not isinstance(payload, dict):
+            return result(error="incomplete reply metadata")
+        headers = payload.get("headers", [])
+        if not isinstance(headers, list) or not all(isinstance(h, dict) and isinstance(h.get("name"), str) and isinstance(h.get("value"), str) for h in headers):
+            return result(error="invalid message headers")
+        values = {h.get("name", "").lower(): h.get("value", "") for h in headers}
+        to = values.get("reply-to") or values.get("from", "")
+        mid = values.get("message-id")
+        thread = message.get("threadId")
+        subject = values.get("subject", "")
+        if not isinstance(subject, str) or not isinstance(mid, str) or not mid or not thread:
+            return result(error="incomplete reply metadata")
+        if not subject.lower().startswith("re:"):
+            subject = "Re: " + subject
+        refs = (values.get("references", "") + " " + mid).strip()
+        return self.send(to, subject, body, True, thread, mid, refs)
+
+
+def feature_test_9():
+    import io
+    import base64
+    from email import message_from_bytes
+    calls = []
+    def mock(req, timeout):
+        calls.append(req)
+        if req.method == "GET" and "/messages/" in req.full_url:
+            return io.BytesIO(json.dumps({"threadId": "abc", "payload": {"headers": [
+                {"name": "From", "value": "sender@example.com"}, {"name": "Subject", "value": "Hello"},
+                {"name": "Message-ID", "value": "<original@example.com>"}]}}).encode())
+        return io.BytesIO(b'{"id":"abc"}')
+    c = Gmail(standard_tier=True, online=True, env={"GMAIL_ACCESS_TOKEN": "fixture"}, transport=mock)
+    assert c.read(query="is:unread")["ok"]
+    assert c.send("a@example.com", "Hi", "body", True)["ok"]
+    assert c.reply("abc", "Reply body", True)["ok"]
+    payload = json.loads(calls[-1].data)
+    mail = message_from_bytes(base64.urlsafe_b64decode(payload["raw"]))
+    assert payload["threadId"] == "abc" and mail["In-Reply-To"] == "<original@example.com>"
+    assert mail["To"] == "sender@example.com"
+    assert not c.send("a@example.com\nBcc:bad@example.com", "Hi", "body", True)["ok"]
+    assert not c.reply("abc", "body")["ok"]
+    assert not c.read("../")["ok"]
+    assert not Gmail(env={}).read()["ok"]
+
+
 def selftest():
     import io
     import unittest
@@ -443,6 +549,7 @@ def selftest():
     feature_test_6()
     feature_test_7()
     feature_test_8()
+    feature_test_9()
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(Tests)
     return unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful()
 
