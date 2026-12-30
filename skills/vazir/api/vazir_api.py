@@ -1,5 +1,7 @@
-"""Vazir API v3: local stdlib HTTP health server.
+"""Vazir API v4: local stdlib HTTP health server.
 Use: PORT=8000 python3 skills/vazir/api/vazir_api.py; GET /health -> ok.
+GET /docs -> Roman Urdu guide with bounded original docstring excerpts,
+function signatures and a /call example; class APIs are not exposed.
 GET /skills or /modules -> installed modules and public Python function commands.
 Unavailable components have an explicit error, not a silent omission.
 POST /call application/json: {"module":"language","command":"analyze",
@@ -23,7 +25,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from unittest.mock import Mock, patch
 
 ROUTED = ('language', 'planner', 'memory', 'knowledge', 'voice', 'vision')
-EXCLUDED = {'main', 'selftest', 'serve', 'request', 'load_module', 'call_skill', 'list_skills'}
+EXCLUDED = {'main', 'selftest', 'serve', 'request', 'load_module', 'call_skill', 'list_skills', 'docs'}
 
 
 def module_names():
@@ -144,6 +146,82 @@ def _list_tests():
         assert 'secret' not in json.dumps(list_skills())
 
 
+# Short Roman Urdu glosses of the installed components' usage docstrings.
+# The bounded original excerpt remains alongside each gloss for traceability.
+_PURPOSES = {
+    'language': 'Hindi, Urdu aur Hinglish matn ka tajziya aur lafzi talaash.',
+    'planner': 'Kaam chalaye baghair wazeh qadam aur unki tarteeb ka mansuba banao.',
+    'memory': 'Pasand, guftagu aur kaamon ki yaad local JSON mein rakho; class API alag hai.',
+    'knowledge': 'Local matn mein talaash karo aur asal satron ke hawale pao.',
+    'voice': 'Matn ke taqreebi awaazi tokens aur WAV cues; qudrati awaaz ki guarantee nahi.',
+    'vision': 'Local tasveer se OCR matn nikalo; local OCR runtime alag chahiye.',
+    'talash': 'Web safhe ka matn aur hawale nikalo; fetch aur search ko internet chahiye.',
+    'dimaag': 'Ikhtiyari madadgar aur offline skill mashwara; khud koi skill nahi chalata.',
+    'connecter': 'Malik ki ijazat wale platform adapters; aam tor par offline, class API alag hai.',
+    'cli': 'Module aur uska wazeh command terminal se chalao; history local aur plaintext hai.',
+    'plugin': 'Sirf bharosemand local Python plugins lagao, dekho ya hatao; yeh sandbox nahi.',
+    'haath': 'Wazeh hukm par local file copy, move ya rename karo; overwrite nahi hota.',
+    'kaan': 'Local audio se matn nikalo; pehle se laga Vosk aur munasib model chahiye.',
+    'chor': 'Local video ki editing ki tarteeb samjho; media kaam ko local ffmpeg chahiye.',
+}
+
+
+def docs():
+    """Brief Roman Urdu guide with current, bounded module-docstring evidence."""
+    rows = {}
+    for name in module_names():
+        try:
+            module = load_module(name)
+            source = inspect.getdoc(module) or ''
+            available = commands(module)
+            sample = sorted(available)[:6]
+            rows[name] = {
+                'maqsad': (_PURPOSES.get(name, 'Is module ka kaam asal docstring ke hawale mein dekho.')
+                           if source else 'Is module ki docstring dastiyab nahi; maqsad ka andaza nahi lagaya.'),
+                'asal_docstring': ' '.join(source.split())[:240],
+                'commands': {key: str(inspect.signature(available[key]))[:240] for key in sample},
+                'baqi_commands': max(0, len(available) - len(sample)),
+                'tareeqa': 'POST /call mein module=' + name + ', usi ka command aur args object ya list bhejo.',
+            }
+        except Exception:
+            rows[name] = {'error': 'Module ki madad nahi khul saki; local runtime jaancho.'}
+    return {
+        'madad': 'Pehle /skills se tamam commands dekho. Neeche docstrings ka chhota Roman Urdu khulasa aur asal hawala hai.',
+        'misaal': {'module': 'language', 'command': 'analyze', 'args': {'text': 'kaise ho?'}},
+        'had': 'Sirf public Python functions; classes, private helpers aur main/selftest nahi. Asal hawala apni zaban mein hai, poora tarjuma nahi. Local bharosemand istemaal; file aur internet wale commands soch kar chalao.',
+        'modules': rows,
+    }
+
+
+def _docs_tests():
+    result = docs()
+    assert set(result['modules']) == set(module_names())
+    assert 'Roman Urdu' in result['madad']
+    assert result['misaal']['command'] == 'analyze'
+    for name, row in result['modules'].items():
+        assert 'error' not in row, (name, row)
+        assert row['asal_docstring'] == ' '.join((inspect.getdoc(load_module(name)) or '').split())[:240]
+        assert len(row['commands']) <= 6
+        assert set(row['commands']) <= set(commands(load_module(name)))
+        assert 'POST /call' in row['tareeqa']
+    response = request(path='/docs')
+    assert b'200 OK' in response and b'application/json' in response
+    assert json.loads(response.split(b'\r\n\r\n', 1)[1]) == result
+    assert b'404' in request(path='/docs-missing')
+    with patch(__name__ + '.module_names', return_value=['unknown']):
+        with patch(__name__ + '.load_module', side_effect=ImportError('private path')):
+            assert 'error' in docs()['modules']['unknown']
+            assert 'private path' not in json.dumps(docs())
+        from types import ModuleType
+        empty = ModuleType('empty')
+        with patch(__name__ + '.load_module', return_value=empty):
+            row = docs()['modules']['unknown']
+            assert row['asal_docstring'] == '' and row['commands'] == {}
+            assert 'dastiyab nahi' in row['maqsad']
+            empty.__doc__ = 'A new component without a curated gloss.'
+            assert 'asal docstring' in docs()['modules']['unknown']['maqsad']
+
+
 def port_number(value):
     if isinstance(value, bool):
         raise ValueError("invalid port")
@@ -204,6 +282,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path in ("/skills", "/modules"):
             self.reply(200, encode_json(list_skills()), "application/json; charset=utf-8")
+        elif self.path == "/docs":
+            self.reply(200, encode_json(docs()), "application/json; charset=utf-8")
         elif self.path == "/health":
             self.reply(200, b"ok")
         else:
@@ -239,6 +319,7 @@ def selftest():
     assert b"404" in request(method="POST")
     _call_tests()
     _list_tests()
+    _docs_tests()
     for value in ("oops", "", -1, 65536, None, True, 1.5):
         try:
             port_number(value)
@@ -270,7 +351,7 @@ def selftest():
         else:
             raise AssertionError("bad port accepted")
         factory.assert_not_called()
-    print("vazir api v3 selftest PASS")
+    print("vazir api v4 selftest PASS")
 
 
 if __name__ == "__main__":
