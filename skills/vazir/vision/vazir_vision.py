@@ -162,10 +162,11 @@ def clean_photo(gray):
     """Lift dark shadows, stretch contrast and sharpen without moving pixels."""
     from PIL import ImageFilter, ImageOps
 
-    lut = low_light_lut(gray.histogram())
+    histogram = gray.histogram()
+    lut = low_light_lut(histogram)
+    pale = pale_lut(histogram) if lut is None else None
     if lut is not None:
         gray = gray.point(lut)
-    pale = pale_lut(gray.histogram())
     if pale is not None:
         gray = gray.point(pale)
     return ImageOps.autocontrast(gray, cutoff=0.5).filter(
