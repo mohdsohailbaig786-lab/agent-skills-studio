@@ -1,4 +1,4 @@
-"""Vazir CLI v1: explicit offline module commands, never inferred actions.
+"""Vazir CLI v2: explicit offline module commands, never inferred actions.
 Usage: python3 skills/vazir/cli/vazir_cli.py language analyze kaise ho
        python3 skills/vazir/cli/vazir_cli.py memory save yaad --path /tmp/memory.json
        python3 skills/vazir/cli/vazir_cli.py planner plan bana
@@ -24,7 +24,7 @@ import tempfile
 from pathlib import Path
 from unittest.mock import patch
 
-VERSION = 1
+VERSION = 2
 ROUTED = ('language', 'planner', 'memory', 'knowledge', 'voice', 'vision')
 COMMANDS = {
     'language': {'analyze': 'text', 'romanize': 'text', 'intent': 'text'},
@@ -59,13 +59,42 @@ def load_module(name):
             sys.path.remove(root)
 
 
+def help_list():
+    lines = ['Dastiyab modules aur is CLI ke commands:']
+    for module, commands in COMMANDS.items():
+        lines.append('  ' + module + ': ' + ', '.join(commands))
+    lines += ['', 'Tareeqa: python vazir_cli.py <module> <command> [args]',
+              'Misaal: language analyze kaise ho',
+              'Misaal: planner plan bana',
+              'Misaal: memory save yaad --key meri-note',
+              'Command ki tafseel: <module> <command> --help',
+              'Talash sirf diya hua HTML saaf karta hai; internet band hai.',
+              'Kaan, vision aur media ke liye local runtime alag se chahiye.']
+    return '\n'.join(lines)
+
+
+class RomanParser(argparse.ArgumentParser):
+    def __init__(self, *args, **kwargs):
+        kwargs.setdefault('description', 'Vazir: apna module aur usi ka command chuno.')
+        kwargs.setdefault('epilog', help_list())
+        kwargs.setdefault('formatter_class', argparse.RawTextHelpFormatter)
+        kwargs.setdefault('allow_abbrev', False)
+        super().__init__(*args, **kwargs)
+        self._positionals.title = 'Zaroori hisse'
+        self._optionals.title = 'Ikhtiyari flags'
+        self._actions[0].help = 'yeh madad dikhao aur band karo'
+
+    def format_help(self):
+        return super().format_help().replace('usage:', 'Tareeqa:')
+
+
 def build_parser():
-    parser = argparse.ArgumentParser(description='Vazir offline CLI', allow_abbrev=False)
+    parser = RomanParser(description='Vazir: seedhe commands, bina internet.')
     parser.add_argument('--test', action='store_true')
     modules = parser.add_subparsers(dest='module')
     for name, commands in COMMANDS.items():
         module = modules.add_parser(name, allow_abbrev=False)
-        subs = module.add_subparsers(dest='command', required=True)
+        subs = module.add_subparsers(dest='command')
         for command, shape in commands.items():
             sub = subs.add_parser(command, allow_abbrev=False)
             if shape == 'text':
@@ -148,8 +177,9 @@ def main(argv=None):
         selftest()
         print('Vazir CLI v%d selftests PASS' % VERSION)
         return 0
-    if args.module is None:
-        parser.error('module aur command do')
+    if args.module is None or args.command is None:
+        parser.print_help()
+        return 0
     try:
         result = dispatch(args)
         print(json.dumps(result, ensure_ascii=False, allow_nan=False, default=str))
@@ -162,6 +192,19 @@ def main(argv=None):
 
 def selftest():
     parser = build_parser()
+    for words in ([], ['--help'], ['language'], ['language', '--help'], ['memory', 'save', '--help']):
+        with patch(__name__ + '.load_module', side_effect=AssertionError('help must not import skills')):
+            with contextlib.redirect_stdout(io.StringIO()) as help_out:
+                try:
+                    code = main(words)
+                    assert code == 0
+                except SystemExit as exc:
+                    assert exc.code == 0
+        text = help_out.getvalue()
+        assert 'Dastiyab modules' in text and 'Tareeqa:' in text
+        for module, commands in COMMANDS.items():
+            assert module in text
+            assert all(command in text for command in commands)
     def run(words):
         with contextlib.redirect_stdout(io.StringIO()) as out:
             code = main(words)
@@ -181,7 +224,7 @@ def selftest():
     assert run(['dimaag', 'decide-skill', 'audio'])
     assert not run(['connecter', 'status'])['ok']
     for words in (['missing', 'analyze', 'x'], ['language', 'plan', 'x'],
-                  ['language'], ['language', 'analyze'], ['--test', 'memory', 'recall']):
+                  ['language', 'analyze'], ['--test', 'memory', 'recall']):
         with contextlib.redirect_stderr(io.StringIO()):
             try:
                 main(words)
