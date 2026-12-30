@@ -41,7 +41,7 @@ import argparse
 import heapq
 import re
 import unittest
-from datetime import date
+from datetime import date, timedelta
 from copy import deepcopy
 
 
@@ -336,6 +336,31 @@ class PlannerQueue:
 
     daily_agenda = agenda
 
+    def weekly_view(self, start=None):
+        """Return seven calendar days starting at start (default local today).
+
+        Detached dictionary: days maps ISO dates to unfinished due tasks;
+        overdue and undated are separate lists, not duplicated daily. Future
+        work outside the interval is omitted. Never assigns or mutates tasks.
+        Invalid or overflowing dates raise ValueError.
+        """
+        first = date.today() if start is None else _date(start, "start")
+        try:
+            days = {(first + timedelta(days=i)).isoformat(): [] for i in range(7)}
+        except OverflowError as exc:
+            raise ValueError("week extends beyond supported dates") from exc
+        result = {"days": days, "overdue": [], "undated": []}
+        rows = ([self._active] if self._active is not None else []) + self._pending
+        for task in rows:
+            due = task.get("due_date")
+            if due is None:
+                result["undated"].append(deepcopy(task))
+            elif due < first.isoformat():
+                result["overdue"].append(deepcopy(task))
+            elif due in days:
+                days[due].append(deepcopy(task))
+        return result
+
     def workload(self, members=None, overload_threshold=2):
         """Return advisory unfinished-task counts without changing assignments.
 
@@ -504,6 +529,23 @@ def selftest():
             self.assertEqual(PlannerQueue("unfinished").agenda("2026-12-30"), [])
             with self.assertRaises(ValueError):
                 q.agenda("bad")
+
+        def test_weekly_view(self):
+            q = PlannerQueue("G", [{"id": "a", "title": "A", "due_date": "2026-12-29"},
+                {"id": "b", "title": "B", "due_date": "2027-01-05"},
+                {"id": "c", "title": "C", "due_date": "2027-01-06"},
+                {"id": "d", "title": "D"}])
+            rows = q.weekly_view(" 2026-12-30 ")
+            self.assertEqual(len(rows["days"]), 7)
+            self.assertEqual(rows["days"]["2027-01-05"][0]["id"], "b")
+            self.assertEqual(rows["overdue"][0]["id"], "a")
+            self.assertEqual(rows["undated"][0]["id"], "d")
+            rows["overdue"].clear()
+            self.assertEqual(len(q.weekly_view("2026-12-30")["overdue"]), 1)
+            self.assertEqual(PlannerQueue("G").weekly_view("2026-12-30")["undated"], [])
+            for bad in ("bad", "9999-12-31"):
+                with self.assertRaises(ValueError):
+                    q.weekly_view(bad)
 
         def test_estimate_normal(self):
             self.assertEqual(estimate("Draft"), 5)
