@@ -10,6 +10,8 @@ V20 ngrams(text, n=2)/CLI ngrams TEXT counts contiguous phrases within sentences
 
 V21 readability(text)/CLI readability TEXT returns heuristic ease (0..100), label and word/sentence statistics. Unknown/empty input has score 0 and label unknown. Not a validated school grade or cross-language ranking. Non-str raises TypeError; offline only.
 
+V22 tokenize(text)/CLI tokenize TEXT returns Unicode word tokens for Roman Urdu, retaining case, digits, combining marks and internal apostrophes. Empty -> []; invalid types raise TypeError. Opt-in, offline, and separate from legacy tokens().
+
 Examples:
   python3 vazir_language.py analyze "Kal موسم kaisa hai?"
   python3 vazir_language.py search "mausam" "आज का मौसम" "آج کا موسم"
@@ -210,6 +212,37 @@ def readability(text):
             'words': len(words), 'sentences': len(rows),
             'average_word_length': round(wl, 2),
             'average_sentence_length': round(sl, 2)}
+
+
+def tokenize(text):
+    """Tokenize Roman Urdu words, without translation or spelling changes.
+
+    tokenize("Aap kaise hain?") -> ['Aap', 'kaise', 'hain'].
+    NFC-normalized Unicode letters/digits and attached marks are words;
+    internal straight/curly apostrophes survive (don't, aap's). Hyphens,
+    underscores, emoji and other punctuation separate tokens. Leading/trailing
+    apostrophes and unattached marks are ignored. Urdu/Hindi words work too.
+    This is a lexical tokenizer, not morpheme segmentation or language ID.
+    Empty -> []; non-str -> TypeError. Offline; legacy tokens() is untouched.
+    """
+    if not isinstance(text, str):
+        raise TypeError('text must be a string')
+    text = ud.normalize('NFC', text)
+    result, word = [], []
+    for index, char in enumerate(text):
+        kind = ud.category(char)[0]
+        if kind in 'LN' or (kind == 'M' and word):
+            word.append(char)
+        elif (char in "'’" and word and index + 1 < len(text)
+              and ud.category(text[index - 1])[0] in 'LM'
+              and ud.category(text[index + 1])[0] == 'L'):
+            word.append(char)
+        elif word:
+            result.append(''.join(word))
+            word = []
+    if word:
+        result.append(''.join(word))
+    return result
 
 
 def title(text):
@@ -988,6 +1021,36 @@ def search(query, documents):
 
 
 def selftest():
+    assert tokenize('Aap kaise hain?') == ['Aap', 'kaise', 'hain']
+    assert tokenize("  'Salam'\t aap-ka\n don't 🙂 ۱۲۳") == ['Salam', 'aap', 'ka', "don't", '۱۲۳']
+    assert tokenize('آپ کیسے ہیں؟') == ['آپ', 'کیسے', 'ہیں']
+    assert tokenize('کتابوں پر اِعراب') == ['کتابوں', 'پر', 'اِعراب']
+    assert tokenize('kaise...') == ['kaise']
+    assert tokenize('e\u0301') == ['é']
+    assert tokenize('') == []
+    assert tokenize('?! 🙂') == []
+    for bad in (None, 1, True, b'text', [], {}):
+        try:
+            tokenize(bad)
+        except TypeError:
+            pass
+        else:
+            raise AssertionError('v22 invalid input accepted')
+    import contextlib
+    import io
+    for sample in ('', 'Aaj ka din acha hai?'):
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            main(['tokenize', sample])
+        assert json.loads(output.getvalue()) == tokenize(sample)
+    with contextlib.redirect_stderr(io.StringIO()):
+        try:
+            main(['tokenize'])
+        except SystemExit as exc:
+            assert exc.code != 0
+        else:
+            raise AssertionError('missing CLI input accepted')
+
     assert readability('Aaj din acha hai.')['label'] == 'easy'
     assert readability('  Aaj\t din!\n Kal din?')['sentences'] == 2
     assert readability('سلام دنیا۔')['words'] == 2
@@ -1665,14 +1728,14 @@ def selftest():
             main(args)
         assert json.loads(output.getvalue()) == expected
     assert analyze('achha')['sentiment'] == 'positive'
-    print('Vazir language v21 selftests PASS')
+    print('Vazir language v22 selftests PASS')
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--test', action='store_true')
     sub = parser.add_subparsers(dest='command')
-    for name in ('analyze', 'romanize', 'transliterate', 'intent', 'sentiment', 'detect-language', 'redact', 'tone-check', 'fix-typos', 'simplify', 'shorten', 'expand', 'word-frequency', 'stem', 'ngrams', 'title', 'sentences', 'readability'):
+    for name in ('analyze', 'romanize', 'transliterate', 'intent', 'sentiment', 'detect-language', 'redact', 'tone-check', 'fix-typos', 'simplify', 'shorten', 'expand', 'word-frequency', 'stem', 'ngrams', 'title', 'sentences', 'readability', 'tokenize'):
         sub.add_parser(name).add_argument('text')
     fill = sub.add_parser('fill-template')
     fill.add_argument('template')
@@ -1711,6 +1774,8 @@ def main(argv=None):
         result = ngrams(args.text)
     elif args.command == 'readability':
         result = readability(args.text)
+    elif args.command == 'tokenize':
+        result = tokenize(args.text)
     elif args.command == 'title':
         result = title(args.text)
     elif args.command == 'expand':
