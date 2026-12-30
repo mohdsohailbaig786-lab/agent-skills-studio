@@ -1709,6 +1709,7 @@ def _v17_selftest():
 
 
 def selftest():
+    _v19_selftest()
     _v18_selftest()
     _v17_selftest()
     _flashcards_selftest()
@@ -2191,6 +2192,63 @@ def _v18_selftest():
             raise AssertionError('ambiguous tldr source')
 
 
+
+def key_sentences(text=None, limit=5, *, path=None):
+    """v19: top N full lexical sentences as {text,citation}, source ordered.
+
+    CLI key-sentences --text 'Water flows.' --limit 2; API accepts text OR
+    UTF-8 path. Empty => []; invalid => ValueError; I/O => OSError.
+    Offline stdlib. Skips fenced code/duplicates; unfinished tails retained.
+    Frequency ranking, not semantic inference; punctuation may split abbreviations.
+    """
+    if type(limit) is not int or limit < 1:
+        raise ValueError('limit must be a positive integer')
+    text, source = _document(text, path=path)
+    rows, seen, fence = [], set(), None
+    for number, line in enumerate(text.splitlines(), 1):
+        stripped = line.strip()
+        marker = re.match(r'^(`{3,}|~{3,})', stripped)
+        if marker:
+            char = marker.group()[0]
+            if fence is None:
+                fence = char
+            elif fence == char:
+                fence = None
+            continue
+        if fence:
+            continue
+        for part in re.findall(r'[^.!?।॥۔؟]+[.!?।॥۔؟]?', line):
+            sentence = ' '.join(part.split())
+            terms = [t for t in tokens(sentence) if t not in _STOPWORDS and any(c.isalpha() for c in t)]
+            key = unicodedata.normalize('NFKC', sentence).casefold()
+            if terms and key not in seen:
+                seen.add(key)
+                rows.append((sentence, terms, f'{source}:{number}'))
+    counts = Counter(t for _, terms, _ in rows for t in terms)
+    ranked = sorted(range(len(rows)), key=lambda i: (-sum(counts[t] for t in rows[i][1])/len(rows[i][1]), i))[:limit]
+    return [{'text': rows[i][0], 'citation': rows[i][2]} for i in sorted(ranked)]
+
+
+def _v19_selftest():
+    assert key_sentences('Cats nap. Water flows. Water matters.', 1)[0]['text'] == 'Water flows.'
+    assert key_sentences('\ufeffWater flows.\r\nWater flows.\n~~~py\nHidden secret.\n~~~\nunfinished draft', 9) == [
+        {'text': 'Water flows.', 'citation': '<text>:1'}, {'text': 'unfinished draft', 'citation': '<text>:6'}]
+    assert key_sentences('') == []
+    for bad in (0, True, -1, '2'):
+        try:
+            key_sentences('Water flows.', bad)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('invalid limit')
+    try:
+        key_sentences(None)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError('invalid source')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--test', action='store_true')
@@ -2279,6 +2337,11 @@ def main():
     tiny_source = tiny.add_mutually_exclusive_group(required=True)
     tiny_source.add_argument('--text')
     tiny_source.add_argument('--path')
+    ext = commands.add_parser('key-sentences')
+    ext_source = ext.add_mutually_exclusive_group(required=True)
+    ext_source.add_argument('--text')
+    ext_source.add_argument('--path')
+    ext.add_argument('--limit', type=int, default=5)
     args = parser.parse_args()
     if args.test:
         selftest()
@@ -2288,6 +2351,12 @@ def main():
         except (OSError, ValueError) as error:
             parser.error(str(error))
         print(json.dumps({'tldr': result}, ensure_ascii=True))
+    elif args.command == 'key-sentences':
+        try:
+            result = key_sentences(args.text, path=args.path, limit=args.limit)
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
+        print(json.dumps({'key_sentences': result}, ensure_ascii=True))
     elif args.command == 'entities':
         try:
             result = entities(args.text, args.limit, path=args.path)
