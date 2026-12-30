@@ -43,3 +43,6 @@ jobs:
               out.write('\n'.join(rows) + '\n')
           print('RESULT:', len(skills), 'Python skills;', len(failed), 'failures')
           sys.exit(bool(failed))
+      - name: Run Vazir demo selftest
+        if: ${{ !cancelled() }}
+        run: python examples/vazir_demo.py --test
