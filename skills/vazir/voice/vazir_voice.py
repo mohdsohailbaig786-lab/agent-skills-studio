@@ -14,6 +14,9 @@
 v21 adds [calm] line-local delivery; labels reset at newlines and compose
 with existing characters, emphasis and literal pauses. No demo renders.
 
+v28 adds optional conservative pronunciation auto-guess: wav --auto-pronounce
+and guess TEXT --voice en/hi/ur. Unknown words remain unchanged.
+
 v27 adds jitter INPUT.wav OUTPUT.wav: tiny deterministic timing/gain variation.
 
 v26 adds [x2] to repeat the rest of its line/section twice, including literal
@@ -2530,7 +2533,65 @@ def _jitter_selftest():
     print('vazir_voice v27: PASS (deterministic jitter, identity, stereo, bounds/failures)')
 
 
+def guess_pronunciations(text, *, voice='auto'):
+    """Conservative offline pronunciation guesses, never a linguistic guarantee.
+
+    CLI: guess TEXT --voice en; wav TEXT PATH --auto-pronounce.
+    Outputs a word-to-Roman-cue dictionary accepted by pronunciations=.
+    Known English exceptions / common Roman Hindi-Urdu spellings are handled;
+    unknown words/scripts are left for the speech engine. Explicit dictionaries
+    override guesses. No model downloads, network or third-party core packages.
+    """
+    text = _normalize(text)
+    language = _voice_for(text, voice)
+    lexicon = ({'queue': 'kyoo', 'colonel': 'kernel', 'yacht': 'yot',
+                'island': 'ailand', 'knight': 'nait', 'receipt': 'riseet',
+                'honest': 'onest', 'choir': 'kwair'} if language == 'en' else
+               {'namstey': 'namaste', 'shukriyaa': 'shukriya',
+                'zindgee': 'zindagi', 'kyaa': 'kya', 'acha': 'achchha'})
+    spoken = re.sub(r'\[[^\]]*\]', ' ', text)
+    spoken = re.sub(r'\bspell:[ \t]*\S+', ' ', spoken)
+    words = re.findall(r'(?<![\w])[a-z]+(?![\w])', spoken)
+    return {word: lexicon[word] for word in dict.fromkeys(words) if word in lexicon}
+
+
+def _guessed_overrides(text, voice, raw):
+    explicit = json.loads(raw) if raw is not None else {}
+    if not isinstance(explicit, dict):
+        raise ValueError('pronunciations must be a JSON object')
+    apply_pronunciations(text, explicit)  # validate before merging or rendering
+    guesses = guess_pronunciations(text, voice=voice)
+    guesses.update(explicit)
+    return guesses
+
+
+def _guess_selftest():
+    assert guess_pronunciations('  QUEUE! colonel unknown ') == {'queue': 'kyoo', 'colonel': 'kernel'}
+    assert guess_pronunciations('namstey kyaa', voice='hi') == {'namstey': 'namaste', 'kyaa': 'kya'}
+    assert guess_pronunciations('shukriyaa', voice='ur') == {'shukriyaa': 'shukriya'}
+    assert guess_pronunciations('[happy] spell: queue namaste') == {}
+    assert guess_pronunciations('سلام नमस्ते') == {}
+    assert synthesize('queue', pronunciations=guess_pronunciations('queue')) == synthesize('kyoo')
+    for text, voice in (('hello', 'bad'), ('a' * (LIMIT + 1), 'auto')):
+        try:
+            guess_pronunciations(text, voice=voice)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('invalid pronunciation guess')
+    assert _guessed_overrides('queue', 'en', '{"queue":"koo"}')['queue'] == 'koo'
+    for raw in ('["hello"]', 'null', '{', '{"hello":3}'):
+        try:
+            _guessed_overrides('hello', 'en', raw)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('invalid auto dictionary')
+    print('vazir_voice v28: PASS (conservative guesses, scripts, spelling exclusion, bounds)')
+
+
 def selftest():
+    _guess_selftest()
     _jitter_selftest()
     _repeat_selftest()
     _ramp_selftest()
@@ -2742,6 +2803,10 @@ def main():
     wav = commands.add_parser('wav')
     wav.add_argument('text')
     wav.add_argument('path')
+    wav.add_argument('--auto-pronounce', action='store_true')
+    guess = commands.add_parser('guess')
+    guess.add_argument('text')
+    guess.add_argument('--voice', choices=('auto', 'en', 'hi', 'ur'), default='auto')
     wav.add_argument('--pronunciations', help='inline JSON word-to-pronunciation object')
     wav.add_argument('--chapter', type=int)
     wav.add_argument('--replace', action='store_true')
@@ -2780,7 +2845,9 @@ def main():
     if args.test or args.command is None:
         parser.error('choose exactly one of --test, tokens or wav')
     try:
-        if args.command == 'tokens':
+        if args.command == 'guess':
+            print(json.dumps(guess_pronunciations(args.text, voice=args.voice), ensure_ascii=False))
+        elif args.command == 'tokens':
             print(json.dumps(tokenize(args.text)))
         elif args.command in ('suno', 'analyze'):
             print(json.dumps(suno(args.path, silence_threshold=args.silence_threshold,
@@ -2797,7 +2864,9 @@ def main():
         else:
             write_wav(args.text, args.path, voice=None if args.tones else args.voice, speed=args.speed,
                       chapter=args.chapter, replace=args.replace,
-                      pronunciations=json.loads(args.pronunciations) if args.pronunciations is not None else None)
+                      pronunciations=(_guessed_overrides(args.text, args.voice, args.pronunciations)
+                                      if args.auto_pronounce else
+                                      json.loads(args.pronunciations) if args.pronunciations is not None else None))
     except (ValueError, OSError) as exc:
         parser.error(str(exc))
 
