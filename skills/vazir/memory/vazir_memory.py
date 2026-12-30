@@ -36,6 +36,11 @@ values and self-merge raise ValueError, missing endpoints raise KeyError.
 Union tags, max importance/pin/latest saved time, latest expiry (indefinite wins),
 and redirected links follow dedupe rules; survivor history retained, loser dropped.
 Archives untouched; all changes atomic. Example: m.merge("tasks", "keep", "copy").
+V21: memory_of_the_day(category=None) picks one random detached recent-shaped live
+record, or None for an empty pool. A fresh uniform choice is made on each call
+(not a persisted daily selection); legacy undated records are eligible.
+Example: m.memory_of_the_day("tasks"). Archives excluded; expiry/pin rules apply,
+no history is added. Not a cryptographic random selection; stdlib random only.
 V13: categories() lists all {category, count} live buckets, including empty ones,
 sorted by count descending then category name. Archives are excluded; normal
 expiry/pin rules and atomic cleanup apply. Returns detached data, adds no history.
@@ -815,6 +820,12 @@ class Memory:
         self._drop(data, category, other_key)
         self._write(data)
 
+    def memory_of_the_day(self, category=None):
+        """Pick one random live memory, returning None if none are available."""
+        import random
+        hits = self.recent(MAX_RECORDS, category)
+        return random.choice(hits) if hits else None
+
     def recent(self, limit=5, category=None):
         """Return at most limit live records, newest save first; legacy time None."""
         if type(limit) is not int or limit < 0:
@@ -1236,6 +1247,31 @@ def selftest():
                     m.merge(*args)
                 self.assertEqual(self.path.read_bytes(), before)
             self.assertEqual(Memory(self.path).recall('tasks', 'keep'), {'x': [1]})
+
+        def test_v21_memory_of_the_day(self):
+            m = self.memory
+            self.assertIsNone(m.memory_of_the_day())
+            m.save('tasks', 'a', [1])
+            m.save('preferences', 'b', 2)
+            m.save('tasks', 'hidden', 3)
+            m.archive('tasks', 'hidden')
+            before = self.path.read_bytes()
+            with patch('random.choice', side_effect=lambda hits: hits[0]) as chooser:
+                hit = m.memory_of_the_day('tasks')
+                self.assertEqual(hit['key'], 'a')
+                self.assertEqual(len(chooser.call_args.args[0]), 1)
+                hit['value'].append(9)
+                self.assertEqual(m.recall('tasks', 'a'), [1])
+            self.assertEqual(self.path.read_bytes(), before)
+            with self.assertRaises(ValueError):
+                m.memory_of_the_day('bad')
+            with patch.object(time, 'time', return_value=1000):
+                m.save('conversations', 'expired', 4, expires_in=1)
+            self.assertIsNone(m.memory_of_the_day('conversations'))
+            self.path.write_text('{', encoding='utf-8')
+            with self.assertRaises(ValueError):
+                m.memory_of_the_day()
+            self.assertEqual(self.path.read_text(), '{')
 
         def test_v13_categories_empty_order_counts_and_detachment(self):
             m = self.memory
