@@ -12,7 +12,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-VERSION = 4
+VERSION = 5
 KEYS = {"youtube": "YOUTUBE_ACCESS_TOKEN", "telegram": "TELEGRAM_BOT_TOKEN",
         "tiktok": "TIKTOK_ACCESS_TOKEN", "meta": "META_ACCESS_TOKEN",
         "x": "X_ACCESS_TOKEN", "email": "GMAIL_ACCESS_TOKEN", "github": "GITHUB_TOKEN"}
@@ -198,6 +198,69 @@ def feature_test_4():
     assert Telegram(env={}).read()["error"] == "offline"
 
 
+
+class OptionalConnector(Connector):
+    """Explicit enable plus reviewed no-cost account entitlement; no paid routes."""
+    def __init__(self, platform, enabled=False, free_access=False, **kwargs):
+        super().__init__(platform, **kwargs)
+        self.enabled = enabled is True
+        self.free_access = free_access is True
+
+    def request(self, *args, **kwargs):
+        if not self.enabled:
+            return result(error="connector default off")
+        if not self.free_access:
+            return result(error="free API access not verified")
+        return super().request(*args, **kwargs)
+
+
+class TikTok(OptionalConnector):
+    """Official Direct Post API; app approval, video.publish scope and verified-domain URL required.
+    Reference: https://developers.tiktok.com/doc/content-posting-api-get-started/
+    A successful init is pending processing, not a confirmed public post.
+    """
+    def __init__(self, app_approved=False, **kwargs):
+        super().__init__("tiktok", **kwargs)
+        self.app_approved = app_approved is True
+
+    def post(self, text, video_url=None, approved=False, verified_domain=False):
+        if not approved or not self.app_approved:
+            return result(error="owner and TikTok app approval required")
+        if not isinstance(text, str) or not 1 <= len(text) <= 2200 or not isinstance(video_url, str) or not video_url.startswith("https://") or not verified_domain:
+            return result(error="title and verified HTTPS video URL required")
+        info = self.request("https://open.tiktokapis.com/v2/post/publish/creator_info/query/", "POST", {})
+        if not info["ok"]:
+            return info
+        privacy = info["data"].get("data", {}).get("privacy_level_options", [])
+        if "SELF_ONLY" not in privacy:
+            return result(error="private posting unavailable")
+        return self.request("https://open.tiktokapis.com/v2/post/publish/video/init/", "POST", {
+            "post_info": {"title": text, "privacy_level": "SELF_ONLY", "disable_comment": True, "disable_duet": True, "disable_stitch": True},
+            "source_info": {"source": "PULL_FROM_URL", "video_url": video_url}})
+
+    def status(self, publish_id):
+        if not isinstance(publish_id, str) or not publish_id.strip():
+            return result(error="publish id required")
+        return self.request("https://open.tiktokapis.com/v2/post/publish/status/fetch/", "POST", {"publish_id": publish_id})
+
+
+def feature_test_5():
+    import io
+    calls = []
+    def mock(req, timeout):
+        calls.append(req)
+        return io.BytesIO(b'{"data":{"privacy_level_options":["SELF_ONLY"],"publish_id":"p"},"error":{"code":"ok"}}')
+    kwargs = {"online": True, "env": {"TIKTOK_ACCESS_TOKEN": "fixture"}, "transport": mock}
+    c = TikTok(enabled=True, free_access=True, app_approved=True, **kwargs)
+    assert c.post("title", "https://example.com/video.mp4", True, True)["ok"]
+    assert len(calls) == 2
+    assert c.status("p")["ok"]
+    assert not c.post("title", "https://example.com/video.mp4")["ok"]
+    assert not c.post("title", "http://example.com/video.mp4", True, True)["ok"]
+    assert not TikTok(**kwargs).test_connection()["ok"]
+    assert not TikTok(enabled=True, **kwargs).test_connection()["ok"]
+
+
 def selftest():
     import io
     import unittest
@@ -227,6 +290,7 @@ def selftest():
     feature_test_2()
     feature_test_3()
     feature_test_4()
+    feature_test_5()
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(Tests)
     return unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful()
 
