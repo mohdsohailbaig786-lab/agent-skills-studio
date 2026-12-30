@@ -1,4 +1,4 @@
-"""Vazir Vision v15: offline OCR for a single scanned page or image.
+"""Vazir Vision v16: offline OCR for a single scanned page or image.
 
 
 
@@ -14,6 +14,9 @@ focus guarantee: blank pages also warn; tiny (<3x3) images are not scored.
 Optional --binarize applies a global Otsu threshold after normal cleanup;
 use it only when needed, since faint ink can disappear. --no-cleanup skips
 normal tonal cleanup but does not cancel an explicit --binarize request.
+Python helper fit_image(pillow_image) returns PNG bytes and (width,height),
+shrinking to <=20 MiB/16 MP. It accepts a caller-owned decoded image; analyze
+still rejects oversized local files rather than decoding them unboundedly.
 Tests: python3 vazir_vision.py --test (standard library only).
 Input: local PNG, JPEG or single-frame TIFF; max 20 MiB and 16 MP.
 Output: JSON with dimensions, text, lines, word boxes and confidence, plus
@@ -464,6 +467,51 @@ def orient_photo(png, size, lang, warnings=None):
     return best
 
 
+def bounded_dimensions(width, height, max_pixels=MAX_PIXELS):
+    """Compute a non-upscaling target within 16 MP, without opening a file."""
+    import math
+    if (type(width) is not int or type(height) is not int or min(width, height) < 1
+            or type(max_pixels) is not int or not 1 <= max_pixels <= MAX_PIXELS):
+        raise VisionError('Invalid resize dimensions or pixel budget')
+    scale = min(1.0, math.sqrt(max_pixels / (width*height)))
+    w, h = max(1, int(width*scale)), max(1, int(height*scale))
+    if w*h > max_pixels:
+        if w >= h:
+            w = max(1, max_pixels // h)
+        else:
+            h = max(1, max_pixels // w)
+    return w, h
+
+
+def fit_image(image, *, max_bytes=MAX_BYTES, max_pixels=MAX_PIXELS):
+    """Return bounded PNG bytes and dimensions for a caller-owned Pillow image.
+
+    Explicit helper, not an unbounded file decoder. analyze retains strict input
+    limits. Caller owns source decoding; output is <=20 MiB and <=16 MP. Alpha
+    is composited on white. No disk/network I/O and no mutation of the source.
+    """
+    from PIL import Image
+    if type(max_bytes) is not int or not 1 <= max_bytes <= MAX_BYTES:
+        raise VisionError('Invalid byte budget')
+    size = bounded_dimensions(*image.size, max_pixels)
+    try:
+        for attempt in range(64):
+            smaller = image.resize(size).convert('RGBA')
+            white = Image.new('RGBA', size, 'white')
+            white.alpha_composite(smaller)
+            output = io.BytesIO()
+            white.convert('RGB').save(output, format='PNG')
+            png = output.getvalue()
+            if 0 < len(png) <= max_bytes:
+                return png, size
+            if size == (1, 1):
+                break
+            size = tuple(max(1, int(n * 0.8)) for n in size)
+    except (OSError, ValueError) as exc:
+        raise VisionError('Cannot resize image') from exc
+    raise VisionError('Image cannot fit the byte budget')
+
+
 def otsu_threshold(histogram):
     """Global between-class variance threshold, None for empty/flat pages."""
     if len(histogram) != 256 or any(not isinstance(n, int) or n < 0 for n in histogram):
@@ -667,6 +715,21 @@ def selftest():
         pass
     else:
         raise AssertionError('Expected binarize histogram failure')
+    assert bounded_dimensions(4000, 4000) == (4000, 4000)
+    assert bounded_dimensions(8000, 4000)[0] * bounded_dimensions(8000, 4000)[1] <= MAX_PIXELS
+    assert bounded_dimensions(2, 5) == (2, 5)
+    expect_error(lambda: bounded_dimensions(0, 1))
+    expect_error(lambda: bounded_dimensions(1, 1, MAX_PIXELS+1))
+    resize_api = SimpleNamespace(new=MagicMock())
+    with patch.dict(sys.modules, {'PIL': SimpleNamespace(Image=resize_api)}):
+        image = MagicMock()
+        image.size = (8, 8)
+        rgb = resize_api.new.return_value.convert.return_value
+        rgb.save.side_effect = lambda stream, **kwargs: stream.write(b'PNG')
+        assert fit_image(image, max_pixels=16, max_bytes=3) == (b'PNG', (4, 4))
+        expect_error(lambda: fit_image(image, max_bytes=2))
+        rgb.save.side_effect = OSError('encode')
+        expect_error(lambda: fit_image(image))
     filters = SimpleNamespace(UnsharpMask=MagicMock(return_value='sharpen'))
     ops = SimpleNamespace(autocontrast=MagicMock())
     with patch.dict(sys.modules, {'PIL': SimpleNamespace(
