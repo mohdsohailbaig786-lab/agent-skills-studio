@@ -11,6 +11,9 @@ V15: edit(category, key, value) updates an existing live value atomically, prese
 its tags, importance, pins, links and expiry. saved_at is retained; history records
 the edit. Missing keys raise KeyError; invalid/oversized JSON raises ValueError.
 Unlike save, edit never deduplicates or creates a key. Example: m.edit("tasks", "a", 2).
+V16: tag_count(category=None) returns sorted normalized tag -> live record counts.
+Archives are excluded, pins/expiry match recall; bad categories raise ValueError.
+Example: m.tag_count("tasks") -> {"work": 2}. No history writes.
 V13: categories() lists all {category, count} live buckets, including empty ones,
 sorted by count descending then category name. Archives are excluded; normal
 expiry/pin rules and atomic cleanup apply. Returns detached data, adds no history.
@@ -696,6 +699,18 @@ class Memory:
         data[category][key] = value
         self._write(data)
 
+    def tag_count(self, category=None):
+        """Count each normalized tag once per live record, optionally by category."""
+        if category is not None:
+            self._category(category)
+        data = self._read()
+        result = {}
+        for cat in CATEGORIES if category is None else (category,):
+            for key in data[cat]:
+                for tag in data.get('_tags', {}).get(cat, {}).get(key, ()):
+                    result[tag] = result.get(tag, 0) + 1
+        return dict(sorted(result.items()))
+
     def recent(self, limit=5, category=None):
         """Return at most limit live records, newest save first; legacy time None."""
         if type(limit) is not int or limit < 0:
@@ -977,6 +992,28 @@ def selftest():
                 with self.assertRaises(OSError):
                     m.edit('tasks', 'a', 9)
             self.assertEqual(self.path.read_bytes(), before)
+
+        def test_v16_tag_count(self):
+            m = self.memory
+            self.assertEqual(m.tag_count(), {})
+            m.save('tasks', 'a', 1, tags=[' WORK ', 'work', 'Home'])
+            m.save('preferences', 'b', 2, tags=['work'])
+            m.save('tasks', 'c', 3, tags=['archive'])
+            m.archive('tasks', 'c')
+            self.assertEqual(m.tag_count(), {'home': 1, 'work': 2})
+            self.assertEqual(m.tag_count('tasks'), {'home': 1, 'work': 1})
+            result = m.tag_count()
+            result['work'] = 99
+            self.assertEqual(m.tag_count(), m.stats()['tags'])
+            with self.assertRaises(ValueError):
+                m.tag_count('bad')
+            with patch.object(time, 'time', return_value=1000):
+                m.save('tasks', 'expiry', 4, tags=['old'], expires_in=1)
+            self.assertNotIn('old', m.tag_count())
+            self.path.write_text('{', encoding='utf-8')
+            with self.assertRaises(ValueError):
+                m.tag_count()
+            self.assertEqual(self.path.read_text(), '{')
 
         def test_v13_categories_empty_order_counts_and_detachment(self):
             m = self.memory
