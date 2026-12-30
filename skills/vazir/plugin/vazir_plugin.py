@@ -1,6 +1,7 @@
-"""Vazir PLUGIN v2: install and load trusted local Python plugins.
+"""Vazir PLUGIN v3: install and load trusted local Python plugins.
 
 Usage: python3 vazir_plugin.py install /path/plugin.py
+       python3 vazir_plugin.py list
        python3 vazir_plugin.py run salam '  Amina  '
        python3 vazir_plugin.py --test
 Inputs: local .py file, plugin NAME and string input; optional --plugins-dir.
@@ -90,6 +91,13 @@ def install_plugin(source, directory=DEFAULT_DIR):
     return {"status": "installed", "name": plugin.NAME, "file": target.name}
 
 
+def list_plugins(directory=DEFAULT_DIR):
+    """Return deterministic name/description rows for currently loaded plugins."""
+    plugins = load_plugins(directory)
+    return [{"name": name, "description": plugins[name].DESCRIPTION}
+            for name in sorted(plugins)]
+
+
 def run_plugin(name, text, directory=DEFAULT_DIR):
     if not isinstance(text, str):
         raise TypeError("input must be a string")
@@ -117,10 +125,17 @@ def selftest():
         good = 'NAME = "demo"\nDESCRIPTION = "Echo a string."\ndef run(text):\n    return text\n'
         source.write_text(good, encoding="utf-8")
         assert load_plugins(destination) == {}
+        assert list_plugins(destination) == []
         assert not destination.exists()
         assert install_plugin(source, destination)["status"] == "installed"
         assert run_plugin("demo", "  Salam\nعلی  ", destination) == "  Salam\nعلی  "
         assert run_plugin("demo", "", destination) == ""
+        assert list_plugins(destination) == [{"name": "demo", "description": "Echo a string."}]
+        second = root / "z.py"
+        second.write_text('NAME="alpha"\nDESCRIPTION="Another echo."\ndef run(text): return text', encoding="utf-8")
+        install_plugin(second, destination)
+        assert [row["name"] for row in list_plugins(destination)] == ["alpha", "demo"]
+        (destination / "z.py").unlink()
         original = (destination / "demo.py").read_bytes()
         source.write_text("broken (", encoding="utf-8")
         assert install_plugin(source, destination)["status"] == "already_installed"
@@ -155,7 +170,7 @@ def selftest():
         blocker = root / "file"
         blocker.write_text("not a directory", encoding="utf-8")
         fails(lambda: install_plugin(source, blocker))
-    print("vazir_plugin v2 selftest PASS")
+    print("vazir_plugin v3 selftest PASS")
 
 
 def main(argv=None):
@@ -163,6 +178,7 @@ def main(argv=None):
     parser.add_argument("--test", action="store_true")
     parser.add_argument("--plugins-dir", type=Path, default=DEFAULT_DIR)
     commands = parser.add_subparsers(dest="command")
+    commands.add_parser("list", help="List loaded names and one-line descriptions")
     install = commands.add_parser("install", help="Copy and load a trusted plugin")
     install.add_argument("source")
     run = commands.add_parser("run", help="Run a loaded plugin")
@@ -175,6 +191,8 @@ def main(argv=None):
     try:
         if args.command == "install":
             result = install_plugin(args.source, args.plugins_dir)
+        elif args.command == "list":
+            result = list_plugins(args.plugins_dir)
         elif args.command == "run":
             result = run_plugin(args.name, args.text, args.plugins_dir)
         else:
@@ -188,4 +206,3 @@ def main(argv=None):
 
 if __name__ == "__main__":
     raise SystemExit(main())
-    
