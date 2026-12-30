@@ -29,6 +29,13 @@ Creates mode 0600 file via fsynced temp + exclusive hard link (never overwrites)
 Existing destinations/symlinks raise FileExistsError; source path raises ValueError;
 corruption and filesystem errors propagate, with no partial backup published.
 Needs a filesystem supporting hard links; one writer, trusted destination directory.
+V20: merge(category, key, other_key) explicitly merges two JSON-equal live records
+into key, returning None. Unlike automatic dedupe, the caller chooses the survivor.
+Object key order is ignored, but types/case/whitespace/list order are not; unequal
+values and self-merge raise ValueError, missing endpoints raise KeyError.
+Union tags, max importance/pin/latest saved time, latest expiry (indefinite wins),
+and redirected links follow dedupe rules; survivor history retained, loser dropped.
+Archives untouched; all changes atomic. Example: m.merge("tasks", "keep", "copy").
 V13: categories() lists all {category, count} live buckets, including empty ones,
 sorted by count descending then category name. Archives are excluded; normal
 expiry/pin rules and atomic cleanup apply. Returns detached data, adds no history.
@@ -786,6 +793,28 @@ class Memory:
         raw = self.export_json().encode('utf-8')
         return self._snapshot_file(destination, raw)
 
+    def merge(self, category, key, other_key):
+        """Merge one exact-value duplicate into a caller-selected survivor."""
+        self._category(category)
+        _validate_key(key)
+        _validate_key(other_key)
+        if key == other_key:
+            raise ValueError('Merge needs two distinct keys')
+        data = self._read()
+        for name in (key, other_key):
+            if name not in data[category]:
+                raise KeyError(name)
+        if self._value_token(data[category][key]) != self._value_token(data[category][other_key]):
+            raise ValueError('Merge requires equal JSON values')
+        keys = [key, other_key]
+        deadlines = [data.get('_expires', {}).get(category, {}).get(k) for k in keys]
+        deadline = None if None in deadlines else max(deadlines)
+        self._merge_metadata(data, category, key, keys)
+        self._merge_links(data, category, key, keys)
+        self._set_metadata(data, '_expires', category, key, deadline)
+        self._drop(data, category, other_key)
+        self._write(data)
+
     def recent(self, limit=5, category=None):
         """Return at most limit live records, newest save first; legacy time None."""
         if type(limit) is not int or limit < 0:
@@ -1178,6 +1207,35 @@ def selftest():
             with self.assertRaises(ValueError):
                 m.backup(failed)
             self.assertFalse(failed.exists())
+
+        def test_v20_merge(self):
+            m = self.memory
+            m.save('tasks', 'keep', {'x': [1]}, tags=['home'])
+            m.save('tasks', 'copy', 2, tags=['work'], importance=5)
+            m.pin('tasks', 'copy')
+            m.save('preferences', 'neighbor', 3)
+            m.link('tasks', 'copy', 'preferences', 'neighbor')
+            m.edit('tasks', 'copy', {'x': [1]})
+            before = self.path.read_bytes()
+            with patch.object(os, 'replace', side_effect=OSError('disk')):
+                with self.assertRaises(OSError):
+                    m.merge('tasks', 'keep', 'copy')
+            self.assertEqual(self.path.read_bytes(), before)
+            self.assertIsNone(m.merge('tasks', 'keep', 'copy'))
+            self.assertEqual(m.recall('tasks'), {'keep': {'x': [1]}})
+            self.assertEqual(m.stats()['tags'], {'home': 1, 'work': 1})
+            self.assertEqual(m.importance_range(5, 5)[0]['key'], 'keep')
+            self.assertEqual(m.related('tasks', 'keep')['preferences'], {'neighbor': 3})
+            m.save('tasks', 'different', False)
+            before = self.path.read_bytes()
+            for args, error in [(('tasks', 'keep', 'keep'), ValueError),
+                                (('tasks', 'keep', 'missing'), KeyError),
+                                (('tasks', 'keep', 'different'), ValueError),
+                                (('bad', 'keep', 'different'), ValueError)]:
+                with self.assertRaises(error):
+                    m.merge(*args)
+                self.assertEqual(self.path.read_bytes(), before)
+            self.assertEqual(Memory(self.path).recall('tasks', 'keep'), {'x': [1]})
 
         def test_v13_categories_empty_order_counts_and_detachment(self):
             m = self.memory
