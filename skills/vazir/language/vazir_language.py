@@ -2,6 +2,8 @@
 
 V17 sentences(text)/CLI sentences TEXT returns cleaned sentence strings with terminal punctuation; Roman Urdu and Urdu supported. Empty/no-letter input returns []; wrong types raise TypeError. Newline is a boundary; abbreviations/decimals are heuristic, not linguistic parsing.
 
+V18 word_frequency(text)/CLI word-frequency TEXT returns casefolded Unicode word counts (no stopwords removed). Empty input returns {}; invalid types raise TypeError. Offline deterministic lexical counting.
+
 Examples:
   python3 vazir_language.py analyze "Kal موسم kaisa hai?"
   python3 vazir_language.py search "mausam" "आज का मौसम" "آج کا موسم"
@@ -106,6 +108,19 @@ def sentences(text):
         if any(ud.category(c).startswith('L') for c in piece):
             result.append(piece)
     return result
+
+
+def word_frequency(text):
+    """Count Unicode letter-bearing tokens, case-insensitively.
+
+    word_frequency('Kitab kitab!') -> {'kitab': 2}. Urdu/Hindi marks
+    survive legacy token normalization; digits alone are excluded. No stemming
+    or stopword filtering. Empty -> {}; wrong type -> TypeError. Offline.
+    """
+    if not isinstance(text, str):
+        raise TypeError('text must be a string')
+    return dict(Counter(word.casefold() for word in tokens(text)
+                        if any(ud.category(c).startswith('L') for c in word)))
 
 
 def title(text):
@@ -884,6 +899,32 @@ def search(query, documents):
 
 
 def selftest():
+    assert word_frequency('Kitab kitab! kal') == {'kitab': 2, 'kal': 1}
+    assert word_frequency('  سلام، سلام!\n') == {'سلام': 2}
+    assert word_frequency('kitab adhuri') == {'kitab': 1, 'adhuri': 1}
+    assert word_frequency('۱۲۳ !!!') == {}
+    assert word_frequency('') == {}
+    for bad in (None, 1, True, b'text', [], {}):
+        try:
+            word_frequency(bad)
+        except TypeError:
+            pass
+        else:
+            raise AssertionError('v18 invalid input accepted')
+    import contextlib
+    import io
+    output = io.StringIO()
+    with contextlib.redirect_stdout(output):
+        main(['word-frequency', ''])
+    assert json.loads(output.getvalue()) == word_frequency('')
+    with contextlib.redirect_stderr(io.StringIO()):
+        try:
+            main(['word-frequency'])
+        except SystemExit as exc:
+            assert exc.code != 0
+        else:
+            raise AssertionError('missing CLI input accepted')
+
     assert sentences('Salam! Kya haal hai?') == ['Salam!', 'Kya haal hai?']
     assert sentences('سلام۔ آپ کیسے ہیں؟') == ['سلام۔', 'آپ کیسے ہیں؟']
     assert sentences('  Aaj\t mausam\n acha...  kal') == ['Aaj mausam', 'acha...', 'kal']
@@ -1433,14 +1474,14 @@ def selftest():
             main(args)
         assert json.loads(output.getvalue()) == expected
     assert analyze('achha')['sentiment'] == 'positive'
-    print('Vazir language v17 selftests PASS')
+    print('Vazir language v18 selftests PASS')
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--test', action='store_true')
     sub = parser.add_subparsers(dest='command')
-    for name in ('analyze', 'romanize', 'transliterate', 'intent', 'sentiment', 'detect-language', 'redact', 'tone-check', 'fix-typos', 'simplify', 'shorten', 'expand', 'title', 'sentences'):
+    for name in ('analyze', 'romanize', 'transliterate', 'intent', 'sentiment', 'detect-language', 'redact', 'tone-check', 'fix-typos', 'simplify', 'shorten', 'expand', 'word-frequency', 'title', 'sentences'):
         sub.add_parser(name).add_argument('text')
     fill = sub.add_parser('fill-template')
     fill.add_argument('template')
@@ -1471,6 +1512,8 @@ def main(argv=None):
         result = detect_language(args.text, with_confidence=True)
     elif args.command == 'sentences':
         result = sentences(args.text)
+    elif args.command == 'word-frequency':
+        result = word_frequency(args.text)
     elif args.command == 'title':
         result = title(args.text)
     elif args.command == 'expand':
