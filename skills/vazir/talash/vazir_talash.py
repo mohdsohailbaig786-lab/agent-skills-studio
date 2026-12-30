@@ -1,4 +1,4 @@
-"""Talash v6: bounded public HTTP(S) page fetch using urllib, stdlib only.
+"""Talash v7: bounded public HTTP(S) page fetch using urllib, stdlib only.
 
 API fetch_url(url, timeout=10); CLI: python3 vazir_talash.py fetch https://example.org
 Returns {ok,url,text,citation,error}. HTML is reduced to visible text; scripts,
@@ -6,6 +6,8 @@ styles and noscript are omitted. Plain text supported. No JavaScript rendering.
 Invalid URLs/limits raise ValueError. Network/HTTP/decode/oversize errors return
 ok=False and a clear error; no network is needed for import or --test.
 Explicit fetch and Wikipedia commands use the internet.
+Multi-source extracts: multi_source_summary(urls, limit=5); CLI summarize URL...
+--limit 5. Partial source failures stay visible, no invented synthesis.
 Rate guard: ResearchClient(max_requests=10, window_seconds=60) budgets logical operations (not redirect hops).
 Cache hits bypass the budget; failed attempts count. CLI rate-demo URL.
 Guard applies to this client only, not standalone functions; no automatic retry.
@@ -131,6 +133,7 @@ def fetch_url(url, timeout=10):
 
 
 def selftest():
+    _v7_selftest()
     _v6_selftest()
     _v5_selftest()
     _v4_selftest()
@@ -571,6 +574,110 @@ def _v5_selftest():
             raise AssertionError('invalid cache config')
 
 
+
+def _sentences(text):
+    """Whitespace-normalized lexical sentence extraction, unfinished tails kept."""
+    rows, seen = [], set()
+    for part in re.findall(r'[^.!?।॥۔؟\r\n]+[.!?।॥۔؟]?', text):
+        sentence = ' '.join(part.split())
+        if sentence and any(c.isalpha() for c in sentence) and sentence.casefold() not in seen:
+            seen.add(sentence.casefold())
+            rows.append(sentence)
+    return rows
+
+
+def _rank_sentences(text):
+    from collections import Counter
+    sentences = _sentences(text)
+    terms = [re.findall(r'[^\W\d_]+', sentence.casefold(), re.UNICODE) for sentence in sentences]
+    counts = Counter(t for row in terms for t in row if len(t) > 2)
+    return [sentences[i] for i in sorted(range(len(sentences)), key=lambda i:(
+        -sum(counts[t] for t in terms[i]) / max(1,len(terms[i])), i))]
+
+
+def multi_source_summary(urls, limit=5, *, client=None):
+    """v7: cited extractive summary from up to ten explicit public page URLs.
+
+    multi_source_summary(urls,limit=5,client=ResearchClient()); CLI summarize
+    URL [URL ...] --limit 5. Returns {ok,summary,sentences,sources,errors}.
+    Fetches independently, keeps successful sources when others fail. At least
+    one usable source => ok=True; errors still report partial coverage. Round
+    robin across source-ranked sentences gives coverage up to limit (1..20).
+    Repeated URLs fetched once; no semantic fusion/fact checking or invented
+    claims. Sentences cap display at 600 chars with ellipsis. Offline failure
+    is explicit; offline tests mock fetches. Invalid arguments raise ValueError.
+    """
+    if not isinstance(urls, (list,tuple)) or not 1 <= len(urls) <= 10:
+        raise ValueError('urls must contain 1..10 public HTTP(S) URLs')
+    if type(limit) is not int or not 1 <= limit <= 20:
+        raise ValueError('limit must be an integer in 1..20')
+    urls = list(dict.fromkeys(_url(url) for url in urls))
+    if client is not None and not isinstance(client, ResearchClient):
+        raise ValueError('client must be a ResearchClient')
+    client = client if client is not None else ResearchClient()
+    sources, errors, candidates = [], [], []
+    for url in urls:
+        result = client.fetch(url)
+        if not result.get('ok'):
+            problem = result.get('error') or 'Source unavailable'
+            errors.append({'url':url, 'error':problem})
+            sources.append({'url':url, 'ok':False, 'citation':None, 'error':problem})
+            continue
+        sentences = _rank_sentences(result['text'])
+        citation = result.get('citation') or url
+        if not sentences:
+            problem = 'No usable text in source'
+            errors.append({'url':url,'error':problem})
+            sources.append({'url':url,'ok':False,'citation':citation,'error':problem})
+            continue
+        sources.append({'url':url, 'ok':True, 'citation':citation, 'error':None})
+        candidates.append((citation,sentences))
+    rows = []
+    depth = 0
+    while len(rows) < limit:
+        added = False
+        for citation, sentences in candidates:
+            if depth < len(sentences) and len(rows) < limit:
+                text = sentences[depth]
+                if len(text) > 600:
+                    text = text[:599] + '…'
+                rows.append({'text':text,'citation':citation})
+                added = True
+        if not added:
+            break
+        depth += 1
+    return {'ok':bool(rows), 'summary':' '.join(row['text'] for row in rows),
+            'sentences':rows, 'sources':sources, 'errors':errors}
+
+
+def _v7_selftest():
+    from unittest.mock import patch
+    client = ResearchClient()
+    def fake(url, timeout=10):
+        if 'bad.' in url:
+            return {'ok':False,'error':'offline','text':''}
+        return {'ok':True, 'text':' Water flows. Water matters.\nunfinished draft ', 'citation':url, 'error':None}
+    with patch.object(client,'fetch',side_effect=fake) as call:
+        row = multi_source_summary(['https://example.org','https://example.net','https://bad.example'], 2, client=client)
+        assert row['ok'] and len(row['sentences']) == 2 and len(row['errors']) == 1
+        assert {r['citation'] for r in row['sentences']} == {'https://example.org/','https://example.net/'}
+        assert call.call_count == 3
+        assert len(multi_source_summary(['https://example.org','https://example.org/'],client=client)['sources']) == 1
+    with patch.object(client,'fetch',return_value={'ok':False,'text':'','error':'offline'}):
+        row = multi_source_summary(['https://example.org'],client=client)
+        assert not row['ok'] and row['summary'] == '' and row['errors']
+    with patch.object(client,'fetch',return_value={'ok':True,'text':'  !!! ','citation':'https://example.org/'}):
+        assert not multi_source_summary(['https://example.org'],client=client)['ok']
+    assert _sentences('draft\r\nWater flows. Water flows.') == ['draft','Water flows.']
+    for urls, limit in (([],5), ('https://example.org',5), (['https://example.org'],True), (['http://localhost'],5)):
+        try:
+            multi_source_summary(urls,limit)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('invalid multi-source arguments')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--test', action='store_true')
@@ -592,6 +699,9 @@ def main():
     cached.add_argument('url')
     guarded = commands.add_parser('rate-demo')
     guarded.add_argument('url')
+    summary = commands.add_parser('summarize')
+    summary.add_argument('urls', nargs='+')
+    summary.add_argument('--limit', type=int, default=5)
     args = parser.parse_args()
     if args.test:
         selftest()
@@ -636,6 +746,14 @@ def main():
             parser.error(str(exc))
         print(json.dumps(result, ensure_ascii=True))
         if not result['first']['ok']:
+            return 1
+    elif args.command == 'summarize':
+        try:
+            result = multi_source_summary(args.urls, args.limit)
+        except ValueError as exc:
+            parser.error(str(exc))
+        print(json.dumps(result, ensure_ascii=True))
+        if not result['ok']:
             return 1
     elif args.command == 'fetch':
         try:
