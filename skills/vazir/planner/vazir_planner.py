@@ -249,6 +249,7 @@ class PlannerQueue:
     def __init__(self, goal, tasks=None):
         result = plan(goal, tasks)
         self.questions = result["questions"]
+        self._graph = {t["id"]: deepcopy(t) for t in result["tasks"]}
         self._members = {task["id"].strip(): task["member"].strip()
                          for task in (tasks or ())
                          if isinstance(task.get("member"), str) and task["member"].strip()}
@@ -290,6 +291,29 @@ class PlannerQueue:
         if target < day:
             raise ValueError("new_date must be today or later")
         task["due_date"] = target.isoformat()
+        return deepcopy(task)
+
+    def dependencies(self, task_id, after_id):
+        """Add A-before-B: dependencies("B", "A"). Return B detached.
+
+        Existing edges are idempotent. Missing IDs, cycles, completed or active
+        targets raise ValueError atomically; handoff order stays compatible.
+        """
+        if any(not isinstance(x, str) or not x.strip() for x in (task_id, after_id)):
+            raise ValueError("dependency IDs must be nonempty text")
+        task_id, after_id = task_id.strip(), after_id.strip()
+        rows = deepcopy(self._graph)
+        if task_id not in rows or after_id not in rows:
+            raise ValueError("unknown dependency ID")
+        if task_id in self._done or (self._active is not None and self._active["id"] == task_id):
+            raise ValueError("target must be pending")
+        deps = rows[task_id]["depends_on"]
+        if after_id not in deps:
+            deps.append(after_id)
+        plan("Validate dependencies", list(rows.values()))
+        task = next(t for t in self._pending if t["id"] == task_id)
+        task["depends_on"] = deps[:]
+        self._graph = rows
         return deepcopy(task)
 
     def workload(self, members=None, overload_threshold=2):
@@ -429,6 +453,20 @@ def selftest():
             q.complete("a")
             with self.assertRaises(ValueError):
                 q.reschedule("a", "2027-01-01", "2027-01-01")
+
+        def test_dependencies_edit(self):
+            q = PlannerQueue("G", [{"id": "a", "title": "A"}, {"id": "b", "title": "B", "priority": 9}])
+            self.assertEqual(q.dependencies(" b ", " a ")["depends_on"], ["a"])
+            self.assertEqual(q.dependencies("b", "a")["depends_on"], ["a"])
+            for pair in (("a", "b"), ("b", "b"), ("z", "a"), (None, "a")):
+                with self.assertRaises(ValueError):
+                    q.dependencies(*pair)
+            self.assertEqual(q.assign()["id"], "a")
+            with self.assertRaises(ValueError):
+                q.dependencies("a", "b")
+            self.assertEqual(q.complete("a")["id"], "b")
+            with self.assertRaises(ValueError):
+                q.dependencies("a", "b")
 
         def test_estimate_normal(self):
             self.assertEqual(estimate("Draft"), 5)
