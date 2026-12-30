@@ -6,6 +6,8 @@ V18 word_frequency(text)/CLI word-frequency TEXT returns casefolded Unicode word
 
 V19 stem(word)/CLI stem WORD returns a light Urdu/Hindi/Roman suffix stem. It is not a dictionary lemma; multiword and unknown forms are not guessed. Empty -> empty; non-str -> TypeError. Offline stdlib only.
 
+V20 ngrams(text, n=2)/CLI ngrams TEXT counts contiguous phrases within sentences. Returns a phrase/count dict; empty -> {}. n must be an int in 1..5; bad types/ranges raise TypeError/ValueError. Offline lexical heuristic.
+
 Examples:
   python3 vazir_language.py analyze "Kal موسم kaisa hai?"
   python3 vazir_language.py search "mausam" "आज का मौसम" "آج کا موسم"
@@ -147,6 +149,31 @@ def stem(word):
             if sum(ud.category(c).startswith('L') for c in root) >= 3:
                 return root
     return word
+
+
+def ngrams(text, n=2):
+    """Count contiguous n-word phrases; e.g. ngrams('aaj kal aaj kal').
+
+    Default bigrams, Python n=1..5. Casefolded Unicode word tokens; numbers
+    alone excluded; never cross sentences/newlines. Punctuation within a
+    sentence separates words but does not break the phrase. No stopwords
+    removed. Returns a dict in first-appearance order, not a ranking.
+    Empty -> {}; wrong types -> TypeError, n outside 1..5 -> ValueError.
+    Offline stdlib only; no legacy tokenizer or output changes.
+    """
+    if not isinstance(text, str):
+        raise TypeError('text must be a string')
+    if not isinstance(n, int) or isinstance(n, bool):
+        raise TypeError('n must be an integer')
+    if not 1 <= n <= 5:
+        raise ValueError('n must be between 1 and 5')
+    counts = Counter()
+    for sentence in sentences(text):
+        words = [w.casefold() for w in tokens(sentence)
+                 if any(ud.category(c).startswith('L') for c in w)]
+        counts.update(' '.join(words[i:i + n])
+                      for i in range(len(words) - n + 1))
+    return dict(counts)
 
 
 def title(text):
@@ -925,6 +952,48 @@ def search(query, documents):
 
 
 def selftest():
+    assert ngrams('aaj kal aaj kal') == {'aaj kal': 2, 'kal aaj': 1}
+    assert ngrams('  Aaj\t kal!\n Aaj kal') == {'aaj kal': 2}
+    assert ngrams('سلام دنیا۔ سلام دنیا') == {'سلام دنیا': 2}
+    assert ngrams('aaj. kal') == {}
+    assert ngrams('adhura') == {}
+    assert ngrams('a b c', 3) == {'a b c': 1}
+    assert ngrams('') == {}
+    for invalid in (0, 6, -1):
+        try:
+            ngrams('a b', invalid)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('invalid n accepted')
+    for invalid in (True, 2.0, '2', None):
+        try:
+            ngrams('a b', invalid)
+        except TypeError:
+            pass
+        else:
+            raise AssertionError('non-integer n accepted')
+    for bad in (None, 1, True, b'text', [], {}):
+        try:
+            ngrams(bad)
+        except TypeError:
+            pass
+        else:
+            raise AssertionError('v20 invalid input accepted')
+    import contextlib
+    import io
+    output = io.StringIO()
+    with contextlib.redirect_stdout(output):
+        main(['ngrams', ''])
+    assert json.loads(output.getvalue()) == ngrams('')
+    with contextlib.redirect_stderr(io.StringIO()):
+        try:
+            main(['ngrams'])
+        except SystemExit as exc:
+            assert exc.code != 0
+        else:
+            raise AssertionError('missing CLI input accepted')
+
     assert stem('کتابوں') == 'کتاب'
     assert stem('किताबों') == 'किताब'
     assert stem('  KITABAIN  ') == 'kitab'
@@ -1505,7 +1574,7 @@ def selftest():
                 raise AssertionError('invalid CLI did not fail')
     for args, expected in ((['expand', 'u plz thx'], 'you please thanks'),
                            (['expand', ''], ''),
-                           (['title', 'The school library needs books'], 'school library needs books'),
+                           (['ngrams', 'title', 'The school library needs books'], 'school library needs books'),
                            (['title', ''], ''),
                            (['shorten', 'Basically, we need this file.'], 'we need this file.'),
                            (['shorten', ''], ''),
@@ -1530,7 +1599,7 @@ def selftest():
             main(args)
         assert json.loads(output.getvalue()) == expected
     assert analyze('achha')['sentiment'] == 'positive'
-    print('Vazir language v19 selftests PASS')
+    print('Vazir language v20 selftests PASS')
 
 
 def main(argv=None):
@@ -1572,6 +1641,8 @@ def main(argv=None):
         result = word_frequency(args.text)
     elif args.command == 'stem':
         result = stem(args.text)
+    elif args.command == 'ngrams':
+        result = ngrams(args.text)
     elif args.command == 'title':
         result = title(args.text)
     elif args.command == 'expand':
