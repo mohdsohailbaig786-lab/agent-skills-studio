@@ -1,4 +1,4 @@
-"""Kaan v2: local audio-file-to-text with an optional offline Vosk engine.
+"""Kaan v3: local audio-file-to-text with an optional offline Vosk engine.
 
 Usage: python3 skills/vazir/kaan/vazir_kaan.py transcribe speech.wav --model /local/model
        python3 skills/vazir/kaan/vazir_kaan.py --test
@@ -13,6 +13,8 @@ remote fallback. Missing engine/model raises RuntimeError; malformed audio,
 engine JSON or transcript raises ValueError; filesystem failures raise OSError.
 No microphone capture, network calls, runtime downloads, keys or paid routes.
 Models are user-provided: accuracy and model licensing require separate review.
+v3 adds echo INPUT.wav OUTPUT.wav: Kaan hears, the existing Bijli/Vazir voice
+subsystem speaks the plain transcript. Requires no changes to vazir.py.
 Imports have no side effects. CI mocks Vosk and never renders a voice demo.
 """
 
@@ -158,7 +160,116 @@ def _language_selftest():
     print('vazir_kaan v2: PASS (Hindi/Urdu Unicode, local language models, aliases/failures)')
 
 
+def _speaker_module():
+    """Load the existing Bijli-authored voice subsystem only when requested."""
+    from importlib.util import module_from_spec, spec_from_file_location
+    path = Path(__file__).resolve().parents[1] / 'voice' / 'vazir_voice.py'
+    spec = spec_from_file_location('_kaan_bijli_voice', path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError('local Vazir voice subsystem unavailable')
+    module = module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _spoken_transcript(text):
+    import re
+    import unicodedata
+    # Recognition is data: never promote spoken control syntax into voice tags,
+    # chapter directories, emphasis or spelling commands automatically.
+    text = unicodedata.normalize('NFKC', text).strip()
+    if not text or len(text) > 1000:
+        raise ValueError('speaking bridge requires 1..1000 transcript characters')
+    if any(c in '[]*' for c in text) or re.search(r'(?<!\w)spell:', text, re.I):
+        raise ValueError('recognized voice-control markup requires explicit manual review')
+    return text
+
+
+def listen_and_speak(path, output, *, model=None, language='en', speed='normal', tones=False):
+    """Recognize a file with Kaan, echo plain text through Bijli/Vazir voice.
+
+    CLI: echo INPUT.wav OUTPUT.wav --language ur --model /local/ur-model
+    Optional --tones bypasses speech engines. Otherwise the existing optional
+    local Piper/eSpeak-to-tones fallback is used. No microphone, assistant/LLM,
+    network or demo is started. This echoes words; it does not answer them.
+    New output only; no input overwrite. Empty/excessive/control-marked text
+    fails before synthesis/output, as do invalid language/speed settings.
+    """
+    language = _language(language)
+    if speed not in ('slow', 'normal', 'fast') or not isinstance(tones, bool):
+        raise ValueError('use slow/normal/fast speed and a boolean tones flag')
+    output = Path(output)
+    if output.resolve() == Path(path).resolve():
+        raise ValueError('recognition input and speech output must differ')
+    if output.exists() or output.is_symlink():
+        raise FileExistsError('speech output already exists')
+    result = transcribe(path, model=model, language=language)
+    text = _spoken_transcript(result['text'])
+    speaker = _speaker_module()
+    speaker.write_wav(text, output, voice=None if tones else language, speed=speed)
+    return {'recognition': result, 'output': str(output), 'speaker': 'Bijli/Vazir voice',
+            'voice': language, 'mode': 'tones' if tones else 'local-speech-or-tones'}
+
+
+def _bridge_selftest():
+    from tempfile import TemporaryDirectory
+    from types import SimpleNamespace
+    from unittest.mock import patch, Mock
+    import sys
+    with TemporaryDirectory() as directory:
+        root = Path(directory)
+        source, output = root / 'input.wav', root / 'echo.wav'
+        source.write_bytes(b'not opened by mocked recognition')
+        for language, text in (('en', 'hello'), ('hi', 'नमस्ते'), ('ur', 'السلام علیکم')):
+            writer = Mock()
+            recognized = {'text': text, 'language': language, 'engine': 'vosk'}
+            with patch(__name__ + '.transcribe', return_value=recognized) as hear, patch(__name__ + '._speaker_module', return_value=SimpleNamespace(write_wav=writer)):
+                result = listen_and_speak(source, output, language=language, speed='slow')
+                hear.assert_called_once_with(source, model=None, language=language)
+                writer.assert_called_once_with(text, output, voice=language, speed='slow')
+                assert result['recognition'] == recognized
+                assert result['speaker'] == 'Bijli/Vazir voice'
+        writer = Mock()
+        with patch(__name__ + '.transcribe', return_value={'text': 'hello'}), patch(__name__ + '._speaker_module', return_value=SimpleNamespace(write_wav=writer)):
+            listen_and_speak(source, output, tones=True)
+            assert writer.call_args.kwargs['voice'] is None
+        for text in ('', '   ', 'x' * 1001, '[chapter 1] hello', '［whisper］ hello', '*hello*', 'spell: AB'):
+            with patch(__name__ + '.transcribe', return_value={'text': text}), patch(__name__ + '._speaker_module') as speaker:
+                try:
+                    listen_and_speak(source, output)
+                except ValueError:
+                    pass
+                else:
+                    raise AssertionError('unsafe/empty transcript accepted')
+                speaker.assert_not_called()
+                assert not output.exists()
+        for options in ({'language': 'bad'}, {'speed': 'quick'}, {'tones': 'yes'}):
+            with patch(__name__ + '.transcribe') as hear:
+                try:
+                    listen_and_speak(source, output, **options)
+                except ValueError:
+                    pass
+                else:
+                    raise AssertionError('invalid bridge setting')
+                hear.assert_not_called()
+        output.write_bytes(b'keep')
+        with patch(__name__ + '.transcribe') as hear:
+            for target in (source, output):
+                try:
+                    listen_and_speak(source, target)
+                except (ValueError, FileExistsError):
+                    pass
+                else:
+                    raise AssertionError('overwrote bridge file')
+            hear.assert_not_called()
+        assert output.read_bytes() == b'keep'
+        # Import interoperability only: no synthesis/demo rendering.
+        assert callable(_speaker_module().write_wav)
+    print('vazir_kaan v3: PASS (Kaan/Bijli voice bridge, Unicode, mocked speech, safety/failures)')
+
+
 def selftest():
+    _bridge_selftest()
     _language_selftest()
     from tempfile import TemporaryDirectory
     from types import SimpleNamespace
@@ -260,14 +371,26 @@ def main():
     listen.add_argument('path')
     listen.add_argument('--model')
     listen.add_argument('--language', default='en', help='en, hi or ur; matching local model required')
+    echo = commands.add_parser('echo')
+    echo.add_argument('path')
+    echo.add_argument('output')
+    echo.add_argument('--model')
+    echo.add_argument('--language', default='en')
+    echo.add_argument('--speed', choices=('slow', 'normal', 'fast'), default='normal')
+    echo.add_argument('--tones', action='store_true')
     args = parser.parse_args()
     if args.test and args.command is None:
         selftest()
         return
     if args.test or args.command is None:
-        parser.error('choose --test or transcribe')
+        parser.error('choose --test, transcribe or echo')
     try:
-        print(json.dumps(transcribe(args.path, model=args.model, language=args.language), ensure_ascii=False, allow_nan=False))
+        if args.command == 'echo':
+            result = listen_and_speak(args.path, args.output, model=args.model, language=args.language,
+                                      speed=args.speed, tones=args.tones)
+        else:
+            result = transcribe(args.path, model=args.model, language=args.language)
+        print(json.dumps(result, ensure_ascii=False, allow_nan=False))
     except (ValueError, OSError, RuntimeError) as exc:
         parser.error(str(exc))
 
