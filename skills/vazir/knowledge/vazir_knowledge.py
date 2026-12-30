@@ -1709,6 +1709,7 @@ def _v17_selftest():
 
 
 def selftest():
+    _v18_selftest()
     _v17_selftest()
     _flashcards_selftest()
     _quiz_selftest()
@@ -2155,6 +2156,41 @@ def _quiz_selftest():
         assert quiz(path=note) == []
 
 
+
+def tldr(text=None, *, path=None):
+    """v18: one frequency-ranked sentence, whitespace normalized; not generative.
+
+    API tldr(text) / tldr(path='notes.md'); CLI tldr --text 'Water flows.'.
+    Returns str, empty input => ''. Same validation/I/O errors as summarize.
+    Offline stdlib only; incomplete sentences retained, no inferred facts.
+    """
+    return summarize(text, 1, path=path)
+
+
+def _v18_selftest():
+    assert tldr('Water flows. Water matters.') == 'Water flows.'
+    assert tldr('\ufeff  Water\tflows.\r\nunfinished') == 'Water flows.'
+    assert tldr('unfinished draft') == 'unfinished draft'
+    assert tldr('') == ''
+    for bad in (None, 42, b'bad'):
+        try:
+            tldr(bad)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('invalid tldr accepted')
+    with tempfile.TemporaryDirectory() as temp:
+        note = Path(temp) / 'note.md'
+        note.write_text('Water flows.', encoding='utf-8')
+        assert tldr(path=note) == 'Water flows.'
+        try:
+            tldr('both', path=note)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('ambiguous tldr source')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--test', action='store_true')
@@ -2239,9 +2275,19 @@ def main():
     inp.add_argument('--text')
     inp.add_argument('--path')
     new.add_argument('--limit', type=int, default=5)
+    tiny = commands.add_parser('tldr')
+    tiny_source = tiny.add_mutually_exclusive_group(required=True)
+    tiny_source.add_argument('--text')
+    tiny_source.add_argument('--path')
     args = parser.parse_args()
     if args.test:
         selftest()
+    elif args.command == 'tldr':
+        try:
+            result = tldr(args.text, path=args.path)
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
+        print(json.dumps({'tldr': result}, ensure_ascii=True))
     elif args.command == 'entities':
         try:
             result = entities(args.text, args.limit, path=args.path)
