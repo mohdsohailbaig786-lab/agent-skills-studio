@@ -1,0 +1,163 @@
+"""WATCH ke offline regression tests: temporary files se asli badlav jaancho."""
+
+import importlib.util
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+SPEC = importlib.util.spec_from_file_location("watch_under_test", Path(__file__).with_name("vazir_watch.py"))
+MODULE = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(MODULE)
+Watcher = MODULE.Watcher
+
+
+class WatchTests(unittest.TestCase):
+    """Network ke baghair files, persistence aur commands ki jaanch karo."""
+
+    def setUp(self):
+        """Har test ko alag temporary folder do."""
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.base = Path(self.temp.name)
+        self.root = self.base / "data"
+        self.root.mkdir()
+        self.state = self.base / "state.json"
+        self.w = Watcher(self.state)
+
+    def test_recursive_changes_and_restart(self):
+        """Naya, ghata aur badla file restart ke baad bhi milna chahiye."""
+        old = self.root / "old.txt"
+        old.write_text("old")
+        changed = self.root / "changed.txt"
+        changed.write_text("one")
+        self.w.watch(self.root)
+        self.assertEqual(self.w.check(), [])
+        old.unlink()
+        changed.write_text("two")
+        ns = changed.stat().st_mtime_ns + 2_000_000_000
+        os.utime(changed, ns=(ns, ns))
+        nested = self.root / "sub"
+        nested.mkdir()
+        fresh = nested / "new.txt"
+        fresh.write_text("new")
+        changes = Watcher(self.state).check()
+        self.assertEqual(len(changes), 1)
+        self.assertEqual(changes[0]["added"], [str(fresh)])
+        self.assertEqual(changes[0]["deleted"], [str(old)])
+        self.assertEqual(changes[0]["modified"], [str(changed)])
+        self.assertEqual(Watcher(self.state).check(), [])
+        self.assertEqual(json.loads(self.state.read_text())["version"], 1)
+
+    def test_single_file_delete_recreate(self):
+        """Akeli file mitne aur dobara banne par dono events do."""
+        file = self.root / "one.txt"
+        file.write_text("a")
+        self.w.watch(file)
+        file.unlink()
+        self.assertEqual(self.w.check()[0]["deleted"], [str(file)])
+        file.write_text("b")
+        self.assertEqual(self.w.check()[0]["added"], [str(file)])
+
+    def test_commands_persist_and_run_once(self):
+        """Real command chale, env mile aur bina badlav dobara na chale."""
+        output = self.base / "events.jsonl"
+        program = "import os,sys;open(sys.argv[1],'a').write(os.environ['VAZIR_WATCH_EVENT']+'\\n')"
+        self.w.watch(self.root)
+        self.w.on_change(self.root, [sys.executable, "-c", program, str(output)])
+        self.assertEqual(self.w.check(), [])
+        self.assertFalse(output.exists())
+        (self.root / "a").write_text("a")
+        (self.root / "b").write_text("b")
+        result = Watcher(self.state).check()
+        self.assertEqual(result[0]["command"], {"returncode": 0})
+        lines = output.read_text().splitlines()
+        self.assertEqual(len(lines), 1)
+        self.assertEqual(json.loads(lines[0])["path"], str(self.root))
+        self.assertEqual(self.w.check(), [])
+        self.w.on_change(self.root, None)
+        (self.root / "c").write_text("c")
+        self.assertIsNone(self.w.check()[0]["command"])
+        self.assertEqual(len(output.read_text().splitlines()), 1)
+
+    def test_command_failures_do_not_hide_changes(self):
+        """Nonzero, missing command aur timeout ka natija saaf do."""
+        self.w.watch(self.root, [sys.executable, "-c", "raise SystemExit(7)"])
+        file = self.root / "x"
+        file.write_text("1")
+        self.assertEqual(self.w.check()[0]["command"], {"returncode": 7})
+        self.w.on_change(self.root, [str(self.base / "no-such-executable")])
+        file.write_text("22")
+        self.assertEqual(self.w.check()[0]["command"], {"error": "FileNotFoundError"})
+        with patch.object(MODULE.subprocess, "run", side_effect=subprocess.TimeoutExpired("test", 10)):
+            file.write_text("333")
+            self.assertEqual(self.w.check()[0]["command"], {"error": "TimeoutExpired"})
+        self.assertEqual(self.w.check(), [])
+
+    def test_state_inside_root_and_symlinks(self):
+        """State apne aap event na banaye aur symlink traversal na ho."""
+        w = Watcher(self.root / "watch.json")
+        outside = self.base / "outside"
+        outside.mkdir()
+        (outside / "secret").write_text("no")
+        try:
+            (self.root / "link").symlink_to(outside, target_is_directory=True)
+            (self.root / "loop").symlink_to(self.root, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            pass
+        self.assertEqual(w.watch(self.root)["files"], 0)
+        self.assertEqual(w.check(), [])
+        (outside / "other").write_text("no")
+        self.assertEqual(w.check(), [])
+        (self.root / "yes").write_text("yes")
+        self.assertEqual(w.check()[0]["added"], [str(self.root / "yes")])
+        self.assertEqual(w.check(), [])
+
+    def test_validation_and_corrupt_state(self):
+        """Ghalat input reject ho aur corrupt JSON jaisa hai waisa rahe."""
+        with self.assertRaises(ValueError):
+            self.w.watch(self.base / "missing")
+        for command in ("echo no", [], [1], [""]):
+            with self.assertRaises(ValueError):
+                self.w.watch(self.root, command)
+        with self.assertRaises(KeyError):
+            self.w.on_change(self.root, ["echo"])
+        self.state.write_text("{broken")
+        with self.assertRaises(json.JSONDecodeError):
+            self.w.check()
+        self.assertEqual(self.state.read_text(), "{broken")
+        self.state.write_text('{"version": 9, "watches": {}}')
+        with self.assertRaises(ValueError):
+            self.w.check()
+
+    def test_multiple_roots_and_module_wrappers(self):
+        """Default wrappers aur alag roots ek sath kaam karein."""
+        other = self.base / "other.txt"
+        other.write_text("a")
+        with patch.dict(os.environ, {"VAZIR_WATCH_FILE": str(self.state)}):
+            MODULE.watch(self.root)
+            MODULE.watch(other)
+            MODULE.on_change(other, None)
+            (self.root / "new").write_text("n")
+            other.write_text("longer")
+            self.assertEqual(len(MODULE.check()), 2)
+            self.assertEqual(MODULE.check(), [])
+
+    def test_cli(self):
+        """CLI se register aur check JSON sahi nikle."""
+        command = [sys.executable, str(Path(__file__).with_name("vazir_watch.py")),
+                   "--state", str(self.state)]
+        registered = subprocess.run(command + ["watch", str(self.root)],
+                                    capture_output=True, text=True, check=True)
+        self.assertEqual(json.loads(registered.stdout)["path"], str(self.root))
+        (self.root / "cli").write_text("x")
+        checked = subprocess.run(command + ["check"], capture_output=True, text=True, check=True)
+        self.assertEqual(json.loads(checked.stdout)[0]["added"], [str(self.root / "cli")])
+
+
+if __name__ == "__main__":
+    unittest.main(argv=[sys.argv[0]], verbosity=2)
