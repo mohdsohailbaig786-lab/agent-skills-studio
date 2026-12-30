@@ -22,6 +22,13 @@ V18: importance_range(minimum=1, maximum=5, category=None) returns detached
 Pins rank first, then importance descending, category/key ascending. Legacy score
 is 1; archives excluded. Invalid/reversed bounds raise ValueError.
 Example: m.importance_range(4, 5, "tasks").
+V19: backup(destination) creates a new complete JSON snapshot including archives,
+links, metadata and history; returns the path string. Restore with import_json.
+Example: m.backup("private-backup.json"). Plaintext, NOT encrypted: keep private.
+Creates mode 0600 file via fsynced temp + exclusive hard link (never overwrites).
+Existing destinations/symlinks raise FileExistsError; source path raises ValueError;
+corruption and filesystem errors propagate, with no partial backup published.
+Needs a filesystem supporting hard links; one writer, trusted destination directory.
 V13: categories() lists all {category, count} live buckets, including empty ones,
 sorted by count descending then category name. Archives are excluded; normal
 expiry/pin rules and atomic cleanup apply. Returns detached data, adds no history.
@@ -753,6 +760,32 @@ class Memory:
             -hit['importance'], hit['category'], hit['key']))
         return _decode(_encode(hits))
 
+    def _snapshot_file(self, destination, raw):
+        """Publish a private complete file exclusively; never clobber any path."""
+        destination = Path(destination)
+        if destination.resolve() == self.path.resolve():
+            raise ValueError('Destination must differ from memory store')
+        temporary = None
+        try:
+            with tempfile.NamedTemporaryFile(dir=destination.parent,
+                                             prefix='.memory-', delete=False) as handle:
+                temporary = Path(handle.name)
+                handle.write(raw)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.link(temporary, destination)
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
+        return str(destination)
+
+    def backup(self, destination):
+        """Create a complete plaintext JSON snapshot at a new private path."""
+        if Path(destination).resolve() == self.path.resolve():
+            raise ValueError('Destination must differ from memory store')
+        raw = self.export_json().encode('utf-8')
+        return self._snapshot_file(destination, raw)
+
     def recent(self, limit=5, category=None):
         """Return at most limit live records, newest save first; legacy time None."""
         if type(limit) is not int or limit < 0:
@@ -1112,6 +1145,39 @@ def selftest():
             self.path.write_text('{', encoding='utf-8')
             with self.assertRaises(ValueError):
                 m.importance_range()
+
+        def test_v19_backup(self):
+            m = self.memory
+            m.save('tasks', 'a', {'Urdu': 'yaad'}, tags=['work'], importance=4)
+            m.save('preferences', 'b', 2)
+            m.link('tasks', 'a', 'preferences', 'b')
+            m.pin('tasks', 'a')
+            m.save('conversations', 'old', 3)
+            m.archive('conversations', 'old')
+            destination = self.path.with_name('backup.json')
+            before = self.path.read_bytes()
+            self.assertEqual(m.backup(destination), str(destination))
+            self.assertEqual(destination.read_bytes(), before)
+            if os.name == 'posix':
+                self.assertEqual(destination.stat().st_mode & 0o777, 0o600)
+            restored = Memory(self.path.with_name('restored.json'))
+            restored.import_json(destination.read_text(encoding='utf-8'))
+            self.assertEqual(restored.export_json(), m.export_json())
+            with self.assertRaises(FileExistsError):
+                m.backup(destination)
+            with self.assertRaises(ValueError):
+                m.backup(self.path)
+            failed = self.path.with_name('failed.json')
+            with patch.object(os, 'link', side_effect=OSError('disk')):
+                with self.assertRaises(OSError):
+                    m.backup(failed)
+            self.assertFalse(failed.exists())
+            self.assertEqual(list(self.path.parent.glob('.memory-*')), [])
+            self.assertEqual(self.path.read_bytes(), before)
+            self.path.write_text('{', encoding='utf-8')
+            with self.assertRaises(ValueError):
+                m.backup(failed)
+            self.assertFalse(failed.exists())
 
         def test_v13_categories_empty_order_counts_and_detachment(self):
             m = self.memory
