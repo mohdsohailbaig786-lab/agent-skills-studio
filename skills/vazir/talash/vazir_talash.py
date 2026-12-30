@@ -1,4 +1,4 @@
-"""Talash v4: bounded public HTTP(S) page fetch using urllib, stdlib only.
+"""Talash v5: bounded public HTTP(S) page fetch using urllib, stdlib only.
 
 API fetch_url(url, timeout=10); CLI: python3 vazir_talash.py fetch https://example.org
 Returns {ok,url,text,citation,error}. HTML is reduced to visible text; scripts,
@@ -6,6 +6,8 @@ styles and noscript are omitted. Plain text supported. No JavaScript rendering.
 Invalid URLs/limits raise ValueError. Network/HTTP/decode/oversize errors return
 ok=False and a clear error; no network is needed for import or --test.
 Explicit fetch and Wikipedia commands use the internet.
+Caching: reuse ResearchClient(); CLI cache-demo URL fetches twice and shows hits.
+Successful responses cached in bounded RAM only; no persistent storage.
 DuckDuckGo: duckduckgo_search(query, limit=5); CLI duckduckgo-search QUERY.
 Search returns leads only; verification challenges are reported, not bypassed.
 Wikipedia APIs: wikipedia_search(query, limit=5, language="en") and
@@ -126,6 +128,7 @@ def fetch_url(url, timeout=10):
 
 
 def selftest():
+    _v5_selftest()
     _v4_selftest()
     _v3_selftest()
     _v2_selftest()
@@ -408,6 +411,102 @@ def _v4_selftest():
             raise AssertionError('invalid DuckDuckGo arguments')
 
 
+
+class ResearchClient:
+    """v5: bounded in-memory TTL cache; reuse a client for repeated questions.
+
+    ResearchClient(ttl=300,max_entries=128).fetch(url), .wikipedia_search(query),
+    .wikipedia_summary(title), .duckduckgo_search(query). Successful results only;
+    cached flag reports hits. Copies protect cached data from caller mutation.
+    No disk writes or cross-process persistence. Invalid configuration raises
+    ValueError. Underlying functions retain validation/graceful network errors.
+    """
+    def __init__(self, ttl=300, max_entries=128, *, clock=None):
+        import time
+        from collections import OrderedDict
+        if type(ttl) not in (int,float) or not math.isfinite(ttl) or ttl < 0:
+            raise ValueError('ttl must be finite and nonnegative')
+        if type(max_entries) is not int or not 1 <= max_entries <= 1000:
+            raise ValueError('max_entries must be an integer in 1..1000')
+        if clock is not None and not callable(clock):
+            raise ValueError('clock must be callable')
+        self.ttl = ttl
+        self.max_entries = max_entries
+        self._clock = clock or time.monotonic
+        self._cache = OrderedDict()
+
+    def clear_cache(self):
+        self._cache.clear()
+
+    def _call(self, operation, function, *args):
+        from copy import deepcopy
+        key = (operation, args)
+        now = self._clock()
+        for expired in [key for key, (until, _) in self._cache.items() if until <= now]:
+            del self._cache[expired]
+        if key in self._cache:
+            until, row = self._cache[key]
+            self._cache.move_to_end(key)
+            result = deepcopy(row)
+            result['cached'] = True
+            return result
+        result = function(*args)
+        result = dict(result, cached=False)
+        if result.get('ok') and self.ttl > 0:
+            self._cache[key] = (self._clock() + self.ttl, deepcopy(result))
+            self._cache.move_to_end(key)
+            while len(self._cache) > self.max_entries:
+                self._cache.popitem(last=False)
+        return result
+
+    def fetch(self, url, timeout=10):
+        url = _url(url)
+        if type(timeout) not in (int,float) or not math.isfinite(timeout) or not 0 < timeout <= 60:
+            raise ValueError('timeout must be finite in (0,60]')
+        return self._call('fetch', fetch_url, url, timeout)
+
+    def wikipedia_search(self, query, limit=5, language='en'):
+        return self._call('wikipedia_search', wikipedia_search, _query(query,limit), limit, _language(language))
+
+    def wikipedia_summary(self, title, language='en'):
+        return self._call('wikipedia_summary', wikipedia_summary, _query(title,1), _language(language))
+
+    def duckduckgo_search(self, query, limit=5):
+        return self._call('duckduckgo_search', duckduckgo_search, _query(query,limit), limit)
+
+
+def _v5_selftest():
+    from unittest.mock import patch
+    now = [0]
+    client = ResearchClient(ttl=10, max_entries=1, clock=lambda:now[0])
+    payload = {'ok':True, 'results':[{'title':'Water'}], 'error':None}
+    with patch(__name__ + '.wikipedia_search', return_value=payload) as call:
+        first = client.wikipedia_search(' water ')
+        first['results'][0]['title'] = 'caller mutation'
+        second = client.wikipedia_search('water')
+        assert second['cached'] and second['results'][0]['title'] == 'Water'
+        assert call.call_count == 1
+        now[0] = 10
+        assert not client.wikipedia_search('water')['cached']
+        assert call.call_count == 2
+        client.wikipedia_search('plants')
+        assert len(client._cache) == 1
+        assert not client.wikipedia_search('water')['cached']
+        client.clear_cache()
+        assert not client._cache
+    with patch(__name__ + '.fetch_url', return_value={'ok':False,'text':'','error':'offline'}) as call:
+        client.fetch('https://example.org')
+        client.fetch('https://example.org')
+        assert call.call_count == 2
+    for kwargs in ({'ttl':-1},{'ttl':True},{'ttl':float('nan')},{'max_entries':0},{'max_entries':True},{'clock':42}):
+        try:
+            ResearchClient(**kwargs)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('invalid cache config')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--test', action='store_true')
@@ -425,6 +524,8 @@ def main():
     ddg = commands.add_parser('duckduckgo-search')
     ddg.add_argument('query')
     ddg.add_argument('--limit', type=int, default=5)
+    cached = commands.add_parser('cache-demo')
+    cached.add_argument('url')
     args = parser.parse_args()
     if args.test:
         selftest()
@@ -451,6 +552,15 @@ def main():
             parser.error(str(exc))
         print(json.dumps(result, ensure_ascii=True))
         if not result['ok']:
+            return 1
+    elif args.command == 'cache-demo':
+        try:
+            client = ResearchClient()
+            result = {'first':client.fetch(args.url), 'second':client.fetch(args.url)}
+        except ValueError as exc:
+            parser.error(str(exc))
+        print(json.dumps(result, ensure_ascii=True))
+        if not result['second']['ok']:
             return 1
     elif args.command == 'fetch':
         try:
