@@ -8,9 +8,21 @@ Pillow, Tesseract and language data. Files are touched only by explicit requests
 import argparse
 import json
 import sys
+Usage: python3 skills/vazir/vazir.py language '{"text":"नमस्ते"}'
+Python API: run(module, **kwargs); self-tests: --test.
+Input: module name and a JSON object of operation arguments. Output: JSON.
+Invalid arguments and skill failures exit nonzero. Offline; OCR needs local
+Pillow, Tesseract and language data. Files are touched only by explicit requests.
+"""
+import argparse
+import functools
+import importlib
+import json
+import sys
 import tempfile
 from pathlib import Path
 from unittest.mock import patch
+
 
 if __package__:
     from .language import vazir_language as language
@@ -28,15 +40,21 @@ else:
     from vision import vazir_vision as vision
 
 
+
+
 def memory_action(path, action, category, **fields):
     if action not in ('save', 'recall', 'forget'):
         raise ValueError('unknown memory action')
     return getattr(memory.Memory(path), action)(category, **fields)
 
 
+
+
 def search(path, query, limit=5):
     index = knowledge.build_index(path)
     return {'hits': index.search(query, limit), 'warnings': index.warnings}
+
+
 
 
 def speak(text, path=None):
@@ -46,9 +64,72 @@ def speak(text, path=None):
     return {'path': str(path)}
 
 
+
+
 ROUTES = dict(language=language.analyze, planner=planner.plan,
               memory=memory_action, knowledge=search, voice=speak,
               vision=vision.analyze)
+
+
+
+
+
+# CORE v2: explicit command allowlists; optional engines load only on request.
+COMMANDS = {
+    'haath': {'copy': 'copy', 'move': 'move', 'rename': 'rename',
+              'zip': 'zip_files', 'unzip': 'unzip', 'batch': 'batch'},
+    'kaan': {'transcribe': 'transcribe', 'echo': 'listen_and_speak'},
+    'chor': {'analyze': 'analyze_video', 'pattern': 'pattern',
+             'report': 'style_report', 'apply': 'apply_style'},
+    'talash': {'fetch': 'fetch_url', 'wikipedia-search': 'wikipedia_search',
+               'wikipedia-summary': 'wikipedia_summary',
+               'duckduckgo-search': 'duckduckgo_search',
+               'summarize': 'multi_source_summary', 'report': 'research_report'},
+}
+
+
+def load_module(name):
+    prefix = (__package__ + '.') if __package__ else ''
+    return importlib.import_module(prefix + name + '.vazir_' + name)
+
+
+def command_route(name, command=None, **kwargs):
+    command = command or {'kaan': 'transcribe', 'chor': 'analyze',
+                          'talash': 'fetch'}.get(name)
+    if command not in COMMANDS[name]:
+        raise ValueError('Ghalat command: ' + str(command))
+    target = load_module(name)
+    if name == 'chor' and command == 'report':
+        return target.style_report(target.analyze_video(**kwargs))
+    return getattr(target, COMMANDS[name][command])(**kwargs)
+
+
+for _name in COMMANDS:
+    ROUTES[_name] = functools.partial(command_route, _name)
+
+
+def router_selftest():
+    from types import SimpleNamespace
+    for name, commands in COMMANDS.items():
+        for command, function in commands.items():
+            fake = SimpleNamespace(**{function: lambda **kw: kw})
+            if name == 'chor' and command == 'report':
+                fake.analyze_video = lambda **kw: kw
+                fake.style_report = lambda value: value
+            with patch(__name__ + '.load_module', return_value=fake):
+                assert run(name, command=command, marker='messy !') == {'marker': 'messy !'}
+        try:
+            run(name, command='not-a-command')
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('unknown command accepted')
+    with tempfile.TemporaryDirectory() as tmp:
+        src, dst = Path(tmp) / 'source.txt', Path(tmp) / 'copy.txt'
+        src.write_text('hello', encoding='utf-8')
+        assert run('haath', command='copy', source=src, destination=dst)
+        assert dst.read_text(encoding='utf-8') == 'hello'
+    assert run('chor', command='pattern', observations={'duration': 10, 'cuts': [2, 5], 'captions': []})
 
 
 def run(module, **kwargs):
@@ -57,7 +138,10 @@ def run(module, **kwargs):
     return ROUTES[module](**kwargs)
 
 
+
+
 def selftest():
+    router_selftest()
     assert run('language', text='  नमस्ते ، موسم!  ')
     assert run('planner', goal='Prepare release') is not None
     assert run('voice', text='Hello नमस्ते!')
@@ -83,6 +167,8 @@ def selftest():
         raise AssertionError('expected request failure')
 
 
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('module', nargs='?', choices=tuple(ROUTES))
@@ -102,6 +188,8 @@ def main():
         print(json.dumps(run(args.module, **payload), ensure_ascii=False))
     except (ValueError, TypeError, KeyError, OSError, vision.VisionError) as exc:
         parser.error(str(exc))
+
+
 
 
 if __name__ == '__main__':
