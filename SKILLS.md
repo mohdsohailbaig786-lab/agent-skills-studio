@@ -1,0 +1,356 @@
+# Skill gallery — COMMUNITY v2
+
+Yeh gallery skills/ ki asli files aur unki usage docstrings/instructions padh kar banayi gayi hai. Har entry mein asal file ka naam, link aur ek line ka ta'aruf hai; filename hi yahan skill ki pehchan hai.
+
+## Is gallery ko kaise padhein aur update karein
+
+- Python (.py) entries executable tools hain; unke inputs, limits aur --test ki tafseel linked file mein dekhein. Optional engines ya packages ki zaroorat har tool ke mutabiq alag hai.
+- Markdown (.md) entries manual prompt/instruction skills hain; unhein Python test pass na samjhein.
+- .gitkeep, INDEX.md, README.md, BATCHES.md aur ROUND1.md index/record files hain, alag skills nahin; is liye gallery entries mein nahin gine gaye. Vazir examples alag misaalon ke neeche hain, nayi core skills nahin.
+- Nayi skill add, rename ya remove ho to isi SKILLS.md ko update karte rahein: sahi module, durust relative link aur Roman Urdu mein ek line ka haqeeqi ta'aruf rakhein. Alag duplicate gallery na banayein.
+- [CONTRIBUTING.md](CONTRIBUTING.md) aur [SKILL_FORMAT.md](SKILL_FORMAT.md) ki pairwi karein; ek skill ek commit. Yeh fehrist functionality ka mukhtasar ta'aruf hai, test certificate nahin.
+
+## Bijli — Awaaz aur audio
+
+- [audio_probe.py](skills/bijli/audio_probe.py) — PCM WAV ki muddat, codec, sample rate aur channels batata hai.
+- [autocorrelation_lags.py](skills/bijli/autocorrelation_lags.py) — Mono samples ke zero se max_lag tak raw autocorrelation nikalta hai.
+- [beat_grid.py](skills/bijli/beat_grid.py) — Constant tempo ko sample-accurate musical edit markers mein badalta hai.
+- [channel_router.py](skills/bijli/channel_router.py) — PCM frames ke channels reorder, duplicate ya silent insert karta hai.
+- [convolution_reverb.py](skills/bijli/convolution_reverb.py) — Explicit impulse response se mono audio ki full convolution karta hai.
+- [crest_factor.py](skills/bijli/crest_factor.py) — Peak-to-RMS ratio deta hai; khamoshi par null.
+- [cue_sheet_parser.py](skills/bijli/cue_sheet_parser.py) — Mehdood single-file AUDIO CD cue sheet se track offsets nikalta hai.
+- [cumulative_energy.py](skills/bijli/cumulative_energy.py) — Mono sample squares ka running total nikalta hai.
+- [dc_offset_remove.py](skills/bijli/dc_offset_remove.py) — Normalized PCM ka constant DC bias hatata hai, peak normalize nahin karta.
+- [dct_audio_transform.py](skills/bijli/dct_audio_transform.py) — Mono block ka orthonormal type-II discrete cosine transform nikalta hai.
+- [energy_centroid.py](skills/bijli/energy_centroid.py) — Energy-weighted sample position deta hai; khamoshi par null.
+- [equal_power_pan.py](skills/bijli/equal_power_pan.py) — Mono samples ko equal-power gains se stereo mein pan karta hai.
+- [goertzel_tone_power.py](skills/bijli/goertzel_tone_power.py) — Ek audio frequency par unnormalized squared DFT magnitude naapta hai.
+- [haar_wavelet.py](skills/bijli/haar_wavelet.py) — Paired samples ka ek orthonormal Haar analysis level nikalta hai.
+- [hadamard_audio_transform.py](skills/bijli/hadamard_audio_transform.py) — Chhote audio block ka orthonormal Walsh-Hadamard transform nikalta hai.
+- [hann_window.py](skills/bijli/hann_window.py) — Audio block par symmetric Hann taper lagata hai.
+- [linear_resample.py](skills/bijli/linear_resample.py) — Explicit positive rate ratio par mono samples interpolate karta hai.
+- [loudness_report.py](skills/bijli/loudness_report.py) — Sample peak aur mumkin PCM clipping batata hai, LUFS ya true peak nahin.
+- [median_despike.py](skills/bijli/median_despike.py) — Odd-width centered median filter se chhote impulses hatata hai.
+- [mid_side_codec.py](skills/bijli/mid_side_codec.py) — Stereo L/R aur mid/side ke darmiyan encode/decode karta hai.
+- [moving_average.py](skills/bijli/moving_average.py) — Mono samples par causal trailing-window smoothing lagata hai.
+- [mu_law_compand.py](skills/bijli/mu_law_compand.py) — Normalized mono audio par continuous mu-law compression lagata hai.
+- [pcm_quantizer.py](skills/bijli/pcm_quantizer.py) — Normalized samples ko signed PCM integers banata aur clipping ginta hai.
+- [peak_decay_envelope.py](skills/bijli/peak_decay_envelope.py) — Instant attack aur per-sample decay se peak envelope track karta hai.
+- [polarity_invert.py](skills/bijli/polarity_invert.py) — Sample order badle baghair mono polarity ulatata hai.
+- [pre_emphasis.py](skills/bijli/pre_emphasis.py) — First-order FIR pre-emphasis lagata hai.
+- [rail_run_report.py](skills/bijli/rail_run_report.py) — Full-scale ya over-range musalsal samples ke half-open spans batata hai.
+- [ring_modulate.py](skills/bijli/ring_modulate.py) — Audio ko sinusoidal carrier se multiply karke ring modulation karta hai.
+- [sample_crossfade.py](skills/bijli/sample_crossfade.py) — Barabar lambai ke mono arrays ko linear fade se milata hai.
+- [sample_difference.py](skills/bijli/sample_difference.py) — Adjacent samples ke first differences nikalta hai, padding nahin.
+- [sample_reverse.py](skills/bijli/sample_reverse.py) — Offline reverse edit ke liye mono sample order ulatata hai.
+- [schroeder_allpass.py](skills/bijli/schroeder_allpass.py) — Mono audio ko feedback Schroeder all-pass delay se guzarta hai.
+- [sign_occupancy.py](skills/bijli/sign_occupancy.py) — Negative, zero aur positive samples ginta hai, transitions nahin.
+- [silence_cutter.py](skills/bijli/silence_cutter.py) — Signed 16-bit PCM WAV ki khamoshi offline hatata hai.
+- [single_tap_echo.py](skills/bijli/single_tap_echo.py) — Ek delayed dry-signal copy jorta aur poori tail rakhta hai.
+- [slew_limiter.py](skills/bijli/slew_limiter.py) — Consecutive output changes limit karta hai, peak ceiling nahin.
+- [speech_cepstral_lifter.py](skills/bijli/speech_cepstral_lifter.py) — Pehle se bane cepstral features par sinusoidal liftering lagata hai.
+- [speech_delta_features.py](skills/bijli/speech_delta_features.py) — Replicated edge frames se regression delta features nikalta hai.
+- [speech_frames.py](skills/bijli/speech_frames.py) — Mono audio ke zero-padded overlapping rectangular frames banata hai.
+- [speech_mel_filterbank.py](skills/bijli/speech_mel_filterbank.py) — Maujooda real-FFT power spectrum ke liye triangular Mel weights banata hai.
+- [speech_mel_scale.py](skills/bijli/speech_mel_scale.py) — Hertz aur HTK Mel frequency coordinates convert karta hai.
+- [speech_overlap_add.py](skills/bijli/speech_overlap_add.py) — Frames ko overlap-add aur coverage normalization se dobara jorta hai.
+- [srt_validator.py](skills/bijli/srt_validator.py) — SRT timestamps, cue order aur overlaps ki ghaltiyan dikhata hai.
+- [static_compressor.py](skills/bijli/static_compressor.py) — Instantaneous hard-knee amplitude compressor lagata hai.
+- [tanh_waveshaper.py](skills/bijli/tanh_waveshaper.py) — Bounded monotonic tanh soft saturation lagata hai.
+- [transcript_srt.py](skills/bijli/transcript_srt.py) — Timestamped JSON speech segments ko validated SRT banata hai, speech recognition nahin.
+- [wav_tools.py](skills/bijli/wav_tools.py) — PCM WAV inspect karta aur frame-accurate trim karta hai.
+- [zero_crossing_rate.py](skills/bijli/zero_crossing_rate.py) — Exact-zero samples ko chhor kar sign transitions naapta hai.
+
+## Kohinoor — Yaad-dasht aur tanzeem
+
+- [adjacent_runs.py](skills/kohinoor/adjacent_runs.py) — Musalsal ek jaise labels ko start aur count ke saath jama karta hai.
+- [alias_resolve.py](skills/kohinoor/alias_resolve.py) — Di hui alias chain ko canonical label tak suljhata aur cycles rokta hai.
+- [ansi_note_clean.py](skills/kohinoor/ansi_note_clean.py) — Log notes se pehchane hue ANSI escape codes saaf karta hai.
+- [boundary_trim.py](skills/kohinoor/boundary_trim.py) — Sirf note-stream ke kinaron se diye hue placeholder labels hatata hai.
+- [capacity_batches.py](skills/kohinoor/capacity_batches.py) — Ordered inventory ko integer weights ke mutabiq capacity-bounded batches mein baantta hai.
+- [checklist_audit.py](skills/kohinoor/checklist_audit.py) — Markdown checkboxes aur khaali labels ko line numbers ke saath jaanchta hai.
+- [common_fields.py](skills/kohinoor/common_fields.py) — Har supplied record mein maujood mushtarka fields nikalta hai.
+- [context_windows.py](skills/kohinoor/context_windows.py) — Ordered memory records ke overlapping context windows banata hai.
+- [csv_records.py](skills/kohinoor/csv_records.py) — Di hui CSV ko exact headers wale JSON records mein badalta hai.
+- [decision_register.py](skills/kohinoor/decision_register.py) — Wazeh decisions aur unki wajah ko number deta hai.
+- [dependency_layers.py](skills/kohinoor/dependency_layers.py) — Diye hue prerequisites ki layers banata hai, tasks chalata nahin.
+- [field_coverage.py](skills/kohinoor/field_coverage.py) — Records mein non-null fields ki coverage ginta hai.
+- [field_rename.py](skills/kohinoor/field_rename.py) — Top-level fields ko explicit map se ek saath rename karta aur collisions rokta hai.
+- [handoff_digest.py](skills/kohinoor/handoff_digest.py) — Handoff entries ko status ke mutabiq sajata hai, dawe badalta nahin.
+- [hierarchy_paths.py](skills/kohinoor/hierarchy_paths.py) — Single-parent records se root-to-node ID raaste banata hai.
+- [interval_coalesce.py](skills/kohinoor/interval_coalesce.py) — Archive index ke overlapping closed integer ranges milata hai.
+- [inventory_counts.py](skills/kohinoor/inventory_counts.py) — Exact item labels ki tadaad ginta hai.
+- [json_pointer_read.py](skills/kohinoor/json_pointer_read.py) — Supplied document se exact RFC 6901 JSON Pointer padhta hai.
+- [label_slug_plan.py](skills/kohinoor/label_slug_plan.py) — ASCII labels propose karta aur collisions dikhata hai, rename nahin karta.
+- [literal_note_replace.py](skills/kohinoor/literal_note_replace.py) — Note text mein literal labels ko ek saath replace karta hai.
+- [markdown_sections.py](skills/kohinoor/markdown_sections.py) — Fenced code ko chhor kar ATX headings ka line-addressed outline banata hai.
+- [matrix_transpose.py](skills/kohinoor/matrix_transpose.py) — Rectangular JSON table ki rows aur columns badalta, ragged rows rokta hai.
+- [memory_capture.py](skills/kohinoor/memory_capture.py) — Candidate notes se memory proposals banata hai, existing records nahin badalta.
+- [memory_recall.py](skills/kohinoor/memory_recall.py) — Case-insensitive exact key se records aur provenance wapas lata hai.
+- [milestone_offsets.py](skills/kohinoor/milestone_offsets.py) — Pehli ISO date se signed dinon ka fasla nikalta hai.
+- [namespace_outline.py](skills/kohinoor/namespace_outline.py) — Aakhri dot se pehle ke prefix par names group karta hai.
+- [nested_note_flatten.py](skills/kohinoor/nested_note_flatten.py) — Nested note lists ko seedhi list banata hai.
+- [note_reflow.py](skills/kohinoor/note_reflow.py) — Plain-text note ko muqarrar width ki lines mein sajata hai.
+- [notes_dedupe.py](skills/kohinoor/notes_dedupe.py) — Identical notes group karta aur milte-julte same-deadline notes review ko deta hai.
+- [project_index.py](skills/kohinoor/project_index.py) — Diye hue source paths ka index aur open tasks ke references banata hai.
+- [queue_interleave.py](skills/kohinoor/queue_interleave.py) — Queues ko deterministic round-robin tartib mein milata hai.
+- [record_diff.py](skills/kohinoor/record_diff.py) — Do JSON snapshots ka farq batata hai, patch nahin lagata.
+- [record_join.py](skills/kohinoor/record_join.py) — Exact string key par do inventories ka left join karta hai.
+- [record_pages.py](skills/kohinoor/record_pages.py) — Ordered records ko bounded pages mein baantta hai, order rakhta hai.
+- [record_partition.py](skills/kohinoor/record_partition.py) — Explicit boolean mask se records baantta aur source indices rakhta hai.
+- [record_projection.py](skills/kohinoor/record_projection.py) — Chuni hui fields ka view banata aur absent ko null se alag rakhta hai.
+- [record_sort.py](skills/kohinoor/record_sort.py) — Ek string field par records ko stable sort karta hai.
+- [record_unpivot.py](skills/kohinoor/record_unpivot.py) — Wide fields ko explicit long-form observations mein badalta hai.
+- [reference_integrity.py](skills/kohinoor/reference_integrity.py) — Diye hue links ko ID inventory ke khilaf jaanchta hai.
+- [retention_plan.py](skills/kohinoor/retention_plan.py) — Expiry dates se non-destructive retention review plan banata hai.
+- [section_budget.py](skills/kohinoor/section_budget.py) — Har section ke alfaaz ko explicit limits se milata hai.
+- [separator_groups.py](skills/kohinoor/separator_groups.py) — Note stream ko diye hue separator labels par baantta hai.
+- [sequence_gaps.py](skills/kohinoor/sequence_gaps.py) — Inclusive integer bounds mein ghaib ranges dikhata hai.
+- [tag_rollup.py](skills/kohinoor/tag_rollup.py) — Explicit tags ka inverted index banata hai, tags khud nahin ghadta.
+- [task_extract.py](skills/kohinoor/task_extract.py) — Sirf COMMIT: se marked commitments nikalta hai.
+- [text_spans.py](skills/kohinoor/text_spans.py) — Source text mein tamam exact literal evidence spans dhoondta hai.
+- [transition_audit.py](skills/kohinoor/transition_audit.py) — Status histories ko allowed directed transitions se jaanchta hai.
+- [vocabulary_audit.py](skills/kohinoor/vocabulary_audit.py) — Controlled vocabulary se bahar ke labels flag karta hai.
+
+## Parwaaz — Mansuba aur hisaab
+
+- [balanced_brackets.py](skills/parwaaz/balanced_brackets.py) — Nested brackets ka tawazun jaanchta hai, code syntax nahin.
+- [business_days.py](skills/parwaaz/business_days.py) — Half-open ISO date range ke weekdays ginta hai.
+- [cartesian_rows.py](skills/parwaaz/cartesian_rows.py) — Option axes ke ordered combinations banata hai, zyada se zyada 10000 rows.
+- [coin_change.py](skills/parwaaz/coin_change.py) — Unlimited positive integer coins se sab se kam coins ka exact change plan deta hai.
+- [contingency_counts.py](skills/parwaaz/contingency_counts.py) — Do categorical axes ki frequency table aur totals banata hai.
+- [edit_distance.py](skills/parwaaz/edit_distance.py) — Do literal strings ka unit-cost Levenshtein fasla nikalta hai.
+- [fifo_queue.py](skills/parwaaz/fifo_queue.py) — Single-server FIFO queue ke start, finish aur wait times nikalta hai.
+- [finite_differences.py](skills/parwaaz/finite_differences.py) — Integer sequence ki successive forward differences banata hai, extrapolation nahin.
+- [first_unique_index.py](skills/parwaaz/first_unique_index.py) — Pehle na dohraye gaye code point ka index ya null deta hai.
+- [grid_paths.py](skills/parwaaz/grid_paths.py) — Blocked cells se bach kar right/down lattice paths ginta hai.
+- [histogram_bins.py](skills/parwaaz/histogram_bins.py) — Measurements ko explicit numeric bins mein ginta hai.
+- [increasing_subsequence.py](skills/parwaaz/increasing_subsequence.py) — Ek longest strictly increasing subsequence ke indices deta hai.
+- [integer_partitions.py](skills/parwaaz/integer_partitions.py) — Positive integers ki unordered partitions ginta hai.
+- [interval_merge.py](skills/parwaaz/interval_merge.py) — Closed intervals ko sort aur merge karta hai.
+- [inversion_count.py](skills/parwaaz/inversion_count.py) — Strictly out-of-order index pairs ginta hai.
+- [isotonic_fit.py](skills/parwaaz/isotonic_fit.py) — Pooled adjacent violators se exact nondecreasing least-squares fit banata hai.
+- [josephus_order.py](skills/parwaaz/josephus_order.py) — Circular counting-out ki elimination tartib deta hai.
+- [largest_remainder.py](skills/parwaaz/largest_remainder.py) — Integer seats ko proportions mein baantta, ties mein input order rakhta hai.
+- [linear_convolution.py](skills/parwaaz/linear_convolution.py) — Do integer vectors ki full discrete linear convolution nikalta hai.
+- [longest_unique_window.py](skills/parwaaz/longest_unique_window.py) — Bina repeated code points ka pehla longest substring deta hai.
+- [majority_vote.py](skills/parwaaz/majority_vote.py) — Aadha se zyada baar aane wala integer ya null deta hai.
+- [matrix_multiply.py](skills/parwaaz/matrix_multiply.py) — Compatible rectangular integer matrices ko multiply karta hai.
+- [matrix_transpose.py](skills/parwaaz/matrix_transpose.py) — Rectangular integer matrix ki rows aur columns badalta hai.
+- [max_subarray.py](skills/parwaaz/max_subarray.py) — Maximum-sum nonempty contiguous slice dhoondta hai.
+- [minimal_rotation.py](skills/parwaaz/minimal_rotation.py) — Lexicographically sab se chhoti cyclic rotation deta hai.
+- [missing_ranges.py](skills/parwaaz/missing_ranges.py) — Observed minimum aur maximum ke darmiyan missing inclusive integer ranges deta hai.
+- [next_warmer.py](skills/parwaaz/next_warmer.py) — Har position se agle strictly bade value ka fasla ya zero deta hai.
+- [nth_combination.py](skills/parwaaz/nth_combination.py) — Enumeration ke baghair zero-based lexicographic combination chunta hai.
+- [odd_occurrences.py](skills/parwaaz/odd_occurrences.py) — Odd count wale distinct integers sorted deta hai.
+- [palindrome_radii.py](skills/parwaaz/palindrome_radii.py) — Har index ke odd palindrome ka radius deta hai.
+- [pareto_frontier.py](skills/parwaaz/pareto_frontier.py) — Har objective ko minimize karte hue nondominated row indices deta hai.
+- [permutation_cycles.py](skills/parwaaz/permutation_cycles.py) — Zero-based permutation ke canonical disjoint cycles banata hai.
+- [piecewise_linear.py](skills/parwaaz/piecewise_linear.py) — Rational knots ke darmiyan exact interpolation karta hai, extrapolation nahin.
+- [polynomial_derivative.py](skills/parwaaz/polynomial_derivative.py) — Descending integer coefficients ka derivative nikalta hai.
+- [polynomial_eval.py](skills/parwaaz/polynomial_eval.py) — Integer point par polynomial ki value nikalta hai.
+- [prefix_totals.py](skills/parwaaz/prefix_totals.py) — Leading zero ke saath cumulative signed totals deta hai.
+- [relation_properties.py](skills/parwaaz/relation_properties.py) — Finite relation ki reflexive, symmetric, antisymmetric aur transitive sifat jaanchta hai.
+- [round_robin.py](skills/parwaaz/round_robin.py) — Single round-robin tournament banata, odd count par byes deta hai.
+- [run_length.py](skills/parwaaz/run_length.py) — Adjacent equal strings ko value/count runs mein jama karta hai.
+- [seeded_pick.py](skills/parwaaz/seeded_pick.py) — Fixed ordered input aur integer seed se reproducible item chunta hai.
+- [spiral_order.py](skills/parwaaz/spiral_order.py) — Rectangular matrix ko top-left se clockwise spiral mein padhta hai.
+- [stable_matching.py](skills/parwaaz/stable_matching.py) — Complete strict preferences par proposer-optimal stable matching banata hai.
+- [stats_basics.py](skills/parwaaz/stats_basics.py) — Mean, median aur tamam modes ka khulasa deta hai.
+- [topological_order.py](skills/parwaaz/topological_order.py) — Prerequisites ko pehle rakhta, missing nodes aur cycles rokta hai.
+- [turning_points.py](skills/parwaaz/turning_points.py) — Strict local peaks aur valleys ke indices deta hai.
+- [units_convert.py](skills/parwaaz/units_convert.py) — Pehchani hui compatible units ko convert karta hai.
+- [weighted_score.py](skills/parwaaz/weighted_score.py) — Exact rational weighted scores nikalta hai.
+- [z_prefix_lengths.py](skills/parwaaz/z_prefix_lengths.py) — Har offset par matching prefix ki lambai deta hai.
+
+## Shaheen — Zaban aur matn
+
+- [a10n.py](skills/shaheen/a10n.py) — Internationalization se i18n jaisi numeronym abbreviations banata hai, transliteration nahin.
+- [acceptance_cases.md](skills/shaheen/acceptance_cases.md) — Har requirement ko input, expected result aur pass condition wale test mein badalta hai. (Manual instruction skill.)
+- [accessible_link_labels.md](skills/shaheen/accessible_link_labels.md) — Destination badle baghair vague Markdown link labels ko wazeh karta hai. (Manual instruction skill.)
+- [affix_boundary_probe.md](skills/shaheen/affix_boundary_probe.md) — Context ke sahare productive morphemes aur affix boundaries jaanchta hai. (Manual instruction skill.)
+- [assumption_register.md](skills/shaheen/assumption_register.md) — Open decisions, mumkin assumptions, ghalti ka asar aur reversibility record karta hai. (Manual instruction skill.)
+- [brief_rescue.md](skills/shaheen/brief_rescue.md) — Poori thread se active outcome aur baqi constraints bachata, cancelled kaam alag karta hai. (Manual instruction skill.)
+- [camel_to_snake.py](skills/shaheen/camel_to_snake.py) — Mixed-case identifiers ko snake case mein badalta hai.
+- [collocation_fit_check.md](skills/shaheen/collocation_fit_check.md) — Language variety aur context mein lafzon ke jor ki munasibat jaanchta hai. (Manual instruction skill.)
+- [comparative_baseline_check.md](skills/shaheen/comparative_baseline_check.md) — Comparative claim ka metric, reference group, units aur waqt wazeh karta hai. (Manual instruction skill.)
+- [comparative_basis_probe.md](skills/shaheen/comparative_basis_probe.md) — Comparison class aur reference point ki kami flag karta hai, measurements nahin ghadta. (Manual instruction skill.)
+- [conditional_direction_check.md](skills/shaheen/conditional_direction_check.md) — Necessary aur sufficient conditions ko ulte baghair arrows mein samjhata hai. (Manual instruction skill.)
+- [connective_relation_check.md](skills/shaheen/connective_relation_check.md) — Connectives ke logical talluq ko supplied matn se jaanchta hai. (Manual instruction skill.)
+- [constraint_ledger.md](skills/shaheen/constraint_ledger.md) — Active requirements ko units, bounds, dates aur source wording ke saath ledger banata hai. (Manual instruction skill.)
+- [countability_repair.md](skills/shaheen/countability_repair.md) — Countable aur uncountable nouns ki minimal zabani durusti karta hai. (Manual instruction skill.)
+- [dasherize.py](skills/shaheen/dasherize.py) — Literal underscores ko hyphens banata hai, URL slug generation nahin.
+- [deictic_anchor_check.md](skills/shaheen/deictic_anchor_check.md) — Here, now aur today jaise lafzon ko supplied speaker, jagah aur waqt se jorta hai. (Manual instruction skill.)
+- [ellipsis_recovery.md](skills/shaheen/ellipsis_recovery.md) — Context mein chhore hue alfaaz ki mumkin readings wazeh karta hai. (Manual instruction skill.)
+- [ellipsize.py](skills/shaheen/ellipsize.py) — Preview ki lambai ellipsis se limit karta hai, khulasa nahin banata.
+- [evidence_matrix.md](skills/shaheen/evidence_matrix.md) — Har option aur shart ko met, not met ya unverified evidence ke saath rakhta hai. (Manual instruction skill.)
+- [exception_binding.md](skills/shaheen/exception_binding.md) — Har exception ko uske asal rule aur population se jorta hai. (Manual instruction skill.)
+- [find_hashtags.py](skills/shaheen/find_hashtags.py) — URL anchors ko chhor kar Unicode hashtags nikalta hai.
+- [focus_particle_scope.md](skills/shaheen/focus_particle_scope.md) — Only aur even jaise focus particles ka scope jaanchta hai. (Manual instruction skill.)
+- [glossary_lock.md](skills/shaheen/glossary_lock.md) — Di hui glossary ke terms ko consistent rakhta hai. (Manual instruction skill.)
+- [hamming_distance.py](skills/shaheen/hamming_distance.py) — Positional mismatches aur unmatched trailing characters ginta hai.
+- [heading_hierarchy_repair.md](skills/shaheen/heading_hierarchy_repair.md) — Matn ki headings ki hierarchy durust karta hai. (Manual instruction skill.)
+- [homograph_reading_probe.md](skills/shaheen/homograph_reading_probe.md) — Ek spelling ki multiple lexical readings ko context ke saath alag karta hai. (Manual instruction skill.)
+- [human_readable_list.py](skills/shaheen/human_readable_list.py) — Sequence ko Oxford comma aur conjunction wali list banata hai.
+- [humanize.py](skills/shaheen/humanize.py) — Underscore field labels ko readable banata aur trailing _id hatata hai.
+- [idiom_literalizer.md](skills/shaheen/idiom_literalizer.md) — Idioms ka literal maqsad wazeh karta hai, fact nahin badalta. (Manual instruction skill.)
+- [inclusive_disjunction_check.md](skills/shaheen/inclusive_disjunction_check.md) — Ya ke inclusive aur exclusive matlab ko context mein alag karta hai. (Manual instruction skill.)
+- [levenshtein_distance.py](skills/shaheen/levenshtein_distance.py) — Do chhoti strings ke minimum insertions, deletions aur substitutions ginta hai.
+- [match_rating_codex.py](skills/shaheen/match_rating_codex.py) — Alphabetic Match Rating phonetic code banata hai, semantic matching nahin.
+- [modifier_attachment_probe.md](skills/shaheen/modifier_attachment_probe.md) — Modifier kis lafz ya phrase se jura hai, uski mumkin readings dikhata hai. (Manual instruction skill.)
+- [negation_scope_audit.md](skills/shaheen/negation_scope_audit.md) — Nafi ka scope jaanchta aur matlab ulatne se bachata hai. (Manual instruction skill.)
+- [ordinal_label.py](skills/shaheen/ordinal_label.py) — ASCII nonnegative integer ko English ordinal label deta hai.
+- [parallel_list_repair.md](skills/shaheen/parallel_list_repair.md) — List items ki grammatical parallelism durust karta hai. (Manual instruction skill.)
+- [plain_language_rewrite.md](skills/shaheen/plain_language_rewrite.md) — Asal maqsad aur facts bachate hue saada zaban mein likhta hai. (Manual instruction skill.)
+- [presupposition_audit.md](skills/shaheen/presupposition_audit.md) — Jumle mein chhupe hue presuppositions alag karta hai. (Manual instruction skill.)
+- [pronoun_reference_repair.md](skills/shaheen/pronoun_reference_repair.md) — Pronouns ke unclear references ko wazeh karta hai. (Manual instruction skill.)
+- [punctuation_tokens.py](skills/shaheen/punctuation_tokens.py) — Punctuation aur whitespace par text ko tokens mein baantta hai.
+- [quote_fidelity_guard.md](skills/shaheen/quote_fidelity_guard.md) — Quotation ki asal wording aur meaning ki hifazat jaanchta hai. (Manual instruction skill.)
+- [reduplication_reading.md](skills/shaheen/reduplication_reading.md) — Dohraye hue lafzon ki context-supported reading wazeh karta hai. (Manual instruction skill.)
+- [register_shift.md](skills/shaheen/register_shift.md) — Asal maqsad bachate hue zaban ka register badalta hai. (Manual instruction skill.)
+- [release_handoff.md](skills/shaheen/release_handoff.md) — Release ke liye verified natayij, limits aur next steps ka handoff banata hai. (Manual instruction skill.)
+- [reported_certainty_check.md](skills/shaheen/reported_certainty_check.md) — Reported speech mein certainty ko asal source se zyada mazboot hone se rokta hai. (Manual instruction skill.)
+- [restrictive_relative_guard.md](skills/shaheen/restrictive_relative_guard.md) — Relative clause ki restrictive aur nonrestrictive reading bachata hai. (Manual instruction skill.)
+- [scalar_implicature_guard.md](skills/shaheen/scalar_implicature_guard.md) — Scalar lafzon ki implied aur explicit baat ko alag rakhta hai. (Manual instruction skill.)
+- [sentence_boundary_repair.md](skills/shaheen/sentence_boundary_repair.md) — Jumlon ki boundaries ko maqsad badle baghair durust karta hai. (Manual instruction skill.)
+- [sequence_dependency_check.md](skills/shaheen/sequence_dependency_check.md) — Sequence aur asal dependency ke dawon mein farq jaanchta hai. (Manual instruction skill.)
+- [snake_to_pascal.py](skills/shaheen/snake_to_pascal.py) — Underscore identifiers ko Pascal case banata hai, empty segments rakhta hai.
+- [soundex.py](skills/shaheen/soundex.py) — English-oriented chaar-character Soundex key banata hai.
+- [speech_act_mapper.md](skills/shaheen/speech_act_mapper.md) — Supplied utterance ka speech act aur communicative maqsad wazeh karta hai. (Manual instruction skill.)
+- [strip_ansi.py](skills/shaheen/strip_ansi.py) — Complete ANSI escape sequences hatata hai, terminal emulator nahin.
+- [tense_aspect_guard.md](skills/shaheen/tense_aspect_guard.md) — Rewrite mein tense aur aspect ka matlab bachata hai. (Manual instruction skill.)
+- [text_slug.py](skills/shaheen/text_slug.py) — Lowercase Unicode hyphenated slug banata hai.
+- [tone_risk_spotter.md](skills/shaheen/tone_risk_spotter.md) — Lehje ke risk wale lafz aur unki behtar soorat dikhata hai. (Manual instruction skill.)
+- [unwrap_text.py](skills/shaheen/unwrap_text.py) — Paragraph breaks bachate hue hard-wrapped lines jorta hai.
+- [use_mention_distinction.md](skills/shaheen/use_mention_distinction.md) — Lafz ke istemal aur lafz ke zikr mein farq rakhta hai. (Manual instruction skill.)
+- [vocative_comma_guard.md](skills/shaheen/vocative_comma_guard.md) — Mukhatab ke commas se matlab ki tabdeeli rokta hai. (Manual instruction skill.)
+- [word_boundary_preview.py](skills/shaheen/word_boundary_preview.py) — Poore alfaaz aur ellipsis ke saath 32-character preview limit karta hai.
+- [workstream_splitter.md](skills/shaheen/workstream_splitter.md) — Independent kaam ke threads aur unki dependencies alag karta hai. (Manual instruction skill.)
+
+## Sitara — Tasveer aur creative media
+
+- [anamorphic_desqueeze.py](skills/sitara/anamorphic_desqueeze.py) — Stored width aur squeeze factor se anamorphic display width nikalta hai.
+- [animation_hold_sheet.py](skills/sitara/animation_hold_sheet.py) — Cel holds ko inclusive zero-based frame ranges banata hai, render nahin karta.
+- [ascii_render.py](skills/sitara/ascii_render.py) — Tasveer ko offline ASCII banata hai; P3 PPM par dependency-free.
+- [book_spine_bulk.py](skills/sitara/book_spine_bulk.py) — Pages aur paper caliper se book-block spine ka andaza deta hai.
+- [color_contrast.py](skills/sitara/color_contrast.py) — Opaque sRGB text/background ka WCAG contrast jaanchta hai, poora accessibility audit nahin.
+- [contact_sheet.py](skills/sitara/contact_sheet.py) — Fitted thumbnails aur filename labels ki PNG grid banata hai.
+- [cross_stitch_canvas.py](skills/sitara/cross_stitch_canvas.py) — Stitches, holes-per-inch aur margin se Aida fabric size plan karta hai.
+- [cyanotype_coating.py](skills/sitara/cyanotype_coating.py) — Supplied coating rate par barabar hisson ke cyanotype stock solutions ka budget deta hai.
+- [duotone_lut.py](skills/sitara/duotone_lut.py) — Encoded-sRGB duotone lookup table banata hai, image decode nahin karta.
+- [exposure_bracket.py](skills/sitara/exposure_bracket.py) — Manual photographic exposure times plan karta hai, camera control nahin.
+- [focal_crop.py](skills/sitara/focal_crop.py) — Bounded focal-point crop rectangle nikalta hai, image kholta nahin.
+- [fold_panels.py](skills/sitara/fold_panels.py) — Teen-panel roll-fold widths aur crease positions millimetres mein plan karta hai.
+- [halftone_cell.py](skills/sitara/halftone_cell.py) — Square screen par na takrane wale circular halftone dots plan karta hai.
+- [image_border.py](skills/sitara/image_border.py) — Solid border jor kar PNG likhta hai.
+- [image_convert.py](skills/sitara/image_convert.py) — Extension ke mutabiq PNG, JPEG ya WebP banata, JPEG transparency flatten karta hai.
+- [image_diff.py](skills/sitara/image_diff.py) — Do flat RGB arrays ka per-channel farq aur changed-pixel bounds naapta hai.
+- [image_resize.py](skills/sitara/image_resize.py) — Stretch ya upscale kiye baghair image ko width/height mein fit karta hai.
+- [img_palette.py](skills/sitara/img_palette.py) — Offline dominant RGB rang aur unke hissay nikalta hai.
+- [lenticular_columns.py](skills/sitara/lenticular_columns.py) — Har lenticular output column ka source-view index plan karta hai.
+- [macro_bellows.py](skills/sitara/macro_bellows.py) — Extension aur focal length se ideal macro exposure compensation nikalta hai.
+- [mask_central_moments.py](skills/sitara/mask_central_moments.py) — Mask ka mass, centroid aur second-order tak central moments batata hai.
+- [mat_window.py](skills/sitara/mat_window.py) — Rectangular art-mat window ko millimetres mein center plan karta hai, cutting nahin.
+- [mosaic_tile_budget.py](skills/sitara/mosaic_tile_budget.py) — Rectangular grid ke square tiles ginta, edge tiles poore ginta hai.
+- [otsu_mask_threshold.py](skills/sitara/otsu_mask_threshold.py) — Between-class variance se grayscale mask threshold chunta hai.
+- [oval_mount_area.py](skills/sitara/oval_mount_area.py) — Elliptical artwork aur baqi rectangular mount area ka andaza deta hai.
+- [panorama_overlap.py](skills/sitara/panorama_overlap.py) — Field of view aur overlap se single-row panorama ki image count plan karta hai.
+- [paper_grain_fold.py](skills/sitara/paper_grain_fold.py) — Fold line aur paper grain ki simt modulo 180 degrees milata hai.
+- [photo_enlarger_scale.py](skills/sitara/photo_enlarger_scale.py) — Original aur projected widths se linear enlargement factor nikalta hai.
+- [pinhole_camera.py](skills/sitara/pinhole_camera.py) — Pinhole-camera field of view aur subject projection ka andaza deta hai.
+- [pixel_runs.py](skills/sitara/pixel_runs.py) — Pixel-index sequence ko lossless value/count runs banata hai.
+- [polygon_simplify.py](skills/sitara/polygon_simplify.py) — Douglas-Peucker segment distances se vector path saada karta hai.
+- [polygon_subdivide.py](skills/sitara/polygon_subdivide.py) — Ek quadratic B-spline corner-cutting pass se open path smooth karta hai.
+- [print_bleed.py](skills/sitara/print_bleed.py) — Print trim, bleed aur safe rectangles mm aur pixels mein plan karta hai.
+- [print_registration_error.py](skills/sitara/print_registration_error.py) — Do measured axis offsets se registration error ki magnitude nikalta hai.
+- [quilling_spiral.py](skills/sitara/quilling_spiral.py) — Annular area se tightly wound paper coil ki lambai ka andaza deta hai.
+- [quote_card.py](skills/sitara/quote_card.py) — Offline Unicode quote card ko SVG banata hai.
+- [radial_repeat.py](skills/sitara/radial_repeat.py) — Circle par motif centers aur tangent rotations ke coordinates plan karta hai.
+- [raster_entropy.py](skills/sitara/raster_entropy.py) — Grayscale tonal diversity bits mein naapta hai, perceptual quality nahin.
+- [running_stitch_thread.py](skills/sitara/running_stitch_thread.py) — Seedhe raaste ke running-stitch thread allowance ka andaza deta hai.
+- [screen_mesh_budget.py](skills/sitara/screen_mesh_budget.py) — Mesh pitch aur thread width se screen open-area fraction nikalta hai.
+- [sign_visual_angle.py](skills/sitara/sign_visual_angle.py) — Viewing distance se letter-height ka visual angle nikalta hai, readability guarantee nahin.
+- [slit_scan_duration.py](skills/sitara/slit_scan_duration.py) — Columns aur scan speed se slit-scan capture duration ka andaza deta hai.
+- [spot_ink_coverage.py](skills/sitara/spot_ink_coverage.py) — Ek spot-ink mask ki mean coverage aur equivalent covered area nikalta hai.
+- [sprite_css.py](skills/sitara/sprite_css.py) — Existing uniform sprite atlas ke CSS background positions banata hai.
+- [string_art_chord.py](skills/sitara/string_art_chord.py) — Equally pinned circular board par ek chord aur minor angle nikalta hai.
+- [summed_area_table.py](skills/sitara/summed_area_table.py) — Grayscale region statistics ke liye inclusive summed-area table banata hai.
+- [svg_badge.py](skills/sitara/svg_badge.py) — Label aur hex colors se standalone SVG badge banata hai.
+- [type_scale.py](skills/sitara/type_scale.py) — Bounded modular typography scale plan karta hai, font naapta nahin.
+- [watermark_overlay.py](skills/sitara/watermark_overlay.py) — Text watermark laga kar lossless PNG likhta hai.
+- [weaving_warp_length.py](skills/sitara/weaving_warp_length.py) — Finished length aur combined allowance se warp length budget karta hai.
+- [zoetrope_slits.py](skills/sitara/zoetrope_slits.py) — Zoetrope ke equally spaced slit centers aur angular openings plan karta hai.
+
+## Toofan — Maloomat aur evidence
+
+- [claim_citations.py](skills/toofan/claim_citations.py) — Claims ke source URLs aur supporting quotes jaanchta hai, sachai ka faisla nahin.
+- [constraint_matrix.py](skills/toofan/constraint_matrix.py) — Pehle se diye option verdicts ko requirement-by-option matrix banata hai.
+- [cookie_flags.py](skills/toofan/cookie_flags.py) — Saved Set-Cookie ki security attributes ginta hai, cookie values nahin dikhata.
+- [csv_blank_cells.py](skills/toofan/csv_blank_cells.py) — Har CSV record ke khaali cells ginta hai, data nahin dohrata.
+- [csv_dialect_probe.py](skills/toofan/csv_dialect_probe.py) — Saved table mein comma, tab, semicolon aur pipe ki consistent widths jaanchta hai.
+- [csv_formula_audit.py](skills/toofan/csv_formula_audit.py) — Formula-jaisi CSV cells flag karta hai, chalata ya sanitize nahin karta.
+- [csv_header_duplicates.py](skills/toofan/csv_header_duplicates.py) — Pehle CSV record ke repeated normalized nonempty headers dhoondta hai.
+- [data_uri_metadata.py](skills/toofan/data_uri_metadata.py) — Data URI ka media type, base64 flag aur decoded byte length batata hai, payload nahin.
+- [dotenv_key_audit.py](skills/toofan/dotenv_key_audit.py) — Dotenv key names aur duplicate lines jaanchta hai, values nahin dikhata.
+- [email_mime_inventory.py](skills/toofan/email_mime_inventory.py) — Saved email ke MIME media types ka inventory deta hai, addresses aur payload nahin.
+- [freshness_check.py](skills/toofan/freshness_check.py) — Explicit as_of date ke muqable event, publication aur check ki umar dinon mein deta hai.
+- [gitignore_rules.py](skills/toofan/gitignore_rules.py) — Saved gitignore ke rule kinds ginta hai, filesystem nahin chhoota.
+- [har_timings.py](skills/toofan/har_timings.py) — Saved HAR timings ka khulasa deta hai, URLs aur headers nahin.
+- [html_form_fields.py](skills/toofan/html_form_fields.py) — Saved HTML form controls ka structure batata hai, field values nahin.
+- [html_heading_outline.py](skills/toofan/html_heading_outline.py) — Saved HTML heading tags aur levels ginta hai, heading text nahin.
+- [html_lang_inventory.py](skills/toofan/html_lang_inventory.py) — Saved markup mein explicit lang attributes ginta hai.
+- [html_metadata.py](skills/toofan/html_metadata.py) — Saved HTML se title, meta aur canonical href nikalta hai, JavaScript render nahin karta.
+- [http_headers.py](skills/toofan/http_headers.py) — Saved HTTP headers parse karta aur repeated fields rakhta hai, request nahin bhejta.
+- [http_status_counts.py](skills/toofan/http_status_counts.py) — Saved HTTP response status lines ginta hai.
+- [ini_sections.py](skills/toofan/ini_sections.py) — INI sections aur explicit option names batata hai, values nahin.
+- [json_array_lengths.py](skills/toofan/json_array_lengths.py) — Nested JSON arrays ko length ke mutabiq ginta hai, values nahin dikhata.
+- [json_depth_profile.py](skills/toofan/json_depth_profile.py) — JSON containers, scalar leaves aur maximum nesting depth ginta hai.
+- [json_duplicate_keys.py](skills/toofan/json_duplicate_keys.py) — Saved JSON ke repeated member names dhoondta hai, values nahin dikhata.
+- [json_pointer.py](skills/toofan/json_pointer.py) — Supplied JSON envelope mein RFC 6901 pointer resolve karta hai.
+- [jsonl_shape.py](skills/toofan/jsonl_shape.py) — Saved JSONL ke top-level fields aur types ki profile banata hai.
+- [link_health.py](skills/toofan/link_health.py) — Recorded HTTP statuses classify karta hai, requests nahin bhejta.
+- [log_level_counts.py](skills/toofan/log_level_counts.py) — Har nonblank log line ka pehla severity token ginta hai, message nahin dikhata.
+- [markdown_fences.py](skills/toofan/markdown_fences.py) — Markdown code fences ka inventory aur unclosed fences dikhata hai.
+- [markdown_link_refs.py](skills/toofan/markdown_link_refs.py) — Normalized label ke mutabiq Markdown link-reference definitions ginta hai.
+- [pdf_form_boxes.py](skills/toofan/pdf_form_boxes.py) — Saved JSON se PDF label/entry rectangles jaanchta hai, PDF parse nahin karta.
+- [percent_escape_audit.py](skills/toofan/percent_escape_audit.py) — URI ya form text mein malformed percent escapes dhoondta hai.
+- [robots_inventory.py](skills/toofan/robots_inventory.py) — Saved robots.txt groups aur sitemap directives ginta hai, permission faisla nahin karta.
+- [sitemap_locations.py](skills/toofan/sitemap_locations.py) — Saved sitemap XML se ordered HTTP(S) loc entries nikalta hai, crawl nahin karta.
+- [source_conflicts.py](skills/toofan/source_conflicts.py) — Ek field ke cited values mein ikhtilaf group karta hai; units pehle milni chahiye.
+- [source_dedupe.py](skills/toofan/source_dedupe.py) — HTTP URLs ko canonical URL ke mutabiq group karta hai.
+- [text_indent_profile.py](skills/toofan/text_indent_profile.py) — Nonblank lines ko leading spaces aur tabs ke mutabiq ginta hai.
+- [text_newline_audit.py](skills/toofan/text_newline_audit.py) — CRLF, LF aur CR terminators ginta aur mixed endings pakarta hai.
+- [tsv_width_audit.py](skills/toofan/tsv_width_audit.py) — TSV rows ki width ko pehle nonempty record se milata hai.
+- [unicode_controls.py](skills/toofan/unicode_controls.py) — Invisible Unicode controls ki jagah dikhata hai, text nahin dohrata.
+- [unified_diff_stats.py](skills/toofan/unified_diff_stats.py) — Saved unified diff ke hunks, added, removed aur context lines ginta hai.
+- [url_query_keys.py](skills/toofan/url_query_keys.py) — HTTP(S) URL ke decoded query-key occurrences ginta hai, values nahin.
+- [web_evidence.py](skills/toofan/web_evidence.py) — Saved web observations ko shart-ba-shart comparison mein badalta hai.
+- [webvtt_cues.py](skills/toofan/webvtt_cues.py) — Saved WebVTT ke timing ranges batata hai, caption bodies nahin.
+- [xlsx_cached_errors.py](skills/toofan/xlsx_cached_errors.py) — XLSX cached error cells aur formula count jaanchta hai, recalculation nahin.
+- [xml_namespaces.py](skills/toofan/xml_namespaces.py) — Saved XML ki namespace declarations ka inventory deta hai.
+
+## Vazir — Mushtarka toolkit
+
+### Entry point aur modules
+
+- [vazir.py](skills/vazir/vazir.py) — Explicit local requests ko Vazir modules tak route karta hai, planner tasks khud nahin chalata.
+- [vazir_chor.py](skills/vazir/chor/vazir_chor.py) — Local video ke edit patterns naapta aur measured style apply karta hai, reference footage ya caption alfaaz copy nahin karta.
+- [vazir_haath.py](skills/vazir/haath/vazir_haath.py) — Explicit local regular files ko rename, move aur copy karta hai, overwrite nahin karta.
+- [vazir_kaan.py](skills/vazir/kaan/vazir_kaan.py) — Optional local Vosk engine aur model se WAV ko text banata hai, remote fallback nahin.
+- [vazir_knowledge.py](skills/vazir/knowledge/vazir_knowledge.py) — Local UTF-8 text ko index/search karta aur line citations deta hai.
+- [vazir_language.py](skills/vazir/language/vazir_language.py) — Hindi, Urdu aur Hinglish ka offline lexical analysis karta hai; romanization translation nahin.
+- [vazir_memory.py](skills/vazir/memory/vazir_memory.py) — Preferences, conversations aur task history ko local JSON memory mein save, recall aur forget karta hai.
+- [vazir_planner.py](skills/vazir/planner/vazir_planner.py) — Deterministic ordered plans aur clarification questions banata hai, tasks execute nahin karta.
+- [vazir_talash.py](skills/vazir/talash/vazir_talash.py) — Bounded public HTTP(S) pages se text aur citation lata hai, JavaScript render nahin karta.
+- [vazir_vision.py](skills/vazir/vision/vazir_vision.py) — Local OCR se scanned image ka text, layout aur confidence nikalta hai.
+- [vazir_voice.py](skills/vazir/voice/vazir_voice.py) — Approximate phoneme tokens aur WAV output deta hai, optional offline speech engine ke saath.
+
+### Istemal ki misaalein — core skills se alag
+
+- [integrated_demo.py](skills/vazir/examples/integrated_demo.py) — Synthetic inputs se Vazir modules ka integrated offline istemal dikhata hai.
+- [knowledge_demo.py](skills/vazir/examples/knowledge_demo.py) — Local retrieval aur line citations ki offline misaal dikhata hai.
+- [language_demo.py](skills/vazir/examples/language_demo.py) — Mixed-script analysis aur lossy romanization ki misaal dikhata hai.
+- [memory_demo.py](skills/vazir/examples/memory_demo.py) — Local memory ke save, recall aur forget ki misaal dikhata hai.
+- [planner_demo.py](skills/vazir/examples/planner_demo.py) — Ordered task queue aur clarification ka demo dikhata hai.
+- [vision_demo.py](skills/vazir/examples/vision_demo.py) — Mocked OCR fixtures se text aur layout ka demo dikhata hai, real engine test nahin.
+- [voice_demo.py](skills/vazir/examples/voice_demo.py) — Phoneme tokens aur WAV cue generation ki offline misaal dikhata hai.
