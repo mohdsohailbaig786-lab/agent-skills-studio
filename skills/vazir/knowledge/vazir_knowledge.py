@@ -1709,6 +1709,7 @@ def _v17_selftest():
 
 
 def selftest():
+    _v20_selftest()
     _v19_selftest()
     _v18_selftest()
     _v17_selftest()
@@ -2249,6 +2250,53 @@ def _v19_selftest():
         raise AssertionError('invalid source')
 
 
+
+def fuzzy_search(text=None, query='', limit=5, *, path=None, cutoff=0.72):
+    """v20: typo-tolerant cited line search, lexical similarity not semantics.
+
+    fuzzy_search(text, query='watre'); CLI fuzzy-search --text ... --query ...
+    Returns {text,score,citation} rows, best first. Empty query => [].
+    Validated text OR path; limit positive int, cutoff finite 0..1.
+    Invalid => ValueError, I/O => OSError; offline stdlib only.
+    """
+    from difflib import SequenceMatcher
+    import math
+    if type(limit) is not int or limit < 1:
+        raise ValueError('limit must be a positive integer')
+    if not isinstance(query, str):
+        raise ValueError('query must be a string')
+    if type(cutoff) not in (int, float) or not math.isfinite(cutoff) or not 0 <= cutoff <= 1:
+        raise ValueError('cutoff must be finite in 0..1')
+    text, source = _document(text, path=path)
+    wanted = list(dict.fromkeys(tokens(query)))
+    if not wanted:
+        return []
+    rows = []
+    for number, line in enumerate(text.splitlines(), 1):
+        terms = set(tokens(line))
+        if not terms:
+            continue
+        score = sum(max(SequenceMatcher(None, q, t).ratio() for t in terms) for q in wanted) / len(wanted)
+        if score >= cutoff:
+            rows.append({'text': line, 'score': round(score, 6), 'citation': f'{source}:{number}'})
+    return sorted(rows, key=lambda row: -row['score'])[:limit]
+
+
+def _v20_selftest():
+    assert fuzzy_search('Water flows.\nCats nap.', 'watre')[0]['citation'] == '<text>:1'
+    assert fuzzy_search('unfinished watre', 'water')
+    assert fuzzy_search('  WATER flows.\r\n水 flows', 'water')[0]['score'] == 1
+    assert fuzzy_search('', 'water') == []
+    assert fuzzy_search('water', '') == []
+    for kwargs in ({'query': None}, {'query':'x','limit':True}, {'query':'x','cutoff':float('nan')}, {'query':'x','cutoff':2}):
+        try:
+            fuzzy_search('water', **kwargs)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('invalid fuzzy argument')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--test', action='store_true')
@@ -2342,6 +2390,12 @@ def main():
     ext_source.add_argument('--text')
     ext_source.add_argument('--path')
     ext.add_argument('--limit', type=int, default=5)
+    ext = commands.add_parser('fuzzy-search')
+    ext_source = ext.add_mutually_exclusive_group(required=True)
+    ext_source.add_argument('--text')
+    ext_source.add_argument('--path')
+    ext.add_argument('--query', required=True)
+    ext.add_argument('--limit', type=int, default=5)
     args = parser.parse_args()
     if args.test:
         selftest()
@@ -2357,6 +2411,12 @@ def main():
         except (OSError, ValueError) as error:
             parser.error(str(error))
         print(json.dumps({'key_sentences': result}, ensure_ascii=True))
+    elif args.command == 'fuzzy-search':
+        try:
+            result = fuzzy_search(args.text, path=args.path, query=args.query, limit=args.limit)
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
+        print(json.dumps({'fuzzy_search': result}, ensure_ascii=True))
     elif args.command == 'entities':
         try:
             result = entities(args.text, args.limit, path=args.path)
