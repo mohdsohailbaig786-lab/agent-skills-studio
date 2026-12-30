@@ -20,6 +20,8 @@ V25 is_question(text)/CLI is-question TEXT returns a boolean from question marks
 
 V26 dedupe_sentences(text)/CLI dedupe-sentences TEXT returns first-occurrence unique cleaned sentences as a list. Case and punctuation variants dedupe, but questions stay distinct from statements. Empty -> []; bad types TypeError. Lexical, not semantic; offline.
 
+V27 detect_mixed_language(text)/CLI detect-mixed-language TEXT returns mixed:boolean plus Roman Urdu, English and unknown word counts. A small disjoint lexicon requires at least one cue of each kind. Empty gives false/zero counts; non-str TypeError. Heuristic, not general language ID; offline.
+
 Examples:
   python3 vazir_language.py analyze "Kal موسم kaisa hai?"
   python3 vazir_language.py search "mausam" "आज का मौसम" "آج کا موسم"
@@ -353,6 +355,43 @@ def dedupe_sentences(text):
             seen.add(key)
             result.append(sentence)
     return result
+
+
+def detect_mixed_language(text):
+    """Detect Roman Urdu + English lexical mixing, not script mixing.
+
+    detect_mixed_language('aaj meeting hai') returns mixed=True, with two
+    roman_urdu_words, one english_words and zero unknown_words. Counts are
+    occurrences, not unique words. Casefolded tokenize() words with letters
+    are compared to small disjoint cue sets. At least one cue of each kind
+    is required; all other letter-bearing tokens count as unknown_words.
+    Digits/punctuation alone do not vote. Empty -> false with zero counts;
+    non-str -> TypeError. Offline stdlib only; detect_language is unchanged.
+    This is evidence of lexical mixing, not certainty about a language:
+    borrowed words, names, quoted words and short/unseen vocabulary can
+    mislead. Ambiguous main/to/is are intentionally not cues. Urdu-script
+    plus English is NOT Roman Urdu mixing and is not classified as such.
+    """
+    if not isinstance(text, str):
+        raise TypeError('text must be a string')
+    roman = set(('aaj kal kya kaise kyun kyon kahan kab kaun aap tum tu '
+                 'mujhe hum hai hain hoon karna karo nahi nahin acha accha '
+                 'achha shukriya salam kitab pani paani chahiye duniya').split())
+    english = set(('hello world meeting schedule project deadline file office '
+                   'please thanks thank you computer software report email '
+                   'today tomorrow work good morning evening book school '
+                   'send reply update task review ready').split())
+    counts = {'mixed': False, 'roman_urdu_words': 0,
+              'english_words': 0, 'unknown_words': 0}
+    for word in tokenize(text):
+        if not any(ud.category(c).startswith('L') for c in word):
+            continue
+        word = word.casefold()
+        field = ('roman_urdu_words' if word in roman else
+                 'english_words' if word in english else 'unknown_words')
+        counts[field] += 1
+    counts['mixed'] = counts['roman_urdu_words'] > 0 and counts['english_words'] > 0
+    return counts
 
 
 def title(text):
@@ -1131,6 +1170,53 @@ def search(query, documents):
 
 
 def selftest():
+    assert detect_mixed_language('aaj meeting hai') == {
+        'mixed': True, 'roman_urdu_words': 2, 'english_words': 1, 'unknown_words': 0}
+    assert detect_mixed_language('  AAJ\t MEETING\n hai!')['mixed'] is True
+    assert detect_mixed_language('hello duniya')['mixed'] is True
+    assert detect_mixed_language('aaj aaj meeting')['roman_urdu_words'] == 2
+    assert detect_mixed_language('hello world')['mixed'] is False
+    assert detect_mixed_language('aaj kal')['mixed'] is False
+    assert detect_mixed_language('سلام meeting')['mixed'] is False
+    assert detect_mixed_language('سلام meeting')['unknown_words'] == 1
+    assert detect_mixed_language('aaj mee...')['mixed'] is False
+    assert detect_mixed_language('main to is')['unknown_words'] == 3
+    assert detect_mixed_language('') == detect_mixed_language('۱۲۳ !!!')
+    assert detect_mixed_language('')['mixed'] is False
+    for sample in ('aaj meeting hai', 'سلام دنیا', 'hello world', ''):
+        old_functions = (analyze, transliterate, romanize, detect_intent,
+                         detect_sentiment, sentiment_score, detect_language,
+                         clean_text, redact, tone_check, fix_typos, simplify,
+                         shorten, expand, title)
+        before = [fn(sample) for fn in old_functions]
+        for fn in (sentences, word_frequency, stem, ngrams, readability,
+                   tokenize, normalize_spelling, formality, is_question,
+                   dedupe_sentences, detect_mixed_language):
+            fn(sample)
+        assert [fn(sample) for fn in old_functions] == before
+        assert fill_template('{text}', {'text': sample}) == sample
+    for bad in (None, 1, True, b'text', [], {}):
+        try:
+            detect_mixed_language(bad)
+        except TypeError:
+            pass
+        else:
+            raise AssertionError('v27 invalid input accepted')
+    import contextlib
+    import io
+    for sample in ('', 'Aaj ka din acha hai?'):
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            main(['detect-mixed-language', sample])
+        assert json.loads(output.getvalue()) == detect_mixed_language(sample)
+    with contextlib.redirect_stderr(io.StringIO()):
+        try:
+            main(['detect-mixed-language'])
+        except SystemExit as exc:
+            assert exc.code != 0
+        else:
+            raise AssertionError('missing CLI input accepted')
+
     assert dedupe_sentences('Salam! salam. Kal milo.') == ['Salam!', 'Kal milo.']
     assert dedupe_sentences('  Aaj\t milo!\n AAJ milo.') == ['Aaj milo!']
     assert dedupe_sentences('سلام دنیا۔ سلام دنیا!') == ['سلام دنیا۔']
@@ -1972,14 +2058,14 @@ def selftest():
             main(args)
         assert json.loads(output.getvalue()) == expected
     assert analyze('achha')['sentiment'] == 'positive'
-    print('Vazir language v26 selftests PASS')
+    print('Vazir language v27 selftests PASS')
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--test', action='store_true')
     sub = parser.add_subparsers(dest='command')
-    for name in ('analyze', 'romanize', 'transliterate', 'intent', 'sentiment', 'detect-language', 'redact', 'tone-check', 'fix-typos', 'simplify', 'shorten', 'expand', 'word-frequency', 'stem', 'ngrams', 'title', 'sentences', 'readability', 'tokenize', 'normalize-spelling', 'formality', 'is-question', 'dedupe-sentences'):
+    for name in ('analyze', 'romanize', 'transliterate', 'intent', 'sentiment', 'detect-language', 'redact', 'tone-check', 'fix-typos', 'simplify', 'shorten', 'expand', 'word-frequency', 'stem', 'ngrams', 'title', 'sentences', 'readability', 'tokenize', 'normalize-spelling', 'formality', 'is-question', 'dedupe-sentences', 'detect-mixed-language'):
         sub.add_parser(name).add_argument('text')
     fill = sub.add_parser('fill-template')
     fill.add_argument('template')
@@ -2028,6 +2114,8 @@ def main(argv=None):
         result = is_question(args.text)
     elif args.command == 'dedupe-sentences':
         result = dedupe_sentences(args.text)
+    elif args.command == 'detect-mixed-language':
+        result = detect_mixed_language(args.text)
     elif args.command == 'title':
         result = title(args.text)
     elif args.command == 'expand':
