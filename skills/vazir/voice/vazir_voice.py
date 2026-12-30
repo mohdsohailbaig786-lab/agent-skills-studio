@@ -14,6 +14,9 @@
 v21 adds [calm] line-local delivery; labels reset at newlines and compose
 with existing characters, emphasis and literal pauses. No demo renders.
 
+v32 adds noise-cancel INPUT.wav OUTPUT.wav: linked gate and mild smoothing.
+Heuristic reduction, not guaranteed removal; quiet speech can be attenuated.
+
 v31 adds noise-detect INPUT.wav: heuristic noise-floor/roughness JSON report.
 Not a reliable speech/noise classifier; no recording or network access.
 
@@ -2747,7 +2750,71 @@ def _noise_detect_selftest():
     print('vazir_voice v31: PASS (heuristic noise, tone, silence, JSON, bounds/failures)')
 
 
+def noise_cancel(path, output, *, threshold=None, reduction=0.8):
+    """Conservative linked noise gate plus mild smoothing, not source separation.
+
+    CLI: noise-cancel INPUT.wav OUTPUT.wav --reduction 0.8 [--threshold 0.02].
+    Threshold is normalized RMS (0..1); auto estimates from quiet blocks.
+    Can attenuate quiet speech and cannot recover masked words. Keeps frames,
+    channels and literal silence; local PCM only, no downloads or network.
+    """
+    reduction = _number(reduction, 'noise reduction', 0, 1)
+    if threshold is not None:
+        threshold = _number(threshold, 'noise gate threshold', 0, 1)
+    params, raw = read_wav(path)
+    full = 2 ** (8 * params.sampwidth - 1)
+    if threshold is None:
+        threshold = min(0.1, noise_detect(path)['noise_floor_rms'] * 1.2)
+    def render(frames, rate):
+        result, gain = [], 1.0
+        state = [0.0] * params.nchannels
+        block = max(1, round(rate * 0.02))
+        for offset in range(0, len(frames), block):
+            chunk = frames[offset:offset + block]
+            rms = math.sqrt(sum(x*x for f in chunk for x in f) / max(1, len(chunk) * params.nchannels)) / full
+            target = 1 - reduction if rms < threshold else 1.0
+            for frame in chunk:
+                gain += (target - gain) * min(1, 1 / max(1, rate * 0.005))
+                out = []
+                for channel, sample in enumerate(frame):
+                    state[channel] = 0.6 * sample + 0.4 * state[channel]
+                    value = ((1 - reduction * 0.25) * sample + reduction * 0.25 * state[channel]) * gain
+                    out.append(value)
+                result.append(out)
+        return result
+    return _effect_write(path, output, render)
+
+
+def _noise_cancel_selftest():
+    with TemporaryDirectory() as directory:
+        root = Path(directory)
+        source = _noise_fixture(root)
+        output = root / 'clean.wav'
+        noise_cancel(source, output, reduction=0)
+        assert read_wav(source) == read_wav(output)
+        noise_cancel(source, output, threshold=0.1)
+        params, clean = read_wav(output)
+        assert params == read_wav(source)[0]
+        energy = lambda raw: sum(x*x for x in _samples(raw, 2))
+        assert energy(clean) < energy(read_wav(source)[1]) * 0.5
+        source = _effect_fixture(root, channels=2)
+        noise_cancel(source, output, threshold=0.01)
+        values = list(_samples(read_wav(output)[1], 2))
+        assert values[::2] == values[1::2]
+        assert energy(read_wav(output)[1]) > energy(read_wav(source)[1]) * 0.8
+        for threshold, reduction in ((-1, 0.8), (2, 0.8), (None, -1), (None, 2), (True, 0.8), (None, float('nan'))):
+            try:
+                noise_cancel(source, root / 'never.wav', threshold=threshold, reduction=reduction)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError('invalid cancellation')
+            assert not (root / 'never.wav').exists()
+    print('vazir_voice v32: PASS (noise attenuation, bypass, frame/stereo preservation, failures)')
+
+
 def selftest():
+    _noise_cancel_selftest()
     _noise_detect_selftest()
     _master_selftest()
     _line_speed_selftest()
@@ -2991,6 +3058,11 @@ def main():
     detect = commands.add_parser('noise-detect')
     detect.add_argument('path')
     detect.add_argument('--threshold', type=float, default=0.01)
+    effect_noise_cancel = commands.add_parser('noise-cancel')
+    effect_noise_cancel.add_argument('path')
+    effect_noise_cancel.add_argument('output')
+    effect_noise_cancel.add_argument('--threshold', type=float)
+    effect_noise_cancel.add_argument('--reduction', type=float, default=0.8)
     pitch = commands.add_parser('pitch')
     pitch.add_argument('path')
     pitch.add_argument('output')
@@ -3028,6 +3100,8 @@ def main():
             master_volume(args.path, args.output, target_rms=args.target_rms, ceiling=args.ceiling)
         elif args.command == 'noise-detect':
             print(json.dumps(noise_detect(args.path, threshold=args.threshold), allow_nan=False))
+        elif args.command == 'noise-cancel':
+            noise_cancel(args.path, args.output, threshold=args.threshold, reduction=args.reduction)
         elif args.command == 'pitch':
             pitch_shift(args.path, args.output, semitones=args.semitones)
         elif args.command in ('trim', 'normalize'):
