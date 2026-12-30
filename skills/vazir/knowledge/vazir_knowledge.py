@@ -1709,6 +1709,7 @@ def _v17_selftest():
 
 
 def selftest():
+    _v27_selftest()
     _v26_selftest()
     _v25_selftest()
     _v24_selftest()
@@ -2509,6 +2510,46 @@ def _v26_selftest():
             raise AssertionError('invalid tags input')
 
 
+
+def reading_time(text=None, words_per_minute=200, *, path=None):
+    """v27: estimate reading duration; not a measured reading speed.
+
+    reading_time(text, words_per_minute=200); CLI reading-time --text ...
+    --words-per-minute 200. Returns {words,words_per_minute,minutes,seconds,
+    citation}; seconds rounded up, minutes unrounded. Word policy as stats().
+    Positive finite speed required. Empty => zero duration; invalid =>
+    ValueError; I/O => OSError. Offline stdlib, multilingual lexical estimate.
+    """
+    import math
+    if type(words_per_minute) not in (int, float) or not math.isfinite(words_per_minute) or words_per_minute <= 0:
+        raise ValueError('words_per_minute must be positive and finite')
+    result = stats(text, path=path)
+    minutes = result['words'] / words_per_minute
+    return {'words':result['words'], 'words_per_minute':words_per_minute,
+            'minutes':minutes, 'seconds':math.ceil(minutes * 60), 'citation':result['citation']}
+
+
+def _v27_selftest():
+    row = reading_time('Water flows.', 120)
+    assert row['words'] == 2 and row['seconds'] == 1 and row['minutes'] == 2/120
+    assert reading_time('')['seconds'] == 0
+    assert reading_time('unfinished draft')['words'] == 2
+    assert reading_time('\ufeff Water\tflows.\r\n')['words'] == 2
+    for speed in (0, -1, True, '200', float('nan'), float('inf')):
+        try:
+            reading_time('Water', speed)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('invalid reading speed')
+    try:
+        reading_time(None)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError('invalid reading source')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--test', action='store_true')
@@ -2639,6 +2680,11 @@ def main():
     ext_source.add_argument('--text')
     ext_source.add_argument('--path')
     ext.add_argument('--limit', type=int, default=5)
+    ext = commands.add_parser('reading-time')
+    ext_source = ext.add_mutually_exclusive_group(required=True)
+    ext_source.add_argument('--text')
+    ext_source.add_argument('--path')
+    ext.add_argument('--words-per-minute', type=float, default=200)
     args = parser.parse_args()
     if args.test:
         selftest()
@@ -2696,6 +2742,12 @@ def main():
         except (OSError, ValueError) as error:
             parser.error(str(error))
         print(json.dumps({'tag_suggestions': result}, ensure_ascii=True))
+    elif args.command == 'reading-time':
+        try:
+            result = reading_time(args.text, path=args.path, words_per_minute=args.words_per_minute)
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
+        print(json.dumps({'reading_time': result}, ensure_ascii=True))
     elif args.command == 'entities':
         try:
             result = entities(args.text, args.limit, path=args.path)
