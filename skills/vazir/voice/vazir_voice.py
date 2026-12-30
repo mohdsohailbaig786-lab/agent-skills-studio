@@ -14,6 +14,9 @@
 v21 adds [calm] line-local delivery; labels reset at newlines and compose
 with existing characters, emphasis and literal pauses. No demo renders.
 
+v31 adds noise-detect INPUT.wav: heuristic noise-floor/roughness JSON report.
+Not a reliable speech/noise classifier; no recording or network access.
+
 v30 adds master INPUT.wav OUTPUT.wav: common clip-wide RMS level and peak cap.
 
 v29 adds [slow]/[fast] line/section speed tags; next delivery label switches
@@ -2679,7 +2682,73 @@ def _master_selftest():
     print('vazir_voice v30: PASS (master RMS, peak ceiling, stereo, silence and failures)')
 
 
+def noise_detect(path, *, threshold=0.01):
+    """Report a heuristic PCM noise floor, not a reliable speech/noise classifier.
+
+    CLI: noise-detect INPUT.wav --threshold 0.01; outputs JSON.
+    Uses 20ms block RMS and adjacent-sample roughness, without recognition or
+    network. Sustained music/voiced speech may confound it; inspect by ear.
+    Quiet/silent clips report insufficient_signal, never infinite JSON values.
+    """
+    threshold = _number(threshold, 'noise threshold', 0, 1)
+    params, raw = read_wav(path)
+    full = 2 ** (8 * params.sampwidth - 1)
+    values = list(_samples(raw, params.sampwidth))
+    block = max(1, round(params.framerate * 0.02)) * params.nchannels
+    levels = sorted(math.sqrt(sum(x*x for x in values[i:i+block]) / len(values[i:i+block])) / full
+                    for i in range(0, len(values), block))
+    rms = math.sqrt(sum(x*x for x in values) / max(1, len(values))) / full
+    floor = levels[int((len(levels) - 1) * 0.2)] if levels else 0.0
+    differences = [values[i] - values[i - params.nchannels] for i in range(params.nchannels, len(values))]
+    difference_rms = math.sqrt(sum(x*x for x in differences) / max(1, len(differences))) / full
+    roughness = difference_rms / rms if rms else 0.0
+    return {'method': 'block-rms-and-roughness heuristic', 'noise_floor_rms': floor,
+            'rms': rms, 'roughness': roughness,
+            'snr_db_estimate': 20 * math.log10(max(rms, floor) / floor) if floor else None,
+            'likely_noise': bool(floor > threshold and roughness > 0.5),
+            'insufficient_signal': rms <= threshold, 'frames': params.nframes,
+            'sample_rate': params.framerate, 'channels': params.nchannels}
+
+
+def _noise_fixture(root):
+    path = root / 'noise.wav'
+    state, values = 17, []
+    for _ in range(1600):
+        state = (1103515245 * state + 12345) % (2 ** 31)
+        values.append((state % 6001) - 3000)
+    with wave.open(str(path), 'wb') as target:
+        target.setparams((1, 2, 8000, 0, 'NONE', 'not compressed'))
+        target.writeframes(struct.pack('<' + str(len(values)) + 'h', *values))
+    return path
+
+
+def _noise_detect_selftest():
+    with TemporaryDirectory() as directory:
+        root = Path(directory)
+        source = _effect_fixture(root)
+        assert noise_detect(source)['likely_noise'] is False
+        report = noise_detect(_noise_fixture(root))
+        assert report['likely_noise'] is True and report['noise_floor_rms'] > 0
+        assert json.loads(json.dumps(report, allow_nan=False)) == report
+        assert report == noise_detect(root / 'noise.wav')
+        with wave.open(str(source), 'wb') as target:
+            target.setparams((1, 2, 8000, 0, 'NONE', 'not compressed'))
+            target.writeframes(bytes(160))
+        silent = noise_detect(source)
+        assert not silent['likely_noise'] and silent['insufficient_signal']
+        assert silent['snr_db_estimate'] is None
+        for bad in (-1, 2, True, float('nan'), '1'):
+            try:
+                noise_detect(source, threshold=bad)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError('invalid noise threshold')
+    print('vazir_voice v31: PASS (heuristic noise, tone, silence, JSON, bounds/failures)')
+
+
 def selftest():
+    _noise_detect_selftest()
     _master_selftest()
     _line_speed_selftest()
     _guess_selftest()
@@ -2919,6 +2988,9 @@ def main():
     effect_master.add_argument('output')
     effect_master.add_argument('--target-rms', type=float, default=0.18)
     effect_master.add_argument('--ceiling', type=float, default=0.95)
+    detect = commands.add_parser('noise-detect')
+    detect.add_argument('path')
+    detect.add_argument('--threshold', type=float, default=0.01)
     pitch = commands.add_parser('pitch')
     pitch.add_argument('path')
     pitch.add_argument('output')
@@ -2954,6 +3026,8 @@ def main():
             natural_jitter(args.path, args.output, amount=args.amount)
         elif args.command == 'master':
             master_volume(args.path, args.output, target_rms=args.target_rms, ceiling=args.ceiling)
+        elif args.command == 'noise-detect':
+            print(json.dumps(noise_detect(args.path, threshold=args.threshold), allow_nan=False))
         elif args.command == 'pitch':
             pitch_shift(args.path, args.output, semitones=args.semitones)
         elif args.command in ('trim', 'normalize'):
