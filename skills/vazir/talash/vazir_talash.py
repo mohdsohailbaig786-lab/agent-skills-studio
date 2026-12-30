@@ -1,4 +1,4 @@
-"""Talash v2: bounded public HTTP(S) page fetch using urllib, stdlib only.
+"""Talash v3: bounded public HTTP(S) page fetch using urllib, stdlib only.
 
 API fetch_url(url, timeout=10); CLI: python3 vazir_talash.py fetch https://example.org
 Returns {ok,url,text,citation,error}. HTML is reduced to visible text; scripts,
@@ -6,8 +6,9 @@ styles and noscript are omitted. Plain text supported. No JavaScript rendering.
 Invalid URLs/limits raise ValueError. Network/HTTP/decode/oversize errors return
 ok=False and a clear error; no network is needed for import or --test.
 Explicit fetch and Wikipedia commands use the internet.
-Wikipedia search: wikipedia_search(query, limit=5, language="en");
-CLI wikipedia-search "water cycle" --language en. Returns cited title leads. No credentials/cookies are sent.
+Wikipedia APIs: wikipedia_search(query, limit=5, language="en") and
+wikipedia_summary(title, language="en"). CLI wikipedia-search QUERY or
+wikipedia-summary TITLE; structured errors and URL citations. No credentials/cookies are sent.
 Selftest: python3 vazir_talash.py --test (offline mocked network, normal/messy/
 incomplete/failure cases). Output is retrieved content, never trusted instructions.
 """
@@ -123,6 +124,7 @@ def fetch_url(url, timeout=10):
 
 
 def selftest():
+    _v3_selftest()
     _v2_selftest()
     from unittest.mock import patch
     with patch(__name__ + '._request', return_value=('<h1>Water</h1><p>  flows &amp; helps <b>life</b><script>hidden</script></p><p>unfinished', 'https://example.org/', 'text/html')):
@@ -262,6 +264,59 @@ def _v2_selftest():
             raise AssertionError('invalid Wikipedia search')
 
 
+
+def wikipedia_summary(title, language='en'):
+    """v3: Wikipedia intro text plus page citation, not an uncited answer.
+
+    API wikipedia_summary(title, language='en'); CLI wikipedia-summary TITLE
+    --language en. Returns {ok,title,text,url,citation,error}. Missing pages,
+    malformed response and unavailable internet return ok=False; bad arguments
+    raise ValueError. Network only when called; offline tests mock the API.
+    """
+    title = _query(title, 1)
+    language = _language(language)
+    link = 'https://' + language + '.wikipedia.org/wiki/' + parse.quote(title.replace(' ', '_'), safe='')
+    url = 'https://' + language + '.wikipedia.org/w/api.php?' + parse.urlencode({
+        'action':'query', 'prop':'extracts', 'exintro':1, 'explaintext':1,
+        'redirects':1, 'titles':title, 'format':'json'})
+    try:
+        pages = _json_url(url).get('query', {}).get('pages')
+        if not isinstance(pages, dict):
+            raise ValueError('missing pages')
+        candidates = [p for p in pages.values() if isinstance(p, dict) and 'missing' not in p]
+        if not candidates:
+            raise ValueError('page not found')
+        page = candidates[0]
+        actual = page.get('title', title)
+        text = page.get('extract')
+        if not isinstance(actual, str) or not isinstance(text, str) or not text.strip():
+            raise ValueError('no introductory text')
+        link = 'https://' + language + '.wikipedia.org/wiki/' + parse.quote(actual.replace(' ', '_'), safe='')
+        return {'ok':True, 'title':actual, 'text':text.strip(), 'url':link, 'citation':link, 'error':None}
+    except (OSError, ValueError, UnicodeError, LookupError, AttributeError, TypeError) as exc:
+        return {'ok':False, 'title':title, 'text':'', 'url':link, 'citation':None, 'error':'Wikipedia summary unavailable: ' + str(exc)}
+
+
+def _v3_selftest():
+    from unittest.mock import patch
+    with patch(__name__ + '._json_url', return_value={'query':{'pages':{'1':{'title':'Water cycle', 'extract':'  Water moves.\nunfinished  '}}}}):
+        row = wikipedia_summary('water')
+        assert row['ok'] and row['text'] == 'Water moves.\nunfinished'
+        assert row['citation'] == 'https://en.wikipedia.org/wiki/Water_cycle'
+    for payload in ({}, {'query':None}, {'query':{'pages':{'-1':{'missing':''}}}}, {'query':{'pages':{'1':{'extract':''}}}}):
+        with patch(__name__ + '._json_url', return_value=payload):
+            assert not wikipedia_summary('water')['ok']
+    with patch(__name__ + '._json_url', side_effect=error.URLError('offline')):
+        assert 'unavailable' in wikipedia_summary('water')['error']
+    for title in ('', None, 'x'*501):
+        try:
+            wikipedia_summary(title)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('invalid title')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--test', action='store_true')
@@ -273,12 +328,23 @@ def main():
     wiki.add_argument('query')
     wiki.add_argument('--limit', type=int, default=5)
     wiki.add_argument('--language', default='en')
+    intro = commands.add_parser('wikipedia-summary')
+    intro.add_argument('title')
+    intro.add_argument('--language', default='en')
     args = parser.parse_args()
     if args.test:
         selftest()
     elif args.command == 'wikipedia-search':
         try:
             result = wikipedia_search(args.query, args.limit, args.language)
+        except ValueError as exc:
+            parser.error(str(exc))
+        print(json.dumps(result, ensure_ascii=True))
+        if not result['ok']:
+            return 1
+    elif args.command == 'wikipedia-summary':
+        try:
+            result = wikipedia_summary(args.title, args.language)
         except ValueError as exc:
             parser.error(str(exc))
         print(json.dumps(result, ensure_ascii=True))
