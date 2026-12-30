@@ -292,6 +292,7 @@ class PlannerQueue:
                                key=lambda task: (-task["priority"], positions[task["id"]]))
         self._done = set()
         self._archive = []
+        self._notes = {}
         self._active = None
 
     def assign(self):
@@ -420,6 +421,30 @@ class PlannerQueue:
         """
         return deepcopy(self._archive)
 
+    def add_note(self, task_id, text):
+        """Append a trimmed nonempty note to an unfinished task; return notes.
+
+        Notes are separate from task priority, title and dependency metadata.
+        Unknown/completed IDs or nontext/empty notes raise ValueError with no
+        mutation. Read notes(task_id) for a detached list, including done work.
+        """
+        key = self._note_key(task_id)
+        if key in self._done:
+            raise ValueError("completed task notes are read-only")
+        if not isinstance(text, str) or not text.strip():
+            raise ValueError("note must be nonempty text")
+        self._notes.setdefault(key, []).append(text.strip())
+        return self.notes(key)
+
+    def _note_key(self, task_id):
+        if not isinstance(task_id, str) or task_id.strip() not in self._graph:
+            raise ValueError("unknown task ID")
+        return task_id.strip()
+
+    def notes(self, task_id):
+        """Return detached note text for any known task, even after completion."""
+        return self._notes.get(self._note_key(task_id), [])[:]
+
     def workload(self, members=None, overload_threshold=2):
         """Return advisory unfinished-task counts without changing assignments.
 
@@ -514,7 +539,10 @@ class PlannerQueue:
         """Mark the active task successful and immediately assign the next one."""
         if self._active is None or task_id != self._active["id"]:
             raise ValueError("completion must name the active task")
-        self._archive.append(deepcopy(self._active))
+        archived = deepcopy(self._active)
+        if self._notes.get(archived["id"]):
+            archived["notes"] = self.notes(archived["id"])
+        self._archive.append(archived)
         self._done.add(self._active["id"])
         self._active = None
         return self.assign()
@@ -663,6 +691,25 @@ def selftest():
             with self.assertRaises(ValueError):
                 q.complete("step-2")
             self.assertEqual(len(q.done_archive()), 2)
+
+        def test_task_notes(self):
+            q = PlannerQueue(" Draft ; Review ")
+            self.assertEqual(q.notes(" step-1 "), [])
+            rows = q.add_note(" step-1 ", "  Check wording
+keep detail  ")
+            self.assertEqual(rows, ["Check wording
+keep detail"])
+            rows.clear()
+            self.assertEqual(len(q.notes("step-1")), 1)
+            for key, text in (("missing", "note"), (None, "note"), ("step-1", " "), ("step-1", 3)):
+                with self.assertRaises(ValueError):
+                    q.add_note(key, text)
+            q.assign(); q.complete("step-1")
+            self.assertEqual(q.done_archive()[0]["notes"], q.notes("step-1"))
+            with self.assertRaises(ValueError):
+                q.add_note("step-1", "too late")
+            self.assertEqual(len(q.notes("step-1")), 1)
+            self.assertEqual(q.assign()["id"], "step-2")
 
         def test_estimate_normal(self):
             self.assertEqual(estimate("Draft"), 5)
