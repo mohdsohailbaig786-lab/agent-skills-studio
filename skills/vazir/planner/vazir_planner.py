@@ -291,6 +291,7 @@ class PlannerQueue:
         self._pending = sorted(result["tasks"],
                                key=lambda task: (-task["priority"], positions[task["id"]]))
         self._done = set()
+        self._archive = []
         self._active = None
 
     def assign(self):
@@ -410,6 +411,15 @@ class PlannerQueue:
             result[labels[min(2, i // width)]].append(task)
         return result
 
+    def done_archive(self):
+        """Return completed task snapshots in completion order, detached.
+
+        Completion removes work from the live queue as before, but preserves
+        task records here. Invalid completion never archives or advances work.
+        This in-memory history does not persist to disk or prune _done IDs.
+        """
+        return deepcopy(self._archive)
+
     def workload(self, members=None, overload_threshold=2):
         """Return advisory unfinished-task counts without changing assignments.
 
@@ -504,6 +514,7 @@ class PlannerQueue:
         """Mark the active task successful and immediately assign the next one."""
         if self._active is None or task_id != self._active["id"]:
             raise ValueError("completion must name the active task")
+        self._archive.append(deepcopy(self._active))
         self._done.add(self._active["id"])
         self._active = None
         return self.assign()
@@ -632,6 +643,26 @@ def selftest():
             for start in ("bad", "9999-12-31"):
                 with self.assertRaises(ValueError):
                     recurring(task, start, 2)
+
+        def test_done_archive(self):
+            q = PlannerQueue(" Draft ; Review ")
+            self.assertEqual(q.done_archive(), [])
+            with self.assertRaises(ValueError):
+                q.complete("step-1")
+            self.assertEqual(q.done_archive(), [])
+            q.assign()
+            self.assertEqual(q.complete("step-1")["id"], "step-2")
+            rows = q.done_archive()
+            self.assertEqual(rows[0]["title"], "Draft")
+            rows[0]["depends_on"].append("bad")
+            self.assertEqual(q.done_archive()[0]["depends_on"], [])
+            q.complete("step-2")
+            self.assertEqual([t["id"] for t in q.done_archive()], ["step-1", "step-2"])
+            self.assertEqual(q.agenda("2026-12-30"), [])
+            self.assertEqual(q.progress()["finished"], 2)
+            with self.assertRaises(ValueError):
+                q.complete("step-2")
+            self.assertEqual(len(q.done_archive()), 2)
 
         def test_estimate_normal(self):
             self.assertEqual(estimate("Draft"), 5)
