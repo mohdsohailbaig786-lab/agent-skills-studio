@@ -174,6 +174,38 @@ def priority(tasks, today=None):
     return rows
 
 
+def recurring(task, start=None, days=7):
+    """Expand an independent task into 1..366 daily task records.
+
+    Example: PlannerQueue("Daily", recurring({"id": "read", "title": "Read"},
+    "2026-12-30", 3)). Returns detached copies with id <id>@YYYY-MM-DD and
+    due_date per occurrence; metadata is retained. Days are independent, not
+    chained: a missed day does not block tomorrow. Nonempty prerequisites are
+    rejected (expand a whole dependency graph separately). start defaults to
+    local today and overrides a valid existing due_date. No scheduler, network
+    or automatic execution. Invalid input/overflow raises ValueError atomically.
+    """
+    if not isinstance(task, dict):
+        raise ValueError("recurring task must be a dictionary")
+    if type(days) is not int or not 1 <= days <= 366:
+        raise ValueError("days must be an integer from 1 to 366")
+    row = plan("Recurring", [task])["tasks"][0]
+    if row["depends_on"]:
+        raise ValueError("recurring task must be independent")
+    first = date.today() if start is None else _date(start, "start")
+    result = []
+    try:
+        for i in range(days):
+            day = (first + timedelta(days=i)).isoformat()
+            item = deepcopy(task)
+            item.update(row)
+            item.update(id=f"{row['id']}@{day}", due_date=day)
+            result.append(item)
+    except OverflowError as exc:
+        raise ValueError("recurrence extends beyond supported dates") from exc
+    return result
+
+
 def plan(goal, tasks=None):
     """Order prerequisite-ready tasks by descending priority, then input order."""
     if not isinstance(goal, str) or not goal.strip():
@@ -577,6 +609,29 @@ def selftest():
             self.assertTrue(all(not v for v in PlannerQueue("G").time_blocks("2026-12-30").values()))
             with self.assertRaises(ValueError):
                 q.time_blocks("bad")
+
+        def test_recurring(self):
+            task = {"id": " read ", "title": " Read ", "member": "Parwaaz", "notes": ["keep"]}
+            before = deepcopy(task)
+            rows = recurring(task, " 2026-12-31 ", 2)
+            self.assertEqual([r["due_date"] for r in rows], ["2026-12-31", "2027-01-01"])
+            self.assertEqual(rows[0]["id"], "read@2026-12-31")
+            rows[0]["notes"].clear()
+            self.assertEqual(rows[1]["notes"], ["keep"])
+            self.assertEqual(task, before)
+            q = PlannerQueue("Daily", rows)
+            self.assertEqual(len(q.agenda("2026-12-31")), 1)
+            q.assign(); q.complete(rows[0]["id"])
+            self.assertEqual(q.progress()["finished"], 1)
+            for bad in (None, {}, {"id": "x", "title": "X", "depends_on": ["missing"]}):
+                with self.assertRaises(ValueError):
+                    recurring(bad, "2026-12-30")
+            for days in (True, 0, 367, 1.5, "2"):
+                with self.assertRaises(ValueError):
+                    recurring(task, "2026-12-30", days)
+            for start in ("bad", "9999-12-31"):
+                with self.assertRaises(ValueError):
+                    recurring(task, start, 2)
 
         def test_estimate_normal(self):
             self.assertEqual(estimate("Draft"), 5)
