@@ -1,5 +1,7 @@
 """Offline Hindi, Urdu and Hinglish text analysis and ranked lexical search.
 
+V17 sentences(text)/CLI sentences TEXT returns cleaned sentence strings with terminal punctuation; Roman Urdu and Urdu supported. Empty/no-letter input returns []; wrong types raise TypeError. Newline is a boundary; abbreviations/decimals are heuristic, not linguistic parsing.
+
 Examples:
   python3 vazir_language.py analyze "Kal موسم kaisa hai?"
   python3 vazir_language.py search "mausam" "आज का मौसम" "آج کا موسم"
@@ -83,6 +85,27 @@ from collections import Counter
 import json
 import re
 import unicodedata as ud
+
+
+def sentences(text):
+    """Split Roman Urdu/Urdu text, keeping endings; e.g. 'Salam! Kya?' -> two.
+
+    Whitespace collapses; unfinished fragments survive. Decimal dots between
+    digits stay intact. Abbreviations may split; this is not a grammar parser.
+    Empty/no-letter text returns []; non-str raises TypeError. Offline only.
+    """
+    if not isinstance(text, str):
+        raise TypeError('text must be a string')
+    parts = re.split(r'((?<!\d)\.(?:[.!?۔؟]*)|\.(?!\d)[.!?۔؟]*|[!?۔؟]+|[\r\n]+)', text)
+    result = []
+    for index in range(0, len(parts), 2):
+        piece = parts[index]
+        if index + 1 < len(parts) and not parts[index + 1].isspace():
+            piece += parts[index + 1]
+        piece = ' '.join(piece.split())
+        if any(ud.category(c).startswith('L') for c in piece):
+            result.append(piece)
+    return result
 
 
 def title(text):
@@ -861,6 +884,21 @@ def search(query, documents):
 
 
 def selftest():
+    assert sentences('Salam! Kya haal hai?') == ['Salam!', 'Kya haal hai?']
+    assert sentences('سلام۔ آپ کیسے ہیں؟') == ['سلام۔', 'آپ کیسے ہیں؟']
+    assert sentences('  Aaj\t mausam\n acha...  kal') == ['Aaj mausam', 'acha...', 'kal']
+    assert sentences('Price 3.14 hai.') == ['Price 3.14 hai.']
+    assert sentences('adhura') == ['adhura']
+    assert sentences(' !!! ۱۲۳ ') == []
+    assert sentences('') == []
+    for bad in (None, 1, True, b'text', [], {}):
+        try:
+            sentences(bad)
+        except TypeError:
+            pass
+        else:
+            raise AssertionError('v17 invalid input accepted')
+
     # V16: normal, messy, incomplete, multilingual and failure paths.
     title_cases = (
         ('The school library needs new books for children',
@@ -1395,14 +1433,14 @@ def selftest():
             main(args)
         assert json.loads(output.getvalue()) == expected
     assert analyze('achha')['sentiment'] == 'positive'
-    print('Vazir language v16 selftests PASS')
+    print('Vazir language v17 selftests PASS')
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--test', action='store_true')
     sub = parser.add_subparsers(dest='command')
-    for name in ('analyze', 'romanize', 'transliterate', 'intent', 'sentiment', 'detect-language', 'redact', 'tone-check', 'fix-typos', 'simplify', 'shorten', 'expand', 'title'):
+    for name in ('analyze', 'romanize', 'transliterate', 'intent', 'sentiment', 'detect-language', 'redact', 'tone-check', 'fix-typos', 'simplify', 'shorten', 'expand', 'title', 'sentences'):
         sub.add_parser(name).add_argument('text')
     fill = sub.add_parser('fill-template')
     fill.add_argument('template')
@@ -1431,6 +1469,8 @@ def main(argv=None):
         result = detect_sentiment(args.text)
     elif args.command == 'detect-language':
         result = detect_language(args.text, with_confidence=True)
+    elif args.command == 'sentences':
+        result = sentences(args.text)
     elif args.command == 'title':
         result = title(args.text)
     elif args.command == 'expand':
