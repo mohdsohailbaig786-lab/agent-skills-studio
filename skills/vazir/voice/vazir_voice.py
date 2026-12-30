@@ -777,7 +777,7 @@ def _character_selftest():
     data = synthesize(text)
     assert data == synthesize(text)
     pieces = [synthesize('hello!', speed=s, _pitch=p)
-              for p, s in _CHARACTERS.values()]
+              for p, s in (_CHARACTERS[name] for name in ('narrator', 'budha', 'bachcha'))]
     assert frames(data) == sum(frames(p) for p in pieces)
     assert frames(pieces[1]) > frames(pieces[0]) > frames(pieces[2])
     assert synthesize('hello', _pitch=30) != synthesize('hello', _pitch=75)
