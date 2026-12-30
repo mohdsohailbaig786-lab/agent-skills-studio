@@ -14,6 +14,9 @@
 v21 adds [calm] line-local delivery; labels reset at newlines and compose
 with existing characters, emphasis and literal pauses. No demo renders.
 
+v33 adds polish INPUT.wav OUTPUT.wav: gentle smoothing/DC removal/soft limiting.
+Not neural restoration or a promise of human-like voice; listening check needed.
+
 v32 adds noise-cancel INPUT.wav OUTPUT.wav: linked gate and mild smoothing.
 Heuristic reduction, not guaranteed removal; quiet speech can be attenuated.
 
@@ -2813,7 +2816,72 @@ def _noise_cancel_selftest():
     print('vazir_voice v32: PASS (noise attenuation, bypass, frame/stereo preservation, failures)')
 
 
+def voice_polish(path, output, *, smooth=0.2, ceiling=0.95):
+    """Subtle PCM smoothing/DC removal and soft limiting, not neural restoration.
+
+    CLI: polish INPUT.wav OUTPUT.wav --smooth 0.2 --ceiling 0.95.
+    Keeps duration, PCM format, stereo alignment and exact digital silence.
+    Cannot turn tone cues into real speech. Optional Piper/eSpeak remain the
+    speech engines; a listening check is still required. Offline stdlib only.
+    """
+    smooth = _number(smooth, 'polish smoothing', 0, 0.5)
+    ceiling = _number(ceiling, 'polish ceiling', 0.1, 1)
+    params, raw = read_wav(path)
+    full = 2 ** (8 * params.sampwidth - 1)
+    def render(frames, rate):
+        active = [frame for frame in frames if any(frame)]
+        means = [sum(frame[c] for frame in active) / max(1, len(active)) for c in range(params.nchannels)]
+        result = []
+        for i, frame in enumerate(frames):
+            if not any(frame):
+                result.append([0] * params.nchannels)
+                continue
+            out = []
+            for c, sample in enumerate(frame):
+                neighbors = (frames[max(0, i - 1)][c] + frames[min(len(frames) - 1, i + 1)][c]) / 2
+                value = ((1 - smooth) * sample + smooth * neighbors - means[c]) / full
+                # Soft knee only near the ceiling; no added noise or random state.
+                knee = ceiling * 0.8
+                magnitude = abs(value)
+                if magnitude > knee:
+                    magnitude = knee + (ceiling - knee) * math.tanh((magnitude - knee) / (ceiling - knee))
+                out.append(math.copysign(magnitude, value) * (full - 1))
+            result.append(out)
+        return result
+    return _effect_write(path, output, render)
+
+
+def _polish_selftest():
+    with TemporaryDirectory() as directory:
+        root = Path(directory)
+        for width in (1, 2, 3, 4):
+            source = _effect_fixture(root, channels=2, width=width)
+            output, again = root / 'polish.wav', root / 'again.wav'
+            voice_polish(source, output)
+            voice_polish(source, again)
+            assert output.read_bytes() == again.read_bytes()
+            assert read_wav(output)[0] == read_wav(source)[0]
+            values = list(_samples(read_wav(output)[1], width))
+            assert values[::2] == values[1::2]
+            assert max(map(abs, values)) <= 2 ** (width * 8 - 1) * 0.95
+        with wave.open(str(source), 'wb') as target:
+            target.setparams((1, 2, 8000, 0, 'NONE', 'not compressed'))
+            target.writeframes(bytes(160))
+        voice_polish(source, output)
+        assert read_wav(output)[1] == bytes(160)
+        for smooth, ceiling in ((-1, 0.95), (1, 0.95), (0.2, 0), (True, 1), (float('nan'), 1)):
+            try:
+                voice_polish(source, root / 'never.wav', smooth=smooth, ceiling=ceiling)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError('invalid polish')
+            assert not (root / 'never.wav').exists()
+    print('vazir_voice v33: PASS (polish, PCM widths, stereo, silence, deterministic/failures)')
+
+
 def selftest():
+    _polish_selftest()
     _noise_cancel_selftest()
     _noise_detect_selftest()
     _master_selftest()
@@ -3063,6 +3131,11 @@ def main():
     effect_noise_cancel.add_argument('output')
     effect_noise_cancel.add_argument('--threshold', type=float)
     effect_noise_cancel.add_argument('--reduction', type=float, default=0.8)
+    effect_polish = commands.add_parser('polish')
+    effect_polish.add_argument('path')
+    effect_polish.add_argument('output')
+    effect_polish.add_argument('--smooth', type=float, default=0.2)
+    effect_polish.add_argument('--ceiling', type=float, default=0.95)
     pitch = commands.add_parser('pitch')
     pitch.add_argument('path')
     pitch.add_argument('output')
@@ -3102,6 +3175,8 @@ def main():
             print(json.dumps(noise_detect(args.path, threshold=args.threshold), allow_nan=False))
         elif args.command == 'noise-cancel':
             noise_cancel(args.path, args.output, threshold=args.threshold, reduction=args.reduction)
+        elif args.command == 'polish':
+            voice_polish(args.path, args.output, smooth=args.smooth, ceiling=args.ceiling)
         elif args.command == 'pitch':
             pitch_shift(args.path, args.output, semitones=args.semitones)
         elif args.command in ('trim', 'normalize'):
