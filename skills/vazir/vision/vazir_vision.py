@@ -1,4 +1,4 @@
-"""Vazir Vision v13: offline OCR for a single scanned page or image.
+"""Vazir Vision v14: offline OCR for a single scanned page or image.
 
 
 
@@ -459,6 +459,15 @@ def orient_photo(png, size, lang, warnings=None):
     return best
 
 
+def handwriting_warning(result):
+    """Advisory only: low-confidence multiword OCR may be handwriting/noise."""
+    score, words, letters = orientation_score(result)
+    if words >= 3 and letters >= 10 and score < 55:
+        return ('Possible handwriting or difficult print: OCR confidence is low; '
+                'verify every word. This heuristic does not identify handwriting reliably.')
+    return None
+
+
 def analyze(path, lang='eng', *, cleanup=True):
     """Recognize a local page using a bounded, shell-free subprocess."""
     if not re.fullmatch(r'[a-zA-Z0-9_]{1,24}(?:\+[a-zA-Z0-9_]{1,24}){0,3}', lang):
@@ -468,6 +477,9 @@ def analyze(path, lang='eng', *, cleanup=True):
     warnings = []
     png, size = prepare(path, cleanup=cleanup, warnings=warnings, lang=lang)
     result = recognize(png, size, lang)
+    advice = handwriting_warning(result)
+    if advice:
+        warnings.append(advice)
     result['warnings'] = warnings + result['warnings']
     return result
 
@@ -778,6 +790,10 @@ def selftest():
     weak_tsv = fixture.replace('95.2', '20').replace('\t80\t', '\t15\t').replace('\t70\t', '\t10\t')
     weak = parse_layout(weak_tsv, 20, 20)
     blank = parse_layout(header, 20, 20)
+    assert handwriting_warning(weak) is not None
+    assert handwriting_warning(normal) is None
+    assert handwriting_warning(blank) is None
+    assert handwriting_warning(parse_layout(header + first, 20, 20)) is None
     assert prefer_half_turn(weak, normal)
     assert not prefer_half_turn(normal, weak)
     assert not prefer_half_turn(normal, normal)
