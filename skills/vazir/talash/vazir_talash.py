@@ -1,4 +1,4 @@
-"""Talash v5: bounded public HTTP(S) page fetch using urllib, stdlib only.
+"""Talash v6: bounded public HTTP(S) page fetch using urllib, stdlib only.
 
 API fetch_url(url, timeout=10); CLI: python3 vazir_talash.py fetch https://example.org
 Returns {ok,url,text,citation,error}. HTML is reduced to visible text; scripts,
@@ -6,6 +6,9 @@ styles and noscript are omitted. Plain text supported. No JavaScript rendering.
 Invalid URLs/limits raise ValueError. Network/HTTP/decode/oversize errors return
 ok=False and a clear error; no network is needed for import or --test.
 Explicit fetch and Wikipedia commands use the internet.
+Rate guard: ResearchClient(max_requests=10, window_seconds=60) budgets logical operations (not redirect hops).
+Cache hits bypass the budget; failed attempts count. CLI rate-demo URL.
+Guard applies to this client only, not standalone functions; no automatic retry.
 Caching: reuse ResearchClient(); CLI cache-demo URL fetches twice and shows hits.
 Successful responses cached in bounded RAM only; no persistent storage.
 DuckDuckGo: duckduckgo_search(query, limit=5); CLI duckduckgo-search QUERY.
@@ -128,6 +131,7 @@ def fetch_url(url, timeout=10):
 
 
 def selftest():
+    _v6_selftest()
     _v5_selftest()
     _v4_selftest()
     _v3_selftest()
@@ -412,6 +416,61 @@ def _v4_selftest():
 
 
 
+
+class _RateGuard:
+    """Sliding window attempt budget per ResearchClient; no sleeping/retries."""
+    def __init__(self, max_requests, window_seconds, clock):
+        from collections import deque
+        if type(max_requests) is not int or not 1 <= max_requests <= 1000:
+            raise ValueError('max_requests must be an integer in 1..1000')
+        if type(window_seconds) not in (int,float) or not math.isfinite(window_seconds) or window_seconds <= 0:
+            raise ValueError('window_seconds must be positive and finite')
+        self.max_requests = max_requests
+        self.window_seconds = window_seconds
+        self.clock = clock
+        self.attempts = deque()
+
+    def take(self):
+        now = self.clock()
+        while self.attempts and self.attempts[0] <= now - self.window_seconds:
+            self.attempts.popleft()
+        if len(self.attempts) >= self.max_requests:
+            return max(0.0, self.attempts[0] + self.window_seconds - now)
+        self.attempts.append(now)
+        return None
+
+
+def _v6_selftest():
+    from unittest.mock import patch
+    now = [0]
+    client = ResearchClient(ttl=0, max_requests=1, window_seconds=10, clock=lambda:now[0])
+    with patch(__name__ + '.fetch_url', return_value={'ok':True,'text':'unfinished','error':None}) as call:
+        assert client.fetch('https://example.org')['ok']
+        blocked = client.fetch('https://example.net')
+        assert not blocked['ok'] and blocked['rate_limited'] and blocked['retry_after'] == 10
+        assert call.call_count == 1
+        now[0] = 10
+        assert client.fetch('https://example.net')['ok']
+        assert call.call_count == 2
+    client = ResearchClient(max_requests=1, clock=lambda:now[0])
+    with patch(__name__ + '.fetch_url', return_value={'ok':True,'text':'cached','error':None}) as call:
+        assert client.fetch('https://example.org')['ok']
+        assert client.fetch('https://example.org')['cached']
+        assert client.fetch('https://example.net')['rate_limited']
+        assert call.call_count == 1
+    client = ResearchClient(ttl=0, max_requests=1)
+    with patch(__name__ + '.fetch_url', return_value={'ok':False,'text':'','error':'offline'}):
+        assert not client.fetch('https://example.org')['ok']
+        assert client.fetch('https://example.net')['rate_limited']
+    for kwargs in ({'max_requests':0}, {'max_requests':True}, {'window_seconds':0}, {'window_seconds':float('inf')}):
+        try:
+            ResearchClient(**kwargs)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('invalid rate config')
+
+
 class ResearchClient:
     """v5: bounded in-memory TTL cache; reuse a client for repeated questions.
 
@@ -421,7 +480,7 @@ class ResearchClient:
     No disk writes or cross-process persistence. Invalid configuration raises
     ValueError. Underlying functions retain validation/graceful network errors.
     """
-    def __init__(self, ttl=300, max_entries=128, *, clock=None):
+    def __init__(self, ttl=300, max_entries=128, *, clock=None, max_requests=10, window_seconds=60):
         import time
         from collections import OrderedDict
         if type(ttl) not in (int,float) or not math.isfinite(ttl) or ttl < 0:
@@ -434,6 +493,7 @@ class ResearchClient:
         self.max_entries = max_entries
         self._clock = clock or time.monotonic
         self._cache = OrderedDict()
+        self._guard = _RateGuard(max_requests, window_seconds, self._clock)
 
     def clear_cache(self):
         self._cache.clear()
@@ -450,6 +510,10 @@ class ResearchClient:
             result = deepcopy(row)
             result['cached'] = True
             return result
+        retry_after = self._guard.take()
+        if retry_after is not None:
+            return {'ok':False, 'error':'Rate limit reached; retry later', 'rate_limited':True,
+                    'retry_after':retry_after, 'results':[], 'text':'', 'citation':None, 'cached':False}
         result = function(*args)
         result = dict(result, cached=False)
         if result.get('ok') and self.ttl > 0:
@@ -526,6 +590,8 @@ def main():
     ddg.add_argument('--limit', type=int, default=5)
     cached = commands.add_parser('cache-demo')
     cached.add_argument('url')
+    guarded = commands.add_parser('rate-demo')
+    guarded.add_argument('url')
     args = parser.parse_args()
     if args.test:
         selftest()
@@ -561,6 +627,15 @@ def main():
             parser.error(str(exc))
         print(json.dumps(result, ensure_ascii=True))
         if not result['second']['ok']:
+            return 1
+    elif args.command == 'rate-demo':
+        try:
+            client = ResearchClient(ttl=0, max_requests=1)
+            result = {'first':client.fetch(args.url), 'second':client.fetch(args.url)}
+        except ValueError as exc:
+            parser.error(str(exc))
+        print(json.dumps(result, ensure_ascii=True))
+        if not result['first']['ok']:
             return 1
     elif args.command == 'fetch':
         try:
