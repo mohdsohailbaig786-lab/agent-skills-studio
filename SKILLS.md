@@ -344,6 +344,11 @@ Yeh gallery skills/ ki asli files aur unki usage docstrings/instructions padh ka
 - [vazir_talash.py](skills/vazir/talash/vazir_talash.py) — Bounded public HTTP(S) pages se text aur citation lata hai, JavaScript render nahin karta.
 - [vazir_vision.py](skills/vazir/vision/vazir_vision.py) — Local OCR se scanned image ka text, layout aur confidence nikalta hai.
 - [vazir_voice.py](skills/vazir/voice/vazir_voice.py) — Approximate phoneme tokens aur WAV output deta hai, optional offline speech engine ke saath.
+- [vazir_dimaag.py](skills/vazir/dimaag/vazir_dimaag.py) — Parwaaz (v1–v5): Ikhtiyari free LLM switch deta hai; band ya na-dastiyab ho to core rules se jawab deta hai.
+- [vazir_connecter.py](skills/vazir/connecter/vazir_connecter.py) — Sitara (v1–v10): YouTube, Telegram, TikTok, Instagram, X, email aur GitHub ke liye platform connectors deta hai.
+- [vazir_plugin.py](skills/vazir/plugin/vazir_plugin.py) — Shaheen (v1–v4): Local plugins install, list, run aur uninstall karta hai.
+- [vazir_cli.py](skills/vazir/cli/vazir_cli.py) — Bijli (v1–v3): Vazir modules ko command line se chalane ke liye wrapper deta hai.
+- [vazir_api.py](skills/vazir/api/vazir_api.py) — Toofan (v1–v4): Python ke http.server se Vazir ki local HTTP API chalata hai.
 
 ### Istemal ki misaalein — core skills se alag
 
