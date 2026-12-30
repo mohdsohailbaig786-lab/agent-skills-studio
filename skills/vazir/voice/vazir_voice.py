@@ -14,6 +14,8 @@
 v21 adds [calm] line-local delivery; labels reset at newlines and compose
 with existing characters, emphasis and literal pauses. No demo renders.
 
+v25 adds ramp INPUT.wav OUTPUT.wav: gradual slow-to-fast resampling.
+
 v24 adds whole-clip pitch: pitch INPUT.wav OUTPUT.wav --semitones 3.
 Offline resampling changes pitch and duration together, preserving PCM format.
 
@@ -2400,7 +2402,53 @@ def _pitch_selftest():
 
 
 
+def speed_ramp(path, output, *, start=0.75, end=1.25):
+    """Resample slowly to quickly across a clip (0.25..4x, start <= end).
+
+    CLI: ramp INPUT.wav OUTPUT.wav --start-speed 0.75 --end-speed 1.25.
+    Speed and pitch are coupled. All PCM channels share the same time map.
+    Empty files remain empty; invalid settings fail before I/O; offline only.
+    """
+    start = _number(start, 'start speed', 0.25, 4)
+    end = _number(end, 'end speed', 0.25, 4)
+    if start > end:
+        raise ValueError('ramp start must not exceed end')
+    def render(frames, rate):
+        result, at = [], 0.0
+        while at < len(frames):
+            if len(result) >= 16 * 1024 * 1024:
+                raise ValueError('ramp output too large')
+            result.append(_interpolate_frame(frames, at))
+            at += start + (end - start) * at / max(1, len(frames) - 1)
+        return result
+    return _effect_write(path, output, render)
+
+
+def _ramp_selftest():
+    with TemporaryDirectory() as directory:
+        root = Path(directory)
+        source = _effect_fixture(root, channels=2)
+        output = root / 'ramp.wav'
+        speed_ramp(source, output, start=1, end=1)
+        assert read_wav(source) == read_wav(output)
+        speed_ramp(source, output)
+        assert read_wav(output)[0].nchannels == 2
+        assert read_wav(output)[1] != read_wav(source)[1]
+        speed_ramp(source, output, start=2, end=2)
+        assert read_wav(output)[0].nframes == 400
+        for start, end in ((2, 1), (0, 1), (1, 5), (float('nan'), 1), (True, 1), ('1', 2)):
+            try:
+                speed_ramp(source, root / 'never.wav', start=start, end=end)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError('invalid ramp')
+            assert not (root / 'never.wav').exists()
+    print('vazir_voice v25: PASS (ramp, identity, stereo, bounded settings and failures)')
+
+
 def selftest():
+    _ramp_selftest()
     _pitch_selftest()
     _dialogue_selftest()
     _serious_selftest()
@@ -2616,6 +2664,11 @@ def main():
     mode = wav.add_mutually_exclusive_group()
     mode.add_argument('--voice', choices=('auto', 'hi', 'ur', 'en'), default='auto')
     mode.add_argument('--tones', action='store_true')
+    ramp = commands.add_parser('ramp')
+    ramp.add_argument('path')
+    ramp.add_argument('output')
+    ramp.add_argument('--start-speed', type=float, default=0.75)
+    ramp.add_argument('--end-speed', type=float, default=1.25)
     pitch = commands.add_parser('pitch')
     pitch.add_argument('path')
     pitch.add_argument('output')
@@ -2643,6 +2696,8 @@ def main():
         elif args.command in ('suno', 'analyze'):
             print(json.dumps(suno(args.path, silence_threshold=args.silence_threshold,
                                   min_silence=args.min_silence), allow_nan=False))
+        elif args.command == 'ramp':
+            speed_ramp(args.path, args.output, start=args.start_speed, end=args.end_speed)
         elif args.command == 'pitch':
             pitch_shift(args.path, args.output, semitones=args.semitones)
         elif args.command in ('trim', 'normalize'):
