@@ -1,4 +1,4 @@
-"""Vazir Vision v9: offline OCR for a single scanned page or image.
+"""Vazir Vision v10: offline OCR for a single scanned page or image.
 
 
 
@@ -167,7 +167,7 @@ def tilt_angle(points):
         return sum(count * count for count in rows.values())
 
     baseline = score(0)
-    angles = [n / 2 for n in range(-10, 11)]
+    angles = [n / 4 for n in range(-20, 21)]
     best = max(angles, key=lambda angle: (score(angle), -abs(angle)))
     if abs(best) >= 5 or score(best) < baseline * 1.15:
         return 0.0
@@ -590,6 +590,11 @@ def selftest():
         points = [(x, base + slope * x) for base in (30, 65, 100)
                   for x in range(20, 220)]
         assert abs(tilt_angle(points) - math.degrees(math.atan(slope))) < 0.6
+    for degrees in (-2, -1, 1, 2):
+        slope = math.tan(math.radians(degrees))
+        points = [(x, base + slope*x) for base in (30, 65, 100)
+                  for x in range(20, 400)]
+        assert abs(tilt_angle(points) - degrees) <= 0.5
     assert tilt_angle([]) == 0
     assert tilt_angle([(1, 1)]) == 0
     assert tilt_angle([(x, y) for y in (30, 65, 100)
