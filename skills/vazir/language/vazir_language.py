@@ -1537,7 +1537,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--test', action='store_true')
     sub = parser.add_subparsers(dest='command')
-    for name in ('analyze', 'romanize', 'transliterate', 'intent', 'sentiment', 'detect-language', 'redact', 'tone-check', 'fix-typos', 'simplify', 'shorten', 'expand', 'word-frequency', 'title', 'sentences'):
+    for name in ('analyze', 'romanize', 'transliterate', 'intent', 'sentiment', 'detect-language', 'redact', 'tone-check', 'fix-typos', 'simplify', 'shorten', 'expand', 'word-frequency', 'stem', 'title', 'sentences'):
         sub.add_parser(name).add_argument('text')
     fill = sub.add_parser('fill-template')
     fill.add_argument('template')
