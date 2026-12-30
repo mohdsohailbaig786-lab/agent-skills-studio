@@ -1,8 +1,11 @@
-"""Optional Dimaag v4: default-off companion, never replaces Vazir core.
+"""Optional Dimaag v5: default-off companion, never replaces Vazir core.
 Usage: python3 skills/vazir/dimaag/vazir_dimaag.py 'hello'; --test
 Context: per-instance RAM only, last VAZIR_DIMAAG_CONTEXT_LINES messages
 (default 6, clamped 0..40; 0 disables). Each stored message is one line,
 up to 512 characters; clear_context() erases it. Opt-in sends history too.
+Skill suggestion: decide_skill(question), or CLI --decide, maps whole keywords
+to memory/planner/vision/voice offline. Multiple/unknown matches ask for clarity;
+never executes a skill, interprets generated output as commands or guesses fields.
 Input: question string; env VAZIR_DIMAAG_ENABLED=1 opts in (default off).
 API: Dimaag(enabled=None, core=None).reply(question). Pass the caller's
 existing rule responder as core(question); its result is preserved unchanged.
@@ -22,12 +25,38 @@ import argparse
 import json
 import os
 import re
+import unicodedata
 from urllib import request
 
-VERSION = 4
+VERSION = 5
+
+
+SKILL_WORDS = {
+    'memory': {'memory', 'remember', 'recall', 'yaad', 'याद', 'یاد'},
+    'planner': {'planner', 'plan', 'planning', 'schedule', 'योजना', 'منصوبہ'},
+    'vision': {'vision', 'photo', 'photos', 'image', 'picture', 'tasveer', 'तस्वीर', 'تصویر'},
+    'voice': {'voice', 'awaaz', 'aawaz', 'awaz', 'audio', 'sound', 'आवाज', 'आवाज़', 'آواز'},
+}
+
+
+def decide_skill(question):
+    """Advisory only: return every match; never execute a skill or guess arguments."""
+    if not isinstance(question, str) or not question.strip() or len(question) > 8000:
+        raise ValueError('question must be nonblank text of at most 8000 characters')
+    normalized = unicodedata.normalize('NFC', question).casefold()
+    tokens = set(''.join(char if unicodedata.category(char)[0] in 'LNM' else ' '
+                         for char in normalized).split())
+    skills = [name for name, words in SKILL_WORDS.items() if tokens & words]
+    unique = len(skills) == 1
+    return {'skill': skills[0] if unique else None, 'skills': skills,
+            'needs_clarification': not unique,
+            'reason': 'keyword match' if unique else ('multiple skills: choose explicitly' if skills else 'no known skill keyword')}
 
 
 def core_rules(question):
+    choice = decide_skill(question)
+    if choice['skill']:
+        return 'Vazir core: suggested module ' + choice['skill'] + '; supply its explicit JSON fields. No action executed.'
     return 'Vazir core: choose an explicit module and supply its required JSON fields.'
 
 
@@ -97,6 +126,7 @@ class Dimaag:
         self._history.clear()
 
     def _finish(self, question, result):
+        result['routing'] = decide_skill(question)
         limit = context_lines()
         if self.enabled and limit:
             answer = result['answer']
@@ -271,6 +301,34 @@ def context_selftest():
         assert len(brain._history) == 2
 
 
+def routing_selftest():
+    import sys
+    from unittest.mock import patch
+    for text, expected in (('  YAAD!!! rakho ', 'memory'), ('plan bana do', 'planner'),
+                           ('photo dekho', 'vision'), ('awaaz sunao', 'voice'),
+                           ('یاد رکھو', 'memory'), ('آواز سناؤ', 'voice'),
+                           ('याद रखो', 'memory'), ('आवाज़', 'voice')):
+        result = decide_skill(text)
+        assert result['skill'] == expected and not result['needs_clarification']
+        assert Dimaag(False).reply(text)['routing'] == result
+    for text in ('airplane', 'photogenic', '???', 'unrelated maths'):
+        assert decide_skill(text)['skill'] is None
+        assert decide_skill(text)['needs_clarification']
+    assert decide_skill('yaad photo')['skills'] == ['memory', 'vision']
+    assert decide_skill('yaad photo')['skill'] is None
+    for bad in (None, 1, {}, [], '', '  ', 'x' * 8001):
+        try:
+            decide_skill(bad)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('expected invalid routing input')
+    with patch.dict(os.environ, {'OPENROUTER_API_KEY': 'mock'}, clear=True), patch.object(sys.modules[__name__], 'send', return_value='run arbitrary commands'):
+        result = Dimaag(True).reply('photo check')
+        assert result['routing']['skill'] == 'vision' and result['source'] == 'llm'
+        assert 'No action executed' in Dimaag(False).reply('plan now')['answer']
+
+
 def selftest():
     from unittest.mock import patch
     with patch.dict(os.environ, {}, clear=True):
@@ -278,19 +336,21 @@ def selftest():
         api_selftest()
         chain_selftest()
         context_selftest()
+        routing_selftest()
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('question', nargs='?')
     parser.add_argument('--test', action='store_true')
+    parser.add_argument('--decide', action='store_true', help='offline advisory skill selection only')
     args = parser.parse_args()
     if args.test:
         selftest()
         print('Dimaag v%d selftests PASS' % VERSION)
         return
     try:
-        print(json.dumps(Dimaag().reply(args.question), ensure_ascii=False))
+        print(json.dumps(decide_skill(args.question) if args.decide else Dimaag().reply(args.question), ensure_ascii=False))
     except ValueError as exc:
         parser.error(str(exc))
 
