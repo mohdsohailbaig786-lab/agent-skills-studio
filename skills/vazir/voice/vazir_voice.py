@@ -14,6 +14,9 @@
 v21 adds [calm] line-local delivery; labels reset at newlines and compose
 with existing characters, emphasis and literal pauses. No demo renders.
 
+v29 adds [slow]/[fast] line/section speed tags; next delivery label switches
+and newline resets. Per-line tags override the global speed for that section.
+
 v28 adds optional conservative pronunciation auto-guess: wav --auto-pronounce
 and guess TEXT --voice en/hi/ur. Unknown words remain unchanged.
 
@@ -301,7 +304,7 @@ def _custom_audio(text, voice, speed, pitch, whisper=False):
 
 # Line-local delivery: False=normal, True=whisper, shout=loud, sad=soft/slow/low, happy=bright/fast/high.
 # Keep the existing private whisper plumbing and public interface compatible.
-_WHISPER_TAG = re.compile(r'\[(?:whisper|shout|sad|happy|angry|question|calm|serious|x2)\b[^\]\n]*(?:\]|$)', re.I | re.M)
+_WHISPER_TAG = re.compile(r'\[(?:whisper|shout|sad|happy|angry|question|calm|serious|x2|slow|fast)\b[^\]\n]*(?:\]|$)', re.I | re.M)
 
 
 def _whisper_parts(text):
@@ -309,13 +312,13 @@ def _whisper_parts(text):
     for line in text.splitlines(keepends=True):
         end, quiet = 0, False
         for match in _WHISPER_TAG.finditer(line):
-            if match[0].lower() not in ('[whisper]', '[shout]', '[sad]', '[happy]', '[angry]', '[question]', '[calm]', '[serious]', '[x2]'):
+            if match[0].lower() not in ('[whisper]', '[shout]', '[sad]', '[happy]', '[angry]', '[question]', '[calm]', '[serious]', '[x2]', '[slow]', '[fast]'):
                 raise ValueError('use [whisper], [shout], [sad], [happy] or [angry] followed by spoken text')
             fragment = line[end:match.start()]
             if quiet and not any(c.isalnum() for c in _without_custom(fragment)):
                 raise ValueError('empty delivery section')
             parts.append((quiet, fragment))
-            end, quiet = match.end(), ({'[shout]': 'shout', '[sad]': 'sad', '[happy]': 'happy', '[angry]': 'angry', '[question]': 'question', '[x2]': 'x2', '[serious]': 'serious', '[calm]': 'calm'}.get(match[0].lower(), True))
+            end, quiet = match.end(), ({'[shout]': 'shout', '[sad]': 'sad', '[happy]': 'happy', '[angry]': 'angry', '[question]': 'question', '[fast]': 'fast', '[slow]': 'slow', '[x2]': 'x2', '[serious]': 'serious', '[calm]': 'calm'}.get(match[0].lower(), True))
         fragment = line[end:]
         if quiet and not any(c.isalnum() for c in _without_custom(fragment)):
             raise ValueError('empty delivery section')
@@ -740,7 +743,7 @@ def _story_lines(text, voice):
         if not line:
             continue
         character = 'narrator'
-        if line.startswith('[') and not re.match(r'\[(?:pause|whisper|shout|sad|happy|angry|question|calm|serious|x2)\b', line, re.I):
+        if line.startswith('[') and not re.match(r'\[(?:pause|whisper|shout|sad|happy|angry|question|calm|serious|x2|slow|fast)\b', line, re.I):
             match = re.fullmatch(r'\[([a-z]+:?)\]\s*(.+)', line)
             if match is None or match[1] not in _CHARACTERS:
                 raise ValueError('expected [narrator], [budha], or [bachcha] and text')
@@ -838,13 +841,16 @@ def synthesize(text, *, voice=None, speed='normal', _pitch=None, _lines=True, pr
         speed = 'slow' if speed == 'normal' else speed
         _pitch = max(0, (50 if _pitch is None else _pitch) - 5)
         _whisper = False
+    if _whisper in ('slow', 'fast'):
+        speed = _whisper
+        _whisper = False
     if _whisper == 'serious':
         _pitch = max(0, (50 if _pitch is None else _pitch) - 10)
         _whisper = False
     text = apply_pronunciations(text, pronunciations)
     rate = _speed_value(speed)
     """Return WAV bytes without touching disk; invalid input fails before rendering."""
-    if _lines and isinstance(text, str) and any(line.lstrip().startswith('[') and not re.match(r'\[(?:pause|whisper|shout|sad|happy|angry|question|calm|serious|x2)\b', line.lstrip(), re.I) for line in text.splitlines()):
+    if _lines and isinstance(text, str) and any(line.lstrip().startswith('[') and not re.match(r'\[(?:pause|whisper|shout|sad|happy|angry|question|calm|serious|x2|slow|fast)\b', line.lstrip(), re.I) for line in text.splitlines()):
         return _story(text, voice, speed)
     text = expand_numbers(text, voice)
     if _WHISPER_TAG.search(text):
@@ -1111,7 +1117,7 @@ def _chapters(text, voice):
         if current is None:
             raise ValueError('text before first chapter label')
         character = 'narrator'
-        if line.startswith('[') and not re.match(r'\[(?:pause|whisper|shout|sad|happy|angry|question|calm|serious|x2)\b', line, re.I):
+        if line.startswith('[') and not re.match(r'\[(?:pause|whisper|shout|sad|happy|angry|question|calm|serious|x2|slow|fast)\b', line, re.I):
             tag = re.fullmatch(r'\[([a-z]+:?)\]\s*(.+)', line)
             if tag is None or tag[1] not in _CHARACTERS:
                 raise ValueError('expected character label and text')
@@ -1122,17 +1128,17 @@ def _chapters(text, voice):
         quiet = False
         _whisper_parts(line)
         _custom_parts(line)  # keep labels atomic across chapter chunks
-        for word in re.findall(r'\[(?:whisper|shout|sad|happy|angry|question|calm|serious|x2)\]|\[pause\b[^\]]*\]|\S+', line):
+        for word in re.findall(r'\[(?:whisper|shout|sad|happy|angry|question|calm|serious|x2|slow|fast)\]|\[pause\b[^\]]*\]|\S+', line):
             if len(word) > 800:
                 raise ValueError('chapter word exceeds 800 characters')
-            if word in ('[whisper]', '[shout]', '[sad]', '[happy]', '[angry]', '[question]', '[calm]', '[serious]', '[x2]'):
-                if chunk and chunk not in ('[whisper]', '[shout]', '[sad]', '[happy]', '[angry]', '[question]', '[calm]', '[serious]', '[x2]'):
+            if word in ('[whisper]', '[shout]', '[sad]', '[happy]', '[angry]', '[question]', '[calm]', '[serious]', '[x2]', '[slow]', '[fast]'):
+                if chunk and chunk not in ('[whisper]', '[shout]', '[sad]', '[happy]', '[angry]', '[question]', '[calm]', '[serious]', '[x2]', '[slow]', '[fast]'):
                     expanded = expand_numbers(chunk, voice)
                     tokenize(expanded)
                     chapters[current].append((character, expanded))
                 chunk, quiet = word, word
                 continue
-            if chunk and chunk not in ('[whisper]', '[shout]', '[sad]', '[happy]', '[angry]', '[question]', '[calm]', '[serious]', '[x2]') and len(chunk) + len(word) + 1 > 800:
+            if chunk and chunk not in ('[whisper]', '[shout]', '[sad]', '[happy]', '[angry]', '[question]', '[calm]', '[serious]', '[x2]', '[slow]', '[fast]') and len(chunk) + len(word) + 1 > 800:
                 expanded = expand_numbers(chunk, voice)
                 tokenize(expanded)
                 chapters[current].append((character, expanded))
@@ -2590,7 +2596,42 @@ def _guess_selftest():
     print('vazir_voice v28: PASS (conservative guesses, scripts, spelling exclusion, bounds)')
 
 
+def _line_speed_selftest():
+    from unittest.mock import patch
+    def pcm(data):
+        with wave.open(io.BytesIO(data), 'rb') as source:
+            return source.readframes(source.getnframes())
+    slow, fast, normal = [synthesize('hello', speed=s) for s in ('slow', 'fast', 'normal')]
+    assert synthesize('[slow] hello') == slow
+    assert synthesize('[fast] hello') == fast
+    assert synthesize('［ＦＡＳＴ］ HELLO') == fast
+    assert synthesize('[slow] hello', speed='fast') == slow
+    assert pcm(synthesize('[slow] hello\n[fast] hello\nhello')) == pcm(slow) + pcm(fast) + pcm(normal)
+    assert tokenize('[slow] 15 [fast] hello') == tokenize('fifteen hello')
+    assert synthesize('[A:] [slow] hello') == synthesize('hello', speed='slow', _pitch=40)
+    for tag in ('slow', 'fast'):
+        a = pcm(synthesize('[' + tag + '] hello [pause 0]'))
+        b = pcm(synthesize('[' + tag + '] hello [pause 250ms]'))
+        assert len(b) - len(a) == RATE // 2
+        assert all('[' + tag + ']' in line for _, line in _chapters('[chapter 1] [' + tag + '] ' + 'hello ' * 180, None)[1])
+    with patch(__name__ + '._speech', return_value=normal) as speech:
+        synthesize('[slow] hello\n[fast] hello', voice='en')
+        assert [c.kwargs['speed'] for c in speech.call_args_list] == ['slow', 'fast']
+        assert all(c.kwargs['whisper'] is False for c in speech.call_args_list)
+    for bad in ('[slow]', '[fast', '[slow 2] hello', '[fast] spell:', '[slow] [pause 1]', '*hello [fast] world*'):
+        with patch.object(subprocess, 'run') as run:
+            try:
+                synthesize(bad, voice='en')
+            except ValueError:
+                pass
+            else:
+                raise AssertionError('invalid line speed')
+            run.assert_not_called()
+    print('vazir_voice v29: PASS (line speeds, reset, chapters, exact pauses, mocked speech/failures)')
+
+
 def selftest():
+    _line_speed_selftest()
     _guess_selftest()
     _jitter_selftest()
     _repeat_selftest()
