@@ -12,7 +12,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-VERSION = 5
+VERSION = 6
 KEYS = {"youtube": "YOUTUBE_ACCESS_TOKEN", "telegram": "TELEGRAM_BOT_TOKEN",
         "tiktok": "TIKTOK_ACCESS_TOKEN", "meta": "META_ACCESS_TOKEN",
         "x": "X_ACCESS_TOKEN", "email": "GMAIL_ACCESS_TOKEN", "github": "GITHUB_TOKEN"}
@@ -261,6 +261,72 @@ def feature_test_5():
     assert not TikTok(enabled=True, **kwargs).test_connection()["ok"]
 
 
+
+class Meta(OptionalConnector):
+    """Graph API for owner Pages and linked Instagram professional accounts.
+    Reference: https://developers.facebook.com/docs/instagram-platform/content-publishing/
+    Facebook Page token: pages_manage_posts; Instagram: instagram_content_publish.
+    """
+    def __init__(self, **kwargs):
+        super().__init__("meta", **kwargs)
+
+    def graph(self, object_id, edge="", payload=None):
+        if not isinstance(object_id, str) or not object_id.isdigit():
+            return result(error="numeric Graph id required")
+        url = "https://graph.facebook.com/v22.0/" + object_id + ("/" + edge if edge else "")
+        return self.request(url, "POST" if payload is not None else "GET", payload)
+
+    def facebook(self, page_id, text, approved=False):
+        if not approved:
+            return result(error="owner approval required")
+        if not isinstance(text, str) or not text.strip():
+            return result(error="text required")
+        return self.graph(page_id, "feed", {"message": text})
+
+    def instagram(self, account_id, text, image_url, approved=False):
+        if not approved:
+            return result(error="owner approval required")
+        if not isinstance(text, str) or not isinstance(image_url, str) or not image_url.startswith("https://"):
+            return result(error="caption and public HTTPS JPEG URL required")
+        container = self.graph(account_id, "media", {"image_url": image_url, "caption": text})
+        if not container["ok"]:
+            return container
+        cid = container["data"].get("id")
+        if not isinstance(cid, str) or not cid.isdigit():
+            return result(error="invalid container response")
+        ready = self.request("https://graph.facebook.com/v22.0/" + cid + "?fields=status_code")
+        if not ready["ok"]:
+            return ready
+        if ready["data"].get("status_code") != "FINISHED":
+            return result(error="container not ready; inspect status before publishing", data={"container_id": cid})
+        return self.graph(account_id, "media_publish", {"creation_id": cid})
+
+    def post(self, text, page_id=None, account_id=None, image_url=None, approved=False):
+        if page_id and not account_id:
+            return self.facebook(page_id, text, approved)
+        if account_id and not page_id:
+            return self.instagram(account_id, text, image_url, approved)
+        return result(error="choose exactly one Facebook Page or Instagram account")
+
+
+def feature_test_6():
+    import io
+    calls = []
+    def mock(req, timeout):
+        calls.append(req)
+        return io.BytesIO(b'{"id":"123","status_code":"FINISHED"}')
+    c = Meta(online=True, enabled=True, free_access=True, env={"META_ACCESS_TOKEN": "fixture"}, transport=mock)
+    assert c.facebook("123", "hello", True)["ok"]
+    assert c.instagram("123", "caption", "https://example.com/image.jpg", True)["ok"]
+    assert len(calls) == 4
+    assert not c.facebook("../me", "hello", True)["ok"]
+    assert not c.facebook("123", "hello")["ok"]
+    assert not c.instagram("123", "caption", None, True)["ok"]
+    assert not Meta(env={}).test_connection()["ok"]
+    c.transport = lambda req, timeout: io.BytesIO(b'{"id":"123","status_code":"IN_PROGRESS"}')
+    assert not c.instagram("123", "caption", "https://example.com/image.jpg", True)["ok"]
+
+
 def selftest():
     import io
     import unittest
@@ -291,6 +357,7 @@ def selftest():
     feature_test_3()
     feature_test_4()
     feature_test_5()
+    feature_test_6()
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(Tests)
     return unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful()
 
