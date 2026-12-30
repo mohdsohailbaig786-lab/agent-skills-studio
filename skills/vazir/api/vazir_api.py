@@ -1,82 +1,4 @@
-"""Vazir API v2: local stdlib HTTP health server.
-Use: PORT=8000 python3 skills/vazir/api/vazir_api.py; GET /health -> ok.
-POST /call application/json: {"module":"language","command":"analyze",
-"args":{"text":"kaise ho?"}} -> exact function JSON result. args may also be a list.
-Only public functions defined in installed Vazir components are callable, not tests/main.
-Commands can write files or need optional runtimes; trusted local callers only.
-Python: serve(port=None, host="127.0.0.1", server_factory=None).
-Inputs: PORT (0..65535); outputs: HTTP text. Invalid ports raise ValueError.
-No external network/dependencies. Local socket only when serve() is called.
---test uses mocked server lifecycle and in-memory HTTP, never binds a port.
-Unauthenticated local tool; do not expose to an untrusted network.
-"""
-import io
-import importlib
-import inspect
-import json
-from pathlib import Path
-import os
-import sys
-from http.server import BaseHTTPRequestHandler, HTTPServer
-from unittest.mock import Mock, patch
-
-ROUTED = ('language', 'planner', 'memory', 'knowledge', 'voice', 'vision')
-EXCLUDED = {'main', 'selftest', 'serve', 'request', 'load_module', 'call_skill'}
-
-
-def module_names():
-    root = Path(__file__).resolve().parents[1]
-    return sorted(p.name for p in root.iterdir()
-                  if p.is_dir() and p.name != 'api'
-                  and (p / ('vazir_' + p.name + '.py')).is_file())
-
-
-def load_module(name):
-    if not isinstance(name, str) or name not in module_names():
-        raise ValueError('anjaan module')
-    root = str(Path(__file__).resolve().parents[3])
-    added = root not in sys.path
-    if added:
-        sys.path.insert(0, root)
-    try:
-        if name in ROUTED:
-            return getattr(importlib.import_module('skills.vazir.vazir'), name)
-        return importlib.import_module('skills.vazir.' + name + '.vazir_' + name)
-    finally:
-        if added:
-            sys.path.remove(root)
-
-
-def commands(module):
-    return {name: fn for name, fn in vars(module).items()
-            if not name.startswith('_') and name not in EXCLUDED
-            and inspect.isfunction(fn) and fn.__module__ == module.__name__}
-
-
-def call_skill(payload):
-    if not isinstance(payload, dict) or set(payload) != {'module', 'command', 'args'}:
-        raise ValueError('module, command aur args zaroori hain')
-    name, command, args = (payload[k] for k in ('module', 'command', 'args'))
-    if not isinstance(command, str) or not isinstance(args, (dict, list)):
-        raise ValueError('command naam aur args object ya list chahiye')
-    fn = commands(load_module(name)).get(command)
-    if fn is None:
-        raise ValueError('is module ka command nahi mila')
-    if isinstance(args, dict):
-        inspect.signature(fn).bind(**args)
-        return fn(**args)
-    inspect.signature(fn).bind(*args)
-    return fn(*args)
-
-
-def encode_json(value):
-    return json.dumps(value, ensure_ascii=False, allow_nan=False).encode('utf-8')
-
-
-def _reject_constant(value):
-    raise ValueError('nonfinite JSON')
-
-
+"""Vazir API v3: local stdlib HTTP health server.
 Use: PORT=8000 python3 skills/vazir/api/vazir_api.py; GET /health -> ok.
 GET /skills or /modules -> installed modules and public Python function commands.
 Unavailable components have an explicit error, not a silent omission.
@@ -358,4 +280,3 @@ if __name__ == "__main__":
         raise SystemExit("Use --test or no arguments; configure PORT in environment")
     else:
         serve()
-        
