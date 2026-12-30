@@ -1,0 +1,87 @@
+name: Bijli polished Urdu demo
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/bijli-polish-temp.yml']
+permissions:
+  contents: read
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install Piper and fetch the Urdu voice
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y ffmpeg espeak-ng
+          python -m pip install 'piper-tts==1.2.0'
+          base=https://huggingface.co/rhasspy/piper-voices/resolve/main/ur/ur_PK/aegis_female/medium
+          model=ur_PK-aegis_female-medium.onnx
+          for f in "$model" "$model.json"; do
+            curl -fL --retry 3 "$base/$f" -o "$RUNNER_TEMP/$f"
+          done
+          echo "VAZIR_PIPER_MODEL_UR=$RUNNER_TEMP/$model" >> "$GITHUB_ENV"
+      - name: Render with strict Piper and apply v33 polish
+        run: |
+          python skills/vazir/voice/vazir_voice.py --test
+          cat > "$RUNNER_TEMP/render.py" <<'PY'
+          import pathlib, sys, wave
+          sys.path.insert(0, 'skills/vazir/voice')
+          import vazir_voice as v
+          text = '''السلام علیکم، میں بجلی ہوں۔ آج ذرا آرام سے بات کرتے ہیں۔
+          [happy] ارے واہ! وزیر کا نیا ڈیمو تیار ہے۔ مجھے تو سب سے اچھا یہ لگا کہ اب بات کے بیچ میں ذرا ٹھہراؤ بھی ہے۔
+          [question] تمہیں کیا لگتا ہے، فون پر میری آواز صاف سنائی دے رہی ہے؟
+          اگر کوئی لفظ عجیب لگے تو بتانا۔ اگلی بار اسے اور بہتر کر لیں گے۔'''
+          original = v._neural
+          factor = 1.0
+          calls = 0
+          def strict(parts, voice, rate, pitch, whisper):
+              global calls
+              audio = original(parts, voice, max(1, round(rate * factor)), pitch, whisper)
+              assert audio, 'Real Piper required; no fallback'
+              calls += 1
+              return audio
+          v._neural = strict
+          for n in range(6):
+              path = pathlib.Path('demo.wav')
+              path.unlink(missing_ok=True)
+              calls = 0
+              v.write_wav(text, str(path), voice='ur')
+              assert calls >= 1
+              with wave.open(str(path), 'rb') as w:
+                  seconds = w.getnframes() / w.getframerate()
+              print(f'Piper attempt {n+1}: {seconds:.2f}s; {calls} engine calls', flush=True)
+              if 25.1 <= seconds <= 29.8:
+                  break
+              factor *= seconds / 27.4
+          else:
+              raise RuntimeError('Duration target not met without cutting speech')
+          PY
+          python "$RUNNER_TEMP/render.py"
+          python skills/vazir/voice/vazir_voice.py polish demo.wav polished.wav
+          ffmpeg -v error -i polished.wav -c:a libmp3lame -b:a 128k -ar 44100 -ac 1 -id3v2_version 3 bijli-urdu-polish.mp3
+          ffprobe -v error -show_entries format=duration:stream=codec_name -of json bijli-urdu-polish.mp3 | tee mp3-info.json
+          python -c "import json; d=json.load(open('mp3-info.json')); assert 25 <= float(d['format']['duration']) <= 30 and d['streams'][0]['codec_name']=='mp3'"
+          git diff --exit-code -- skills
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bijli-urdu-polish
+          path: bijli-urdu-polish.mp3
+          if-no-files-found: error
+  release:
+    needs: render
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: bijli-urdu-polish
+      - name: Publish MP3
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create bijli-demo-polish-20261230 bijli-urdu-polish.mp3 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest=false --title 'Bijli polished Piper Urdu demo' --notes 'Conversational Roman Urdu script, rendered in Urdu orthography for Piper Aegis female. Happy and question delivery with Vazir voice v33 polish. Mono MP3, 128 kbps, 44.1 kHz. No skill source changes.'
