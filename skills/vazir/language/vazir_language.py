@@ -16,6 +16,8 @@ V23 normalize_spelling(text)/CLI normalize-spelling TEXT canonicalizes explicit 
 
 V24 formality(text)/CLI formality TEXT returns address level: formal (aap), familiar (tum), intimate (tu), mixed, or neutral. Lexical cues are not a politeness judgment. Empty -> neutral; invalid types TypeError. Offline only; tone_check unchanged.
 
+V25 is_question(text)/CLI is-question TEXT returns a boolean from question marks and whole interrogative words in Roman Urdu/Urdu/Hindi/English. Empty -> false; invalid types TypeError. Lexical heuristic, not grammar or intent analysis; offline.
+
 Examples:
   python3 vazir_language.py analyze "Kal موسم kaisa hai?"
   python3 vazir_language.py search "mausam" "आज का मौसम" "آج کا موسم"
@@ -303,6 +305,28 @@ def formality(text):
     }
     found = [label for label, cues in groups.items() if words & cues]
     return found[0] if len(found) == 1 else 'mixed' if found else 'neutral'
+
+
+def is_question(text):
+    """Return whether punctuation or an interrogative word signals a question.
+
+    is_question('Aap kahan hain') -> True; is_question('Aaj acha din hai')
+    -> False. ASCII ? and Urdu ؟ count even alone. Word cues work anywhere,
+    case-insensitively, in Roman Urdu, Urdu, Hindi and English. No substring
+    matches. Reported/rhetorical questions and URLs with ? can be false
+    positives; unmarked yes/no questions can be missed. This is not grammar
+    understanding. Empty -> False; non-str -> TypeError. Offline only;
+    legacy detect_intent() and analyze() outputs are unchanged.
+    """
+    if not isinstance(text, str):
+        raise TypeError('text must be a string')
+    if '?' in text or '؟' in text:
+        return True
+    cues = set(('kya kyun kyon kaise kahan kidhar kab kaun kis kitna kitni kitne '
+                'کیا کیوں کیسے کہاں کب کون کس کتنا کتنی کتنے '
+                'क्या क्यों कैसे कहाँ कब कौन किस कितना कितनी कितने '
+                'what why where when who whom whose which how').split())
+    return bool({w.casefold() for w in tokenize(text)} & cues)
 
 
 def title(text):
@@ -1081,6 +1105,40 @@ def search(query, documents):
 
 
 def selftest():
+    assert is_question('Aap kahan hain') is True
+    assert is_question('KYA\t haal\n hai') is True
+    assert is_question('آپ کیسے ہیں؟') is True
+    assert is_question('आप कहाँ हैं') is True
+    assert is_question('Where is the book') is True
+    assert is_question('chai?') is True
+    assert is_question('؟') is True
+    assert is_question('kya...') is True
+    assert is_question('Aaj acha din hai.') is False
+    assert is_question('somewhere showroom') is False
+    assert is_question('') is False
+    assert is_question('!!!') is False
+    for bad in (None, 1, True, b'text', [], {}):
+        try:
+            is_question(bad)
+        except TypeError:
+            pass
+        else:
+            raise AssertionError('v25 invalid input accepted')
+    import contextlib
+    import io
+    for sample in ('', 'Aaj ka din acha hai?'):
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            main(['is-question', sample])
+        assert json.loads(output.getvalue()) == is_question(sample)
+    with contextlib.redirect_stderr(io.StringIO()):
+        try:
+            main(['is-question'])
+        except SystemExit as exc:
+            assert exc.code != 0
+        else:
+            raise AssertionError('missing CLI input accepted')
+
     assert formality('aap kaise hain') == 'formal'
     assert formality('Tu idhar aa') == 'intimate'
     assert formality('  TUM!\n tumhara') == 'familiar'
@@ -1855,14 +1913,14 @@ def selftest():
             main(args)
         assert json.loads(output.getvalue()) == expected
     assert analyze('achha')['sentiment'] == 'positive'
-    print('Vazir language v24 selftests PASS')
+    print('Vazir language v25 selftests PASS')
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--test', action='store_true')
     sub = parser.add_subparsers(dest='command')
-    for name in ('analyze', 'romanize', 'transliterate', 'intent', 'sentiment', 'detect-language', 'redact', 'tone-check', 'fix-typos', 'simplify', 'shorten', 'expand', 'word-frequency', 'stem', 'ngrams', 'title', 'sentences', 'readability', 'tokenize', 'normalize-spelling', 'formality'):
+    for name in ('analyze', 'romanize', 'transliterate', 'intent', 'sentiment', 'detect-language', 'redact', 'tone-check', 'fix-typos', 'simplify', 'shorten', 'expand', 'word-frequency', 'stem', 'ngrams', 'title', 'sentences', 'readability', 'tokenize', 'normalize-spelling', 'formality', 'is-question'):
         sub.add_parser(name).add_argument('text')
     fill = sub.add_parser('fill-template')
     fill.add_argument('template')
@@ -1907,6 +1965,8 @@ def main(argv=None):
         result = normalize_spelling(args.text)
     elif args.command == 'formality':
         result = formality(args.text)
+    elif args.command == 'is-question':
+        result = is_question(args.text)
     elif args.command == 'title':
         result = title(args.text)
     elif args.command == 'expand':
