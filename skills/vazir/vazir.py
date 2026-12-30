@@ -1,4 +1,4 @@
-"""Route explicit local requests to Vazir skills through explicit local commands (CORE v2).
+"""Route explicit local requests to Vazir skills through explicit local commands (CORE v3).
 Usage: python3 skills/vazir/vazir.py language '{"text":"नमस्ते"}'
 Python API: run(module, **kwargs); self-tests: --test.
 Input: module name and a JSON object of operation arguments. Output: JSON.
@@ -8,6 +8,7 @@ Pillow, Tesseract and language data. Files are touched only by explicit requests
 import argparse
 import functools
 import importlib
+import os
 import json
 import sys
 import tempfile
@@ -123,15 +124,55 @@ def router_selftest():
     assert run('chor', command='pattern', observations={'duration': 10, 'cuts': [2, 5], 'captions': []})
 
 
+
+def config():
+    """Read VAZIR_CORE_DISABLED and per-module VAZIR_CORE_<NAME>_ENABLED.
+
+    Flags accept 1/0, true/false, yes/no, on/off; invalid flags fail closed.
+    Read on each call, never at import. Existing routes default to enabled.
+    """
+    disabled = {n.strip() for n in os.environ.get('VAZIR_CORE_DISABLED', '').split(',')}
+    modules = {}
+    for name in ROUTES:
+        flag = os.environ.get('VAZIR_CORE_' + name.upper() + '_ENABLED', '1').strip().lower()
+        if flag not in ('1', '0', 'true', 'false', 'yes', 'no', 'on', 'off'):
+            raise ValueError('Config ghalat hai: ' + name)
+        modules[name] = name not in disabled and flag in ('1', 'true', 'yes', 'on')
+    return modules
+
+
+def config_selftest():
+    assert config()['language']
+    for env in ({'VAZIR_CORE_DISABLED': ' language, haath '},
+                {'VAZIR_CORE_LANGUAGE_ENABLED': 'off'}):
+        with patch.dict(os.environ, env):
+            assert not config()['language']
+            try:
+                run('language', text='hello')
+            except ValueError:
+                pass
+            else:
+                raise AssertionError('disabled route ran')
+    with patch.dict(os.environ, {'VAZIR_CORE_LANGUAGE_ENABLED': 'maybe'}):
+        try:
+            config()
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('invalid config accepted')
+
+
 def run(module, **kwargs):
     if module not in ROUTES:
         raise ValueError('unknown module')
+    if not config()[module]:
+        raise ValueError('Yeh module band hai: ' + module)
     return ROUTES[module](**kwargs)
 
 
 
 
-def selftest():
+def _selftest():
     router_selftest()
     assert run('language', text='  नमस्ते ، موسم!  ')
     assert run('planner', goal='Prepare release') is not None
@@ -158,6 +199,12 @@ def selftest():
         raise AssertionError('expected request failure')
 
 
+
+
+def selftest():
+    with patch.dict(os.environ, {}, clear=True):
+        config_selftest()
+        _selftest()
 
 
 def main():
