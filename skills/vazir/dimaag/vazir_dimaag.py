@@ -1,4 +1,4 @@
-"""Optional Dimaag v2: default-off companion, never replaces Vazir core.
+"""Optional Dimaag v3: default-off companion, never replaces Vazir core.
 Usage: python3 skills/vazir/dimaag/vazir_dimaag.py 'hello'; --test
 Input: question string; env VAZIR_DIMAAG_ENABLED=1 opts in (default off).
 API: Dimaag(enabled=None, core=None).reply(question). Pass the caller's
@@ -6,6 +6,9 @@ existing rule responder as core(question); its result is preserved unchanged.
 Output: JSON source/answer/status; invalid or incomplete questions raise
 ValueError. No files or third-party dependencies. Network only when explicitly enabled;
 OPENROUTER_API_KEY from env, VAZIR_DIMAAG_MODEL defaults to openrouter/free.
+VAZIR_DIMAAG_MODELS optionally lists 1-3 comma-separated free model routes.
+Default: free router, Llama 3.2 3B :free, Gemma 3 4B :free (availability varies).
+Each route is tried once in order; all failures fall back to core.
 Only :free IDs or openrouter/free; no paid fallback or plugins. Model availability
 and free quotas vary; no key/network/valid response means core fallback.
 Opt-in sends question to OpenRouter; selftests mock all external calls.
@@ -18,7 +21,7 @@ import os
 import re
 from urllib import request
 
-VERSION = 2
+VERSION = 3
 
 
 def core_rules(question):
@@ -60,6 +63,16 @@ def send(model, messages):
     return value.strip()
 
 
+def models():
+    raw = os.environ.get('VAZIR_DIMAAG_MODELS')
+    if raw is None:
+        raw = os.environ.get('VAZIR_DIMAAG_MODEL', 'openrouter/free') + ',meta-llama/llama-3.2-3b-instruct:free,google/gemma-3-4b-it:free'
+    selected = [part.strip() for part in raw.split(',')]
+    if not 1 <= len(selected) <= 3 or not all(free_model(part) for part in selected):
+        raise ValueError('configure one to three free model IDs')
+    return list(dict.fromkeys(selected))
+
+
 class Dimaag:
     def __init__(self, enabled=None, core=None):
         self.enabled = switch(os.environ.get('VAZIR_DIMAAG_ENABLED', '') if enabled is None else enabled)
@@ -76,13 +89,18 @@ class Dimaag:
             if not os.environ.get('OPENROUTER_API_KEY', '').strip():
                 status = 'OPENROUTER_API_KEY missing: core rules'
             else:
-                model = os.environ.get('VAZIR_DIMAAG_MODEL', 'openrouter/free').strip()
                 try:
-                    answer = send(model, [{'role': 'user', 'content': question}])
-                    return {'source': 'llm', 'answer': answer, 'status': 'optional free API', 'model': model}
-                except Exception:
-                    # Never expose provider exceptions: they can contain keys or inputs.
-                    status = 'Free API unavailable or invalid: core rules'
+                    routes = models()
+                except ValueError:
+                    routes = []
+                for model in routes:
+                    try:
+                        answer = send(model, [{'role': 'user', 'content': question}])
+                        return {'source': 'llm', 'answer': answer, 'status': 'optional free API', 'model': model}
+                    except Exception:
+                        # Continue without logging private exceptions or making a paid call.
+                        continue
+                status = 'All free routes unavailable or invalid: core rules'
         return {'source': 'core', 'answer': self.core(question), 'status': status}
 
 
@@ -165,11 +183,35 @@ def api_selftest():
         raise AssertionError('redirect accepted')
 
 
+def chain_selftest():
+    import sys
+    from unittest.mock import patch
+    routes = 'test/one:free,test/two:free,test/three:free'
+    env = {'OPENROUTER_API_KEY': 'mock', 'VAZIR_DIMAAG_MODELS': routes}
+    with patch.dict(os.environ, env, clear=True):
+        for failures in (0, 1, 2):
+            effects = [OSError('unavailable')] * failures + ['answer']
+            with patch.object(sys.modules[__name__], 'send', side_effect=effects) as mocked:
+                result = Dimaag(True).reply('hi')
+                assert result['source'] == 'llm' and mocked.call_count == failures + 1
+                assert result['model'] == routes.split(',')[failures]
+        with patch.object(sys.modules[__name__], 'send', side_effect=TimeoutError('private')) as mocked:
+            assert Dimaag(True).reply('hi')['source'] == 'core'
+            assert [call.args[0] for call in mocked.call_args_list] == routes.split(',')
+        for bad in ('', 'paid/model', 'a:free,,b:free', ','.join(['a:free'] * 4)):
+            with patch.dict(os.environ, {'VAZIR_DIMAAG_MODELS': bad}), patch.object(sys.modules[__name__], 'send') as mocked:
+                assert Dimaag(True).reply('hi')['source'] == 'core'
+                mocked.assert_not_called()
+        with patch.dict(os.environ, {'VAZIR_DIMAAG_MODELS': 'a:free,a:free,b:free'}):
+            assert models() == ['a:free', 'b:free']
+
+
 def selftest():
     from unittest.mock import patch
     with patch.dict(os.environ, {}, clear=True):
         switch_selftest()
         api_selftest()
+        chain_selftest()
 
 
 def main():
