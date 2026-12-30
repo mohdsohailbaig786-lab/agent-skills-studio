@@ -1,4 +1,4 @@
-"""Route explicit local requests to Vazir skills through explicit local commands (CORE v7).
+"""Route explicit local requests to Vazir skills through explicit local commands (CORE v8).
 Usage: python3 skills/vazir/vazir.py language '{"text":"नमस्ते"}'
 Python API: run(module, **kwargs); self-tests: --test.
 Input: module name and a JSON object of operation arguments. Output: JSON.
@@ -315,6 +315,7 @@ def run(module, **kwargs):
         name = module if isinstance(module, str) and module in ROUTES else 'unknown'
         raise kind('Module ' + name + ' nahi chal saka. Input aur local setup check karein.') from None
     finally:
+        _count(module, ok)
         _notify('after', module, kwargs.get('command'), ok)
         log_command(module, kwargs.get('command'), ok)
 
@@ -415,6 +416,54 @@ def health_selftest():
         assert not health()['config_ok']
 
 
+
+# Process-local completion counts; metadata only, no input/result retention.
+_COUNTS = {}
+_STATS_LOCK = threading.RLock()
+
+
+def _count(module, ok):
+    if not isinstance(module, str) or module not in ROUTES or module in ('health', 'stats', 'version'):
+        return
+    with _STATS_LOCK:
+        row = _COUNTS.setdefault(module, {'attempts': 0, 'succeeded': 0, 'failed': 0})
+        row['attempts'] += 1
+        row['succeeded' if ok else 'failed'] += 1
+
+
+def stats():
+    """Counts since this process imported core; no disk or cross-process totals.
+
+    Includes failed/disabled calls to known modules, excludes unknown names and
+    introspection routes (health/stats/version). Returns detached snapshots.
+    """
+    with _STATS_LOCK:
+        return {'scope': 'process', 'modules': {name: dict(row) for name, row in sorted(_COUNTS.items())}}
+
+
+ROUTES['stats'] = stats
+
+
+def stats_selftest():
+    with patch(__name__ + '._COUNTS', {}):
+        run('language', text='one')
+        run('language', text='two')
+        try:
+            run('language')
+        except TypeError:
+            pass
+        snapshot = run('stats')
+        assert snapshot['modules']['language'] == {'attempts': 3, 'succeeded': 2, 'failed': 1}
+        snapshot['modules']['language']['attempts'] = 999
+        assert stats()['modules']['language']['attempts'] == 3
+        assert 'stats' not in stats()['modules']
+        try:
+            run('unknown')
+        except ValueError:
+            pass
+        assert 'unknown' not in stats()['modules']
+
+
 def _selftest():
     router_selftest()
     assert run('language', text='  नमस्ते ، موسم!  ')
@@ -447,6 +496,7 @@ def _selftest():
 def selftest():
     with tempfile.TemporaryDirectory() as tmp:
         with patch.dict(os.environ, {'VAZIR_CORE_LOG': str(Path(tmp) / 'test.log')}, clear=True):
+            stats_selftest()
             hooks_selftest()
             health_selftest()
             errors_selftest()
