@@ -12,7 +12,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-VERSION = 2
+VERSION = 3
 KEYS = {"youtube": "YOUTUBE_ACCESS_TOKEN", "telegram": "TELEGRAM_BOT_TOKEN",
         "tiktok": "TIKTOK_ACCESS_TOKEN", "meta": "META_ACCESS_TOKEN",
         "x": "X_ACCESS_TOKEN", "email": "GMAIL_ACCESS_TOKEN", "github": "GITHUB_TOKEN"}
@@ -91,6 +91,32 @@ class YouTube(Connector):
         return self.list_resource("commentThreads", part="snippet", videoId=video_id.strip(), maxResults=limit)
 
 
+    def upload(self, video_file, title, description="", approved=False):
+        """Private-by-default upload; OAuth youtube.upload scope and owner approval required."""
+        if not approved:
+            return result(error="owner approval required")
+        if not self.online:
+            return result(error="offline")
+        if not self.env.get(KEYS["youtube"], "").strip():
+            return result(error="key nahi hai")
+        if not isinstance(title, str) or not title.strip() or len(title) > 100 or not isinstance(description, str):
+            return result(error="invalid title or description")
+        try:
+            if os.path.getsize(video_file) > 25 * 1024 * 1024:
+                return result(error="video exceeds 25 MiB limit")
+            with open(video_file, "rb") as stream:
+                video = stream.read(25 * 1024 * 1024 + 1)
+        except (OSError, TypeError, ValueError):
+            return result(error="video file nahi mila")
+        if not video or len(video) > 25 * 1024 * 1024:
+            return result(error="invalid video size")
+        boundary = "vazir_" + __import__("uuid").uuid4().hex
+        metadata = json.dumps({"snippet": {"title": title.strip(), "description": description}, "status": {"privacyStatus": "private"}}).encode()
+        body = ("--" + boundary + "\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n").encode() + metadata
+        body += ("\r\n--" + boundary + "\r\nContent-Type: application/octet-stream\r\n\r\n").encode() + video + ("\r\n--" + boundary + "--\r\n").encode()
+        return self.request("https://www.googleapis.com/upload/youtube/v3/videos?uploadType=multipart&part=snippet,status", "POST", headers={"Content-Type": "multipart/related; boundary=" + boundary}, raw=body)
+
+
 def feature_test_2():
     import io
     calls = []
@@ -106,6 +132,25 @@ def feature_test_2():
     assert not c.latest_videos(None)["ok"]
     assert not c.comments("video", 101)["ok"]
     assert YouTube(env={}).stats("channel")["error"] == "offline"
+
+
+def feature_test_3():
+    import io
+    import tempfile
+    calls = []
+    def mock(req, timeout):
+        calls.append(req)
+        return io.BytesIO(b'{"id":"uploaded"}')
+    c = YouTube(online=True, env={"YOUTUBE_ACCESS_TOKEN": "fixture"}, transport=mock)
+    assert not c.upload("absent", "title")["ok"]
+    assert c.upload("absent", "title", approved=True)["error"] == "video file nahi mila"
+    with tempfile.NamedTemporaryFile() as f:
+        f.write(b"mock-video"); f.flush()
+        assert c.upload(f.name, "Title", "Description", approved=True)["ok"]
+        assert b"mock-video" in calls[0].data
+        assert b'"privacyStatus": "private"' in calls[0].data
+        assert not c.upload(f.name, "", approved=True)["ok"]
+    assert not YouTube(env={}).upload("x", "title", approved=True)["ok"]
 
 
 def selftest():
@@ -135,6 +180,7 @@ def selftest():
             with self.assertRaises(ValueError):
                 Connector("missing")
     feature_test_2()
+    feature_test_3()
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(Tests)
     return unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful()
 
