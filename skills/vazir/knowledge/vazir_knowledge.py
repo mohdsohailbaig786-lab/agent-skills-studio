@@ -1709,6 +1709,7 @@ def _v17_selftest():
 
 
 def selftest():
+    _v21_selftest()
     _v20_selftest()
     _v19_selftest()
     _v18_selftest()
@@ -2297,6 +2298,38 @@ def _v20_selftest():
             raise AssertionError('invalid fuzzy argument')
 
 
+
+def true_false_quiz(text=None, limit=5, *, path=None):
+    """v21: source-based true/false practice, not a fact checker.
+
+    true_false_quiz(text, limit=5); CLI true-false-quiz --text 'Water flows.'.
+    Returns {statement,answer,explanation,citation}. Alternates source assertions
+    with explicit logical negations; answer refers only to supplied source.
+    Empty => []; invalid => ValueError; I/O => OSError. Offline stdlib.
+    """
+    rows = key_sentences(text, limit, path=path)
+    return [{'statement': row['text'] if i % 2 == 0 else 'It is not the case that: ' + row['text'],
+             'answer': i % 2 == 0, 'explanation': 'Source states: ' + row['text'],
+             'citation': row['citation']} for i, row in enumerate(rows)]
+
+
+def _v21_selftest():
+    rows = true_false_quiz('Water flows. Plants grow.', 2)
+    assert [r['answer'] for r in rows] == [True, False]
+    assert rows[1]['statement'].startswith('It is not the case that: ')
+    assert rows[1]['citation'] == '<text>:1'
+    assert true_false_quiz('unfinished draft')[0]['answer'] is True
+    assert true_false_quiz('\ufeff Water flows.\r\nWater flows.') == true_false_quiz('Water flows.')
+    assert true_false_quiz('') == []
+    for args in ((None, 2), ('Water flows.', 0), (42, 2)):
+        try:
+            true_false_quiz(*args)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('invalid true/false input')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--test', action='store_true')
@@ -2396,6 +2429,11 @@ def main():
     ext_source.add_argument('--path')
     ext.add_argument('--query', required=True)
     ext.add_argument('--limit', type=int, default=5)
+    ext = commands.add_parser('true-false-quiz')
+    ext_source = ext.add_mutually_exclusive_group(required=True)
+    ext_source.add_argument('--text')
+    ext_source.add_argument('--path')
+    ext.add_argument('--limit', type=int, default=5)
     args = parser.parse_args()
     if args.test:
         selftest()
@@ -2417,6 +2455,12 @@ def main():
         except (OSError, ValueError) as error:
             parser.error(str(error))
         print(json.dumps({'fuzzy_search': result}, ensure_ascii=True))
+    elif args.command == 'true-false-quiz':
+        try:
+            result = true_false_quiz(args.text, path=args.path, limit=args.limit)
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
+        print(json.dumps({'true_false_quiz': result}, ensure_ascii=True))
     elif args.command == 'entities':
         try:
             result = entities(args.text, args.limit, path=args.path)
