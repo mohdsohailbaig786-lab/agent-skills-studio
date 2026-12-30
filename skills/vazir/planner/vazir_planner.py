@@ -361,6 +361,23 @@ class PlannerQueue:
                 days[due].append(deepcopy(task))
         return result
 
+    def time_blocks(self, today=None):
+        """Group today's ready agenda into morning/afternoon/evening blocks.
+
+        Advisory count-based thirds, not clock appointments or time promises.
+        Preserve agenda order; blocked tasks are reported separately and never
+        scheduled ahead of prerequisites. Detached output, no queue mutation.
+        """
+        rows = self.agenda(today)
+        ready = [t for t in rows if not t["blocked_by"]]
+        result = {"morning": [], "afternoon": [], "evening": [],
+                  "blocked": [t for t in rows if t["blocked_by"]]}
+        width = max(1, (len(ready) + 2) // 3)
+        labels = ("morning", "afternoon", "evening")
+        for i, task in enumerate(ready):
+            result[labels[min(2, i // width)]].append(task)
+        return result
+
     def workload(self, members=None, overload_threshold=2):
         """Return advisory unfinished-task counts without changing assignments.
 
@@ -546,6 +563,20 @@ def selftest():
             for bad in ("bad", "9999-12-31"):
                 with self.assertRaises(ValueError):
                     q.weekly_view(bad)
+
+        def test_time_blocks(self):
+            q = PlannerQueue("G", [{"id": str(i), "title": "Task"} for i in range(7)] +
+                [{"id": "blocked", "title": "Blocked", "depends_on": ["0"]}])
+            before = q.progress()
+            rows = q.time_blocks(" 2026-12-30 ")
+            self.assertEqual([len(rows[k]) for k in ("morning", "afternoon", "evening", "blocked")], [3, 3, 1, 1])
+            self.assertEqual(rows["blocked"][0]["id"], "blocked")
+            rows["morning"][0]["title"] = "changed"
+            self.assertEqual(q.assign()["title"], "Task")
+            self.assertEqual(q.progress(), before)
+            self.assertTrue(all(not v for v in PlannerQueue("G").time_blocks("2026-12-30").values()))
+            with self.assertRaises(ValueError):
+                q.time_blocks("bad")
 
         def test_estimate_normal(self):
             self.assertEqual(estimate("Draft"), 5)
