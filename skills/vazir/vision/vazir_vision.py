@@ -1,4 +1,4 @@
-"""Vazir Vision v10: offline OCR for a single scanned page or image.
+"""Vazir Vision v11: offline OCR for a single scanned page or image.
 
 
 
@@ -139,6 +139,25 @@ def low_light_lut(histogram):
     return [round(255 * (value / 255) ** 0.65) for value in range(256)]
 
 
+def pale_lut(histogram):
+    """Stretch a pale narrow tonal range; flat/normal/dark pages are no-ops."""
+    if len(histogram) != 256 or any(not isinstance(n, int) or n < 0 for n in histogram):
+        raise ValueError('Expected 256 nonnegative histogram counts')
+    total = sum(histogram)
+    if not total:
+        return None
+    def percentile(p):
+        count = 0
+        for i, n in enumerate(histogram):
+            count += n
+            if count * 100 >= total * p:
+                return i
+    low, high = percentile(1), percentile(99)
+    if low < 128 or not 8 <= high - low <= 96:
+        return None
+    return [max(0, min(255, round((i-low)*255/(high-low)))) for i in range(256)]
+
+
 def clean_photo(gray):
     """Lift dark shadows, stretch contrast and sharpen without moving pixels."""
     from PIL import ImageFilter, ImageOps
@@ -146,6 +165,9 @@ def clean_photo(gray):
     lut = low_light_lut(gray.histogram())
     if lut is not None:
         gray = gray.point(lut)
+    pale = pale_lut(gray.histogram())
+    if pale is not None:
+        gray = gray.point(pale)
     return ImageOps.autocontrast(gray, cutoff=0.5).filter(
         ImageFilter.UnsharpMask(radius=1.5, percent=120, threshold=3))
 
@@ -569,6 +591,18 @@ def selftest():
             pass
         else:
             raise AssertionError('Expected invalid histogram failure')
+    pale = pale_lut(histogram((180, 50), (230, 50)))
+    assert pale[180] == 0 and pale[230] == 255
+    assert all(a <= b for a, b in zip(pale, pale[1:]))
+    assert pale_lut(histogram((200, 100))) is None
+    assert pale_lut(histogram((0, 50), (255, 50))) is None
+    assert pale_lut(histogram((20, 50), (80, 50))) is None
+    try:
+        pale_lut([0] * 255)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError('Expected histogram failure')
     filters = SimpleNamespace(UnsharpMask=MagicMock(return_value='sharpen'))
     ops = SimpleNamespace(autocontrast=MagicMock())
     with patch.dict(sys.modules, {'PIL': SimpleNamespace(
