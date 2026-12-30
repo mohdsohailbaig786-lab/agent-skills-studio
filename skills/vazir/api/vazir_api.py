@@ -10,7 +10,11 @@ Only public functions defined in installed Vazir components are callable, not te
 Commands can write files or need optional runtimes; trusted local callers only.
 Python: serve(port=None, host="127.0.0.1", server_factory=None).
 Inputs: PORT (0..65535); outputs: HTTP text. Invalid ports raise ValueError.
-No external network/dependencies. Local socket only when serve() is called.
+API wrapper needs no external dependencies/network; explicitly called component
+commands retain their own file/network/runtime requirements.
+Router imports are preferred; on import failure, the same existing component is
+imported directly so sibling router failures do not disable this API.
+Local socket only when serve() is called.
 --test uses mocked server lifecycle and in-memory HTTP, never binds a port.
 Unauthenticated local tool; do not expose to an untrusted network.
 """
@@ -44,7 +48,12 @@ def load_module(name):
         sys.path.insert(0, root)
     try:
         if name in ROUTED:
-            return getattr(importlib.import_module('skills.vazir.vazir'), name)
+            try:
+                return getattr(importlib.import_module('skills.vazir.vazir'), name)
+            except (ImportError, SyntaxError, AttributeError):
+                # A broken sibling router must not disable the same local skill.
+                # Never repair/edit it here; use its existing component directly.
+                pass
         return importlib.import_module('skills.vazir.' + name + '.vazir_' + name)
     finally:
         if added:
@@ -194,6 +203,16 @@ def docs():
 
 
 def _docs_tests():
+    original_import = importlib.import_module
+    def broken_router(path):
+        if path == 'skills.vazir.vazir':
+            raise SyntaxError('sibling router broken')
+        return original_import(path)
+    with patch.object(importlib, 'import_module', side_effect=broken_router):
+        assert load_module('language').analyze('hello') == call_skill(
+            {'module': 'language', 'command': 'analyze', 'args': ['hello']})
+        assert 'analyze' in list_skills()['language']['commands']
+        assert 'error' not in docs()['modules']['language']
     result = docs()
     assert set(result['modules']) == set(module_names())
     assert 'Roman Urdu' in result['madad']
