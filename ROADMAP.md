@@ -1,8 +1,9 @@
 # 116-version plan
 
 duniya ka pehla Urdu-first, free, offline AI maha-mantri.
+Status: poora plan complete, 30 December 2026
 
-## VOICE v21-33
+## VOICE v21-33 [COMPLETE 30 Dec 2026]
 
 - v21 — [calm] tag
 - v22 — [serious] tag
@@ -18,7 +19,7 @@ duniya ka pehla Urdu-first, free, offline AI maha-mantri.
 - v32 — noise cancel
 - v33 — voice polish (robotic ko smooth)
 
-## LANGUAGE v18-27
+## LANGUAGE v18-27 [COMPLETE 30 Dec 2026]
 
 - v18 — word frequency
 - v19 — stem (Urdu/Hindi)
@@ -31,7 +32,7 @@ duniya ka pehla Urdu-first, free, offline AI maha-mantri.
 - v26 — dedupe sentences
 - v27 — mixed language detect
 
-## KNOWLEDGE v18-27
+## KNOWLEDGE v18-27 [COMPLETE 30 Dec 2026]
 
 - v18 — tldr
 - v19 — key sentences
@@ -44,7 +45,7 @@ duniya ka pehla Urdu-first, free, offline AI maha-mantri.
 - v26 — tag suggestions
 - v27 — reading time
 
-## MEMORY v15-23
+## MEMORY v15-23 [COMPLETE 30 Dec 2026]
 
 - v15 — edit yaad
 - v16 — tag count
@@ -56,7 +57,7 @@ duniya ka pehla Urdu-first, free, offline AI maha-mantri.
 - v22 — diary export
 - v23 — on this day
 
-## PLANNER v10-18
+## PLANNER v10-18 [COMPLETE 30 Dec 2026]
 
 - v10 — reschedule
 - v11 — dependencies
@@ -68,7 +69,7 @@ duniya ka pehla Urdu-first, free, offline AI maha-mantri.
 - v17 — task notes
 - v18 — calendar export (.ics)
 
-## VISION v10-18
+## VISION v10-18 [COMPLETE 30 Dec 2026]
 
 - v10 — deskew
 - v11 — pale photo contrast
@@ -80,13 +81,13 @@ duniya ka pehla Urdu-first, free, offline AI maha-mantri.
 - v17 — document detect
 - v18 — column order
 
-## CHOR v1-3 (naya Sitara module, edit style churana)
+## CHOR v1-3 (naya Sitara module, edit style churana) [COMPLETE 30 Dec 2026]
 
 - v1 — video se edit pattern churana (cuts, pacing, captions)
 - v2 — style report (poora breakdown)
 - v3 — wahi style apne clip pe lagana
 
-## TALASH v1-8
+## TALASH v1-8 [COMPLETE 30 Dec 2026]
 
 - v1 — URL fetch
 - v2 — Wikipedia search
@@ -97,19 +98,19 @@ duniya ka pehla Urdu-first, free, offline AI maha-mantri.
 - v7 — multi-source nichod
 - v8 — research report
 
-## KAAN v1-3
+## KAAN v1-3 [COMPLETE 30 Dec 2026]
 
 - v1 — audio se text
 - v2 — Urdu/Hindi support
 - v3 — Bijli se jod
 
-## HAATH v1-3
+## HAATH v1-3 [COMPLETE 30 Dec 2026]
 
 - v1 — file kaam (rename, move, copy)
 - v2 — zip/unzip
 - v3 — batch kaam
 
-## DIMAAG v1-5 (optional)
+## DIMAAG v1-5 (optional) [COMPLETE 30 Dec 2026]
 
 - v1 — on/off
 - v2 — free API
@@ -117,7 +118,7 @@ duniya ka pehla Urdu-first, free, offline AI maha-mantri.
 - v4 — context
 - v5 — skill decide
 
-## CONNECTER v1-10 (naya module, sab kuch manage karne wale platform connectors)
+## CONNECTER v1-10 (naya module, sab kuch manage karne wale platform connectors) [COMPLETE 30 Dec 2026]
 
 - v1 — connector base + config (API keys env se, test connection)
 - v2 — YouTube channel manage (stats, latest videos, comments, Data API free)
@@ -132,7 +133,7 @@ duniya ka pehla Urdu-first, free, offline AI maha-mantri.
 
 CONNECTER note: internet optional (Talash jaisa), har platform ki apni API key owner ki.
 
-## VAZIR CORE v2-9
+## VAZIR CORE v2-9 [COMPLETE 30 Dec 2026]
 
 - v2 — naye modules router me
 - v3 — plugin loader
@@ -143,33 +144,33 @@ CONNECTER note: internet optional (Talash jaisa), har platform ki apni API key o
 - v8 — update checker
 - v9 — health check
 
-## PLUGIN v1-4
+## PLUGIN v1-4 [COMPLETE 30 Dec 2026]
 
 - v1 — pehla plugin example
 - v2 — plugin install
 - v3 — plugin list
 - v4 — plugin uninstall
 
-## CLI v1-3
+## CLI v1-3 [COMPLETE 30 Dec 2026]
 
 - v1 — basic commands
 - v2 — help
 - v3 — history
 
-## API v1-4
+## API v1-4 [COMPLETE 30 Dec 2026]
 
 - v1 — health
 - v2 — skill call
 - v3 — list skills
 - v4 — docs endpoint
 
-## DOCS v1-3
+## DOCS v1-3 [COMPLETE 30 Dec 2026]
 
 - v1 — install
 - v2 — usage
 - v3 — examples
 
-## COMMUNITY v1-2
+## COMMUNITY v1-2 [COMPLETE 30 Dec 2026]
 
 - v1 — contributing guide
 - v2 — skill gallery
