@@ -1,4 +1,4 @@
-"""Route explicit local requests to Vazir skills through explicit local commands (CORE v6).
+"""Route explicit local requests to Vazir skills through explicit local commands (CORE v7).
 Usage: python3 skills/vazir/vazir.py language '{"text":"नमस्ते"}'
 Python API: run(module, **kwargs); self-tests: --test.
 Input: module name and a JSON object of operation arguments. Output: JSON.
@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 import os
 import json
 import sys
+import threading
 import tempfile
 from pathlib import Path
 from unittest.mock import patch
@@ -229,8 +230,81 @@ def log_command(module, command, ok):
                 pass
 
 
+
+# Trusted in-process plugins may register metadata-only callbacks later.
+HOOKS = {'before': [], 'after': []}
+HOOK_ERRORS = []
+_HOOK_RUNNING = threading.local()
+
+
+def register_hook(stage, callback):
+    if stage not in HOOKS or not callable(callback):
+        raise ValueError('Hook stage ya callback ghalat hai.')
+    if callback not in HOOKS[stage]:
+        HOOKS[stage].append(callback)
+    return callback
+
+
+def unregister_hook(stage, callback):
+    if stage not in HOOKS:
+        raise ValueError('Hook stage ghalat hai.')
+    if callback in HOOKS[stage]:
+        HOOKS[stage].remove(callback)
+        return True
+    return False
+
+
+def _notify(stage, module, command, ok=None):
+    if getattr(_HOOK_RUNNING, 'active', False):
+        return
+    name = module if isinstance(module, str) and module in ROUTES else 'unknown'
+    event = {'module': name, 'command': command if isinstance(command, str)
+             and command in COMMANDS.get(name, {}) else 'default', 'ok': ok}
+    _HOOK_RUNNING.active = True
+    try:
+        for callback in tuple(HOOKS[stage]):
+            try:
+                callback(dict(event))
+            except Exception:
+                HOOK_ERRORS.append(stage + ': hook nahi chala')
+                del HOOK_ERRORS[:-20]
+    finally:
+        _HOOK_RUNNING.active = False
+
+
+def hooks_selftest():
+    events = []
+    with patch.dict(HOOKS, {'before': [], 'after': []}), patch(__name__ + '.HOOK_ERRORS', []):
+        before = register_hook('before', lambda e: events.append(('before', e)))
+        after = register_hook('after', lambda e: events.append(('after', e)))
+        register_hook('before', before)
+        assert run('language', text='normal')
+        assert [stage for stage, event in events] == ['before', 'after']
+        assert events[-1][1]['ok'] is True
+        assert 'text' not in events[0][1]
+        try:
+            run('language')
+        except TypeError:
+            pass
+        assert events[-1][1]['ok'] is False
+        register_hook('before', lambda e: (_ for _ in ()).throw(ValueError('secret')))
+        assert run('language', text='hook failure is isolated')
+        assert HOOK_ERRORS == ['before: hook nahi chala']
+        assert unregister_hook('before', before)
+        assert not unregister_hook('before', before)
+        assert unregister_hook('after', after)
+        for stage, callback in [('missing', before), ('before', None)]:
+            try:
+                register_hook(stage, callback)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError('invalid hook accepted')
+
+
 def run(module, **kwargs):
     ok = False
+    _notify('before', module, kwargs.get('command'))
     try:
         result = _execute(module, **kwargs)
         ok = True
@@ -241,6 +315,7 @@ def run(module, **kwargs):
         name = module if isinstance(module, str) and module in ROUTES else 'unknown'
         raise kind('Module ' + name + ' nahi chal saka. Input aur local setup check karein.') from None
     finally:
+        _notify('after', module, kwargs.get('command'), ok)
         log_command(module, kwargs.get('command'), ok)
 
 
@@ -372,6 +447,7 @@ def _selftest():
 def selftest():
     with tempfile.TemporaryDirectory() as tmp:
         with patch.dict(os.environ, {'VAZIR_CORE_LOG': str(Path(tmp) / 'test.log')}, clear=True):
+            hooks_selftest()
             health_selftest()
             errors_selftest()
             logging_selftest()
