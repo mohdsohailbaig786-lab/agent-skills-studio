@@ -18,6 +18,8 @@ V24 formality(text)/CLI formality TEXT returns address level: formal (aap), fami
 
 V25 is_question(text)/CLI is-question TEXT returns a boolean from question marks and whole interrogative words in Roman Urdu/Urdu/Hindi/English. Empty -> false; invalid types TypeError. Lexical heuristic, not grammar or intent analysis; offline.
 
+V26 dedupe_sentences(text)/CLI dedupe-sentences TEXT returns first-occurrence unique cleaned sentences as a list. Case and punctuation variants dedupe, but questions stay distinct from statements. Empty -> []; bad types TypeError. Lexical, not semantic; offline.
+
 Examples:
   python3 vazir_language.py analyze "Kal موسم kaisa hai?"
   python3 vazir_language.py search "mausam" "आज का मौसम" "آج کا موسم"
@@ -327,6 +329,30 @@ def is_question(text):
                 'क्या क्यों कैसे कहाँ कब कौन किस कितना कितनी कितने '
                 'what why where when who whom whose which how').split())
     return bool({w.casefold() for w in tokenize(text)} & cues)
+
+
+def dedupe_sentences(text):
+    """Remove lexical duplicate sentences, preserving first occurrence/order.
+
+    dedupe_sentences('Salam! salam. Kal milo.') -> ['Salam!', 'Kal milo.'].
+    Use sentences() whitespace cleanup and splitting; compare casefolded
+    tokenize() words, ignoring punctuation except question status (?/؟).
+    Thus 'Ready?' and 'Ready.' remain distinct, as do negated/changed words.
+    Not fuzzy/semantic deduplication: synonyms and spelling variants survive.
+    Like sentences(), numeric-only/punctuation-only pieces are excluded;
+    abbreviations may split. First spelling/script/ending are retained.
+    Empty -> []; non-str -> TypeError. Offline; no legacy API changes.
+    """
+    if not isinstance(text, str):
+        raise TypeError('text must be a string')
+    result, seen = [], set()
+    for sentence in sentences(text):
+        key = (tuple(w.casefold() for w in tokenize(sentence)),
+               '?' in sentence or '؟' in sentence)
+        if key not in seen:
+            seen.add(key)
+            result.append(sentence)
+    return result
 
 
 def title(text):
@@ -1105,6 +1131,39 @@ def search(query, documents):
 
 
 def selftest():
+    assert dedupe_sentences('Salam! salam. Kal milo.') == ['Salam!', 'Kal milo.']
+    assert dedupe_sentences('  Aaj\t milo!\n AAJ milo.') == ['Aaj milo!']
+    assert dedupe_sentences('سلام دنیا۔ سلام دنیا!') == ['سلام دنیا۔']
+    assert dedupe_sentences('Ready? ready. READY؟') == ['Ready?', 'ready.']
+    assert dedupe_sentences('jao. mat jao.') == ['jao.', 'mat jao.']
+    assert dedupe_sentences('adhura\nadhura') == ['adhura']
+    assert dedupe_sentences('۱۲۳ !!!') == []
+    assert dedupe_sentences('') == []
+    sample = 'Salam. salam! Kal.'
+    once = dedupe_sentences(sample)
+    assert dedupe_sentences(' '.join(once)) == once
+    for bad in (None, 1, True, b'text', [], {}):
+        try:
+            dedupe_sentences(bad)
+        except TypeError:
+            pass
+        else:
+            raise AssertionError('v26 invalid input accepted')
+    import contextlib
+    import io
+    for sample in ('', 'Aaj ka din acha hai?'):
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            main(['dedupe-sentences', sample])
+        assert json.loads(output.getvalue()) == dedupe_sentences(sample)
+    with contextlib.redirect_stderr(io.StringIO()):
+        try:
+            main(['dedupe-sentences'])
+        except SystemExit as exc:
+            assert exc.code != 0
+        else:
+            raise AssertionError('missing CLI input accepted')
+
     assert is_question('Aap kahan hain') is True
     assert is_question('KYA\t haal\n hai') is True
     assert is_question('آپ کیسے ہیں؟') is True
@@ -1913,14 +1972,14 @@ def selftest():
             main(args)
         assert json.loads(output.getvalue()) == expected
     assert analyze('achha')['sentiment'] == 'positive'
-    print('Vazir language v25 selftests PASS')
+    print('Vazir language v26 selftests PASS')
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--test', action='store_true')
     sub = parser.add_subparsers(dest='command')
-    for name in ('analyze', 'romanize', 'transliterate', 'intent', 'sentiment', 'detect-language', 'redact', 'tone-check', 'fix-typos', 'simplify', 'shorten', 'expand', 'word-frequency', 'stem', 'ngrams', 'title', 'sentences', 'readability', 'tokenize', 'normalize-spelling', 'formality', 'is-question'):
+    for name in ('analyze', 'romanize', 'transliterate', 'intent', 'sentiment', 'detect-language', 'redact', 'tone-check', 'fix-typos', 'simplify', 'shorten', 'expand', 'word-frequency', 'stem', 'ngrams', 'title', 'sentences', 'readability', 'tokenize', 'normalize-spelling', 'formality', 'is-question', 'dedupe-sentences'):
         sub.add_parser(name).add_argument('text')
     fill = sub.add_parser('fill-template')
     fill.add_argument('template')
@@ -1967,6 +2026,8 @@ def main(argv=None):
         result = formality(args.text)
     elif args.command == 'is-question':
         result = is_question(args.text)
+    elif args.command == 'dedupe-sentences':
+        result = dedupe_sentences(args.text)
     elif args.command == 'title':
         result = title(args.text)
     elif args.command == 'expand':
