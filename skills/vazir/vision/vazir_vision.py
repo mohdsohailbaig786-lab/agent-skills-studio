@@ -1,4 +1,4 @@
-"""Vazir Vision v17: offline OCR for a single scanned page or image.
+"""Vazir Vision v18: offline OCR for a single scanned page or image.
 
 
 
@@ -15,8 +15,9 @@ Optional --binarize applies a global Otsu threshold after normal cleanup;
 use it only when needed, since faint ink can disappear. --no-cleanup skips
 normal tonal cleanup but does not cancel an explicit --binarize request.
 Python helper fit_image(pillow_image) fits caller-owned pixels to 20 MiB/16 MP.
-analyze retains strict input bounds. Result.document is an OCR-layout heuristic,
-not a semantic classifier; sparse pages can be unknown or photo-like.
+analyze retains strict input bounds. Document classification and handwriting
+warnings are heuristics. Column ordering uses clear gutters and spanning bands;
+ambiguous layouts retain OCR order. Words within RTL lines are never reversed.
 Tests: python3 vazir_vision.py --test (standard library only).
 Input: local PNG, JPEG or single-frame TIFF; max 20 MiB and 16 MP.
 Output: JSON with dimensions, text, lines, word boxes and confidence, plus
@@ -357,6 +358,47 @@ def layout_regions(lines):
 
 
 
+def column_order(lines, width, depth=0):
+    """Conservative whitespace XY cut; preserve words and RTL within each line.
+
+    Two lines per column and a >=3% page gutter are required. Spanning headings
+    divide vertical bands. Ambiguous/overlapping layouts retain OCR ordering.
+    """
+    if len(lines) < 4 or depth >= 8:
+        return lines
+    spans = sorted((line['box'][0], line['box'][0]+line['box'][2]) for line in lines)
+    right = spans[0][1]
+    gaps = []
+    for left, end in spans[1:]:
+        if left-right >= max(8, width*0.03):
+            gaps.append((left-right, (left+right)/2))
+        right = max(right, end)
+    for _, split in sorted(gaps, reverse=True):
+        left = [line for line in lines if line['box'][0]+line['box'][2] <= split]
+        right = [line for line in lines if line['box'][0] >= split]
+        if min(len(left), len(right)) >= 2 and len(left)+len(right) == len(lines):
+            return (column_order(sorted(left, key=lambda l: l['box'][1]), width, depth+1)
+                    + column_order(sorted(right, key=lambda l: l['box'][1]), width, depth+1))
+    headings = sorted((line for line in lines if line['box'][2] >= width*0.7),
+                      key=lambda l: l['box'][1])
+    if headings:
+        remaining = [line for line in lines if line not in headings]
+        if any(line['box'][1] < heading['box'][1]+heading['box'][3]
+               and line['box'][1]+line['box'][3] > heading['box'][1]
+               for line in remaining for heading in headings):
+            return lines  # overlapping bands do not support a safe reading order
+        ordered = []
+        for heading in headings:
+            above = [line for line in remaining
+                     if line['box'][1]+line['box'][3] <= heading['box'][1]]
+            ordered.extend(column_order(above, width, depth+1))
+            ordered.append(heading)
+            remaining = [line for line in remaining if line not in above]
+        ordered.extend(column_order(remaining, width, depth+1))
+        return ordered
+    return lines
+
+
 def parse_layout(tsv, width, height):
     """Group valid Tesseract words in emitted reading order."""
     rows = csv.DictReader(io.StringIO(tsv), delimiter='\t', quoting=csv.QUOTE_NONE)
@@ -388,6 +430,7 @@ def parse_layout(tsv, width, height):
         right, bottom = max(b[0]+b[2] for b in boxes), max(b[1]+b[3] for b in boxes)
         result.append({'id': list(key), 'text': ' '.join(w['text'] for w in words),
                        'box': [x,y,right-x,bottom-y], 'words': words})
+    result = column_order(result, width)
     warnings = ([f'Skipped {skipped} malformed word rows'] if skipped else [])
     if not result:
         warnings.append('No text recognized')
@@ -599,6 +642,19 @@ def recognize(png, size, lang):
 
 def selftest():
     """Exercise normal, messy, incomplete and failure cases without OCR dependencies."""
+    def column_line(name, x, y, w=30):
+        return {'text': name, 'box': [x, y, w, 5]}
+    a, b = column_line('left1', 0, 10), column_line('right1', 60, 10)
+    c, d = column_line('left2', 0, 20), column_line('right2', 60, 20)
+    assert column_order([a, b, c, d], 100) == [a, c, b, d]
+    title = column_line('title', 0, 0, 100)
+    assert column_order([title, a, b, c, d], 100) == [title, a, c, b, d]
+    assert column_order([a, b], 100) == [a, b]
+    over_title = column_line('overlapping title', 0, 10, 100)
+    ambiguous = [a, over_title, b, c, d]
+    assert column_order(ambiguous, 100) == ambiguous
+    overlap = [column_line(str(i), i, i*10, 70) for i in range(4)]
+    assert column_order(overlap, 100) == overlap
     # Geometry tests are deterministic and need neither Pillow nor Tesseract.
     import math
     from types import SimpleNamespace
