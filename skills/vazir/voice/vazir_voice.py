@@ -14,6 +14,9 @@
 v21 adds [calm] line-local delivery; labels reset at newlines and compose
 with existing characters, emphasis and literal pauses. No demo renders.
 
+v23 adds dialogue speakers [A:] and [B:] at line starts with distinct pitch.
+Use wav "[A:] Hello\n[B:] Namaste" output.wav; no cloned voices.
+
 v22 adds [serious] line-local delivery; labels reset at newlines and compose
 with existing characters, emphasis and literal pauses. No demo renders.
 
@@ -707,7 +710,7 @@ def _prosody_selftest():
 
 # v6: line-oriented character presets; no speaker cloning or network.
 _CHARACTERS = {'narrator': (50, 'normal'), 'budha': (30, 'slow'),
-               'bachcha': (75, 'fast')}
+               'bachcha': (75, 'fast'), 'a:': (40, 'normal'), 'b:': (65, 'normal')}
 
 
 def _story_lines(text, voice):
@@ -719,7 +722,7 @@ def _story_lines(text, voice):
             continue
         character = 'narrator'
         if line.startswith('[') and not re.match(r'\[(?:pause|whisper|shout|sad|happy|angry|question|calm|serious)\b', line, re.I):
-            match = re.fullmatch(r'\[([a-z]+)\]\s*(.+)', line)
+            match = re.fullmatch(r'\[([a-z]+:?)\]\s*(.+)', line)
             if match is None or match[1] not in _CHARACTERS:
                 raise ValueError('expected [narrator], [budha], or [bachcha] and text')
             character, line = match.groups()
@@ -1090,7 +1093,7 @@ def _chapters(text, voice):
             raise ValueError('text before first chapter label')
         character = 'narrator'
         if line.startswith('[') and not re.match(r'\[(?:pause|whisper|shout|sad|happy|angry|question|calm|serious)\b', line, re.I):
-            tag = re.fullmatch(r'\[([a-z]+)\]\s*(.+)', line)
+            tag = re.fullmatch(r'\[([a-z]+:?)\]\s*(.+)', line)
             if tag is None or tag[1] not in _CHARACTERS:
                 raise ValueError('expected character label and text')
             character, line = tag.groups()
@@ -2268,7 +2271,31 @@ def _serious_selftest():
     assert all('[serious]' in line for _, line in _chapters('[chapter 1] [serious] ' + 'hello ' * 180, None)[1])
     print('vazir_voice v22: PASS (serious, reset, mocked speech, chapters, messy/failure)')
 
+def _dialogue_selftest():
+    from unittest.mock import patch
+    a, b = synthesize('[A:] hello'), synthesize('[B:] hello')
+    assert a != b
+    assert a == synthesize('hello', _pitch=40)
+    assert b == synthesize('hello', _pitch=65)
+    assert _story_lines('  [Ａ:] HELLO\n [Ｂ:] namaste', None) == [('a:', 'hello'), ('b:', 'namaste')]
+    assert _chapters('[chapter 1] [A:] hello\n[B:] namaste', None)[1] == [('a:', 'hello'), ('b:', 'namaste')]
+    with patch(__name__ + '._speech', return_value=synthesize('hello')) as speech:
+        synthesize('[A:] hello\n[B:] hello', voice='en')
+        assert [c.kwargs['pitch'] for c in speech.call_args_list] == [40, 65]
+    for bad in ('[A:]', '[B:', '[C:] hello', '[A::] hello', '[A:] spell:', '[A:] 2026-12-'):
+        with patch.object(subprocess, 'run') as run:
+            try:
+                synthesize(bad, voice='en')
+            except ValueError:
+                pass
+            else:
+                raise AssertionError('invalid dialogue')
+            run.assert_not_called()
+    print('vazir_voice v23: PASS (dialogue, distinct pitch, scripts, chapters, failures)')
+
+
 def selftest():
+    _dialogue_selftest()
     _serious_selftest()
     _calm_selftest()
     _question_selftest()
