@@ -1,4 +1,4 @@
-"""Route explicit local requests to Vazir skills through explicit local commands (CORE v3).
+"""Route explicit local requests to Vazir skills through explicit local commands (CORE v4).
 Usage: python3 skills/vazir/vazir.py language '{"text":"नमस्ते"}'
 Python API: run(module, **kwargs); self-tests: --test.
 Input: module name and a JSON object of operation arguments. Output: JSON.
@@ -8,6 +8,7 @@ Pillow, Tesseract and language data. Files are touched only by explicit requests
 import argparse
 import functools
 import importlib
+from datetime import datetime, timezone
 import os
 import json
 import sys
@@ -162,7 +163,7 @@ def config_selftest():
             raise AssertionError('invalid config accepted')
 
 
-def run(module, **kwargs):
+def _execute(module, **kwargs):
     if module not in ROUTES:
         raise ValueError('unknown module')
     if not config()[module]:
@@ -170,6 +171,80 @@ def run(module, **kwargs):
     return ROUTES[module](**kwargs)
 
 
+
+
+
+def _log_limit():
+    try:
+        return max(1, min(10000, int(os.environ.get('VAZIR_CORE_LOG_LINES', '200'))))
+    except ValueError:
+        return 200
+
+
+def log_command(module, command, ok):
+    """Bounded JSONL metadata only: no arguments, results or exception text.
+
+    VAZIR_CORE_LOG selects the file; VAZIR_CORE_LOG_LINES defaults to 200.
+    Logging is best-effort, per-process; simultaneous writers may lose entries.
+    """
+    temporary = None
+    try:
+        limit = _log_limit()
+        path = Path(os.environ.get('VAZIR_CORE_LOG', str(Path.home() / '.vazir' / 'core.log'))).expanduser()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        lines = []
+        if path.exists():
+            with path.open('rb') as stream:
+                stream.seek(0, 2)
+                stream.seek(max(0, stream.tell() - limit * 1024))
+                lines = stream.read().decode('utf-8', errors='replace').splitlines()[-(limit - 1):] if limit > 1 else []
+        safe_module = module if module in ROUTES else 'unknown'
+        safe_command = command if isinstance(command, str) and command in COMMANDS.get(module, {}) else 'default'
+        lines.append(json.dumps({'time': datetime.now(timezone.utc).isoformat(),
+                                 'module': safe_module, 'command': safe_command, 'ok': ok}))
+        with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=path.parent,
+                                         prefix='.core-', delete=False) as stream:
+            temporary = Path(stream.name)
+            stream.write('\n'.join(lines[-limit:]) + '\n')
+        temporary.replace(path)
+    except (OSError, ValueError, TypeError):
+        pass
+    finally:
+        if temporary is not None and temporary.exists():
+            try:
+                temporary.unlink()
+            except OSError:
+                pass
+
+
+def run(module, **kwargs):
+    ok = False
+    try:
+        result = _execute(module, **kwargs)
+        ok = True
+        return result
+    finally:
+        log_command(module, kwargs.get('command'), ok)
+
+
+def logging_selftest():
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / 'commands.jsonl'
+        with patch.dict(os.environ, {'VAZIR_CORE_LOG': str(path), 'VAZIR_CORE_LOG_LINES': '2'}):
+            for unused in range(3):
+                run('language', text='secret not logged')
+            rows = [json.loads(line) for line in path.read_text().splitlines()]
+            assert len(rows) == 2 and all(r['ok'] for r in rows)
+            assert 'secret' not in path.read_text()
+            try:
+                run('missing')
+            except ValueError:
+                pass
+            assert not json.loads(path.read_text().splitlines()[-1])['ok']
+        with patch.dict(os.environ, {'VAZIR_CORE_LOG': str(Path(tmp))}):
+            assert run('language', text='log path is a directory')
+        with patch.dict(os.environ, {'VAZIR_CORE_LOG_LINES': 'messy'}):
+            assert _log_limit() == 200
 
 
 def _selftest():
@@ -202,9 +277,11 @@ def _selftest():
 
 
 def selftest():
-    with patch.dict(os.environ, {}, clear=True):
-        config_selftest()
-        _selftest()
+    with tempfile.TemporaryDirectory() as tmp:
+        with patch.dict(os.environ, {'VAZIR_CORE_LOG': str(Path(tmp) / 'test.log')}, clear=True):
+            logging_selftest()
+            config_selftest()
+            _selftest()
 
 
 def main():
