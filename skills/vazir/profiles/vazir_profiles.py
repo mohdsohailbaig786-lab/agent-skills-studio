@@ -50,8 +50,7 @@ def _read(path, naam):
 
 def _write(path, data):
     """Pehle JSON tayyar karein phir aik hi qadam mein file badlein."""
-    text = json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False) + '
-'
+    text = json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False) + '\n'
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = None
     try:
