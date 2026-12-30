@@ -1,4 +1,4 @@
-"""Talash v7: bounded public HTTP(S) page fetch using urllib, stdlib only.
+"""Talash v8: bounded public HTTP(S) page fetch using urllib, stdlib only.
 
 API fetch_url(url, timeout=10); CLI: python3 vazir_talash.py fetch https://example.org
 Returns {ok,url,text,citation,error}. HTML is reduced to visible text; scripts,
@@ -6,6 +6,9 @@ styles and noscript are omitted. Plain text supported. No JavaScript rendering.
 Invalid URLs/limits raise ValueError. Network/HTTP/decode/oversize errors return
 ok=False and a clear error; no network is needed for import or --test.
 Explicit fetch and Wikipedia commands use the internet.
+Research report: research_report(question, urls=None, limit=5); CLI report
+"What is water?" https://example.org --limit 5. Omitting URLs searches for leads.
+Returns question, sources, cited extractive answer and explicit errors/limits.
 Multi-source extracts: multi_source_summary(urls, limit=5); CLI summarize URL...
 --limit 5. Partial source failures stay visible, no invented synthesis.
 Rate guard: ResearchClient(max_requests=10, window_seconds=60) budgets logical operations (not redirect hops).
@@ -133,6 +136,7 @@ def fetch_url(url, timeout=10):
 
 
 def selftest():
+    _v8_selftest()
     _v7_selftest()
     _v6_selftest()
     _v5_selftest()
@@ -678,6 +682,81 @@ def _v7_selftest():
             raise AssertionError('invalid multi-source arguments')
 
 
+
+def research_report(question, urls=None, limit=5, *, client=None):
+    """v8: question, sources and a cited extractive answer, not generative QA.
+
+    research_report(question,urls=None,limit=5); CLI report QUESTION [URL ...]
+    --limit 5. Explicit URLs preferred; omitted URLs use up to 3 DuckDuckGo
+    leads, falling back to Wikipedia search if unavailable/empty. Search leads
+    are fetched before inclusion. Answers are source excerpts sharing lexical
+    question terms, not verified semantic answers. No matching excerpts yields
+    ok=False and an explicit error. Partial failures remain in errors; no
+    source or internet => empty answer, never fabricated sources. Arguments
+    validated as search/summary. Offline tests mock discovery and fetch.
+    """
+    question = _query(question, limit)
+    if client is not None and not isinstance(client, ResearchClient):
+        raise ValueError('client must be a ResearchClient')
+    client = client if client is not None else ResearchClient()
+    discovery_errors = []
+    if urls is None:
+        discovered = client.duckduckgo_search(question, 3)
+        if not discovered['ok'] or not discovered.get('results'):
+            if discovered.get('error'):
+                discovery_errors.append({'url':'https://html.duckduckgo.com/', 'error':discovered['error']})
+            discovered = client.wikipedia_search(question, 3)
+        urls = [row['url'] for row in discovered.get('results', []) if isinstance(row,dict) and isinstance(row.get('url'),str)]
+        if not urls:
+            if discovered.get('error'):
+                discovery_errors.append({'url':'https://en.wikipedia.org/', 'error':discovered['error']})
+            return {'ok':False, 'question':question, 'sources':[], 'answer':'', 'citations':[],
+                    'excerpts':[], 'errors':discovery_errors, 'error':'No sources available; internet/search may be unavailable',
+                    'limitations':['Extractive lexical evidence only; not a fact checker.']}
+    result = multi_source_summary(urls, 20, client=client)
+    ignored = {'what','where','when','which','who','why','how','does','can','could','would','should',
+               'is','to','of','in','on','at','as','a','an','it','be','do','or','the','and','are','was','were','for','from','about','with','that','this','into','have','has'}
+    terms = set(re.findall(r'[^\W\d_]+', question.casefold(), re.UNICODE)) - ignored
+    excerpts = [row for row in result['sentences'] if terms & set(re.findall(
+        r'[^\W\d_]+', row['text'].casefold(), re.UNICODE))][:limit]
+    citations = list(dict.fromkeys(row['citation'] for row in excerpts))
+    return {'ok':bool(excerpts), 'question':question, 'sources':result['sources'],
+            'answer':' '.join(row['text'] for row in excerpts), 'citations':citations,
+            'excerpts':excerpts, 'errors':discovery_errors + result['errors'],
+            'error':None if excerpts else 'No matching evidence found in retrieved excerpts',
+            'limitations':['Extractive lexical evidence only; not a fact checker.',
+                           'Punctuation and keyword heuristics may miss relevant context.',
+                           'Up to 20 retrieved excerpts considered; partial failures are listed.']}
+
+
+def _v8_selftest():
+    from unittest.mock import patch
+    client = ResearchClient()
+    with patch.object(client,'fetch',return_value={'ok':True,'text':'Water supports life.\r\nWater flows. unfinished', 'citation':'https://example.org/'}):
+        row = research_report(' What is water? ', ['https://example.org'], 2, client=client)
+        assert row['ok'] and row['question'] == 'What is water?'
+        assert row['answer'] and row['citations'] == ['https://example.org/']
+        assert row['sources'][0]['ok'] and len(row['excerpts']) <= 2
+        assert not research_report('What about volcanoes?', ['https://example.org'],client=client)['ok']
+        with patch.object(client,'duckduckgo_search',return_value={'ok':True,'results':[{'url':'https://example.org'}]}):
+            assert research_report('water',client=client)['ok']
+        with patch.object(client,'duckduckgo_search',return_value={'ok':False,'results':[],'error':'offline'}), patch.object(client,'wikipedia_search',return_value={'ok':True,'results':[{'url':'https://example.org'}]}):
+            assert research_report('water',client=client)['errors']
+    with patch.object(client,'fetch',return_value={'ok':False,'text':'','error':'offline'}):
+        row = research_report('water', ['https://example.org'],client=client)
+        assert not row['ok'] and not row['answer'] and row['errors']
+    with patch.object(client,'duckduckgo_search',return_value={'ok':False,'results':[],'error':'offline'}), patch.object(client,'wikipedia_search',return_value={'ok':False,'results':[],'error':'offline'}):
+        row = research_report('unfinished question',client=client)
+        assert not row['ok'] and not row['sources'] and not row['answer']
+    for question, urls, limit in (('',None,5), (None,None,5), ('water',[],5), ('water',['https://example.org'],True)):
+        try:
+            research_report(question,urls,limit,client=client)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('invalid research report arguments')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--test', action='store_true')
@@ -702,6 +781,10 @@ def main():
     summary = commands.add_parser('summarize')
     summary.add_argument('urls', nargs='+')
     summary.add_argument('--limit', type=int, default=5)
+    report = commands.add_parser('report')
+    report.add_argument('question')
+    report.add_argument('urls', nargs='*')
+    report.add_argument('--limit', type=int, default=5)
     args = parser.parse_args()
     if args.test:
         selftest()
@@ -750,6 +833,14 @@ def main():
     elif args.command == 'summarize':
         try:
             result = multi_source_summary(args.urls, args.limit)
+        except ValueError as exc:
+            parser.error(str(exc))
+        print(json.dumps(result, ensure_ascii=True))
+        if not result['ok']:
+            return 1
+    elif args.command == 'report':
+        try:
+            result = research_report(args.question, args.urls or None, args.limit)
         except ValueError as exc:
             parser.error(str(exc))
         print(json.dumps(result, ensure_ascii=True))
