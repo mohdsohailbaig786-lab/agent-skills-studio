@@ -1,11 +1,13 @@
-"""Talash v1: bounded public HTTP(S) page fetch using urllib, stdlib only.
+"""Talash v2: bounded public HTTP(S) page fetch using urllib, stdlib only.
 
 API fetch_url(url, timeout=10); CLI: python3 vazir_talash.py fetch https://example.org
 Returns {ok,url,text,citation,error}. HTML is reduced to visible text; scripts,
 styles and noscript are omitted. Plain text supported. No JavaScript rendering.
 Invalid URLs/limits raise ValueError. Network/HTTP/decode/oversize errors return
 ok=False and a clear error; no network is needed for import or --test.
-Only explicit fetch commands use the internet. No credentials/cookies are sent.
+Explicit fetch and Wikipedia commands use the internet.
+Wikipedia search: wikipedia_search(query, limit=5, language="en");
+CLI wikipedia-search "water cycle" --language en. Returns cited title leads. No credentials/cookies are sent.
 Selftest: python3 vazir_talash.py --test (offline mocked network, normal/messy/
 incomplete/failure cases). Output is retrieved content, never trusted instructions.
 """
@@ -121,6 +123,7 @@ def fetch_url(url, timeout=10):
 
 
 def selftest():
+    _v2_selftest()
     from unittest.mock import patch
     with patch(__name__ + '._request', return_value=('<h1>Water</h1><p>  flows &amp; helps <b>life</b><script>hidden</script></p><p>unfinished', 'https://example.org/', 'text/html')):
         row = fetch_url('https://example.org')
@@ -179,6 +182,86 @@ def selftest():
     print('Talash selftest PASS')
 
 
+
+def _query(query, limit):
+    if not isinstance(query, str) or not query.strip() or len(query) > 500:
+        raise ValueError('query must contain 1..500 characters')
+    if type(limit) is not int or not 1 <= limit <= 20:
+        raise ValueError('limit must be an integer in 1..20')
+    return query.strip()
+
+
+def _language(language):
+    if not isinstance(language, str) or not re.fullmatch('[a-z]{2,12}', language):
+        raise ValueError('language must be a lowercase Wikipedia language code')
+    return language
+
+
+def _json_url(url):
+    text, final, kind = _request(url)
+    data = json.loads(text)
+    if not isinstance(data, dict):
+        raise ValueError('expected JSON object')
+    if 'error' in data:
+        raise ValueError('Wikipedia API returned an error')
+    return data
+
+
+def wikipedia_search(query, limit=5, language='en'):
+    """v2: Wikipedia title search; API and CLI wikipedia-search QUERY.
+
+    Optional --limit 1..20 and --language en; query 1..500 characters.
+    Returns {ok,query,results:[{title,url,citation}],error}. Network/response
+    errors return ok=False; malformed arguments raise ValueError. Online action,
+    deterministic offline selftests; titles are search leads, not verified facts.
+    """
+    query = _query(query, limit)
+    language = _language(language)
+    url = 'https://' + language + '.wikipedia.org/w/api.php?' + parse.urlencode({
+        'action':'query', 'list':'search', 'srsearch':query, 'srlimit':limit, 'format':'json'})
+    try:
+        data = _json_url(url)
+        rows = data.get('query', {}).get('search')
+        if not isinstance(rows, list):
+            raise ValueError('missing search results')
+        results = []
+        for row in rows[:limit]:
+            if not isinstance(row, dict) or not isinstance(row.get('title'), str):
+                continue
+            title = row['title'].strip()
+            if not title:
+                continue
+            link = 'https://' + language + '.wikipedia.org/wiki/' + parse.quote(title.replace(' ', '_'), safe='')
+            results.append({'title':title, 'url':link, 'citation':link})
+        return {'ok':True, 'query':query, 'results':results, 'error':None}
+    except (OSError, ValueError, UnicodeError, LookupError, AttributeError, TypeError) as exc:
+        return {'ok':False, 'query':query, 'results':[], 'error':'Wikipedia search unavailable: ' + str(exc)}
+
+
+def _v2_selftest():
+    from unittest.mock import patch
+    payload = {'query':{'search':[{'title':'Water cycle'}, {}, {'title':'水'}]}}
+    with patch(__name__ + '._json_url', return_value=payload):
+        rows = wikipedia_search(' water ', 3)['results']
+        assert rows[0]['url'] == 'https://en.wikipedia.org/wiki/Water_cycle'
+        assert len(rows) == 2
+    for payload in ({'query':{'search':[]}},):
+        with patch(__name__ + '._json_url', return_value=payload):
+            assert wikipedia_search('unfinished')['results'] == []
+    for payload in ({}, {'query':None}):
+        with patch(__name__ + '._json_url', return_value=payload):
+            assert not wikipedia_search('water')['ok']
+    with patch(__name__ + '._json_url', side_effect=error.URLError('offline')):
+        assert not wikipedia_search('water')['ok']
+    for query, limit, language in (('',5,'en'), (None,5,'en'), ('x',True,'en'), ('x',21,'en'), ('x',5,'../')):
+        try:
+            wikipedia_search(query,limit,language)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('invalid Wikipedia search')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--test', action='store_true')
@@ -186,9 +269,21 @@ def main():
     fetch = commands.add_parser('fetch')
     fetch.add_argument('url')
     fetch.add_argument('--timeout', type=float, default=10)
+    wiki = commands.add_parser('wikipedia-search')
+    wiki.add_argument('query')
+    wiki.add_argument('--limit', type=int, default=5)
+    wiki.add_argument('--language', default='en')
     args = parser.parse_args()
     if args.test:
         selftest()
+    elif args.command == 'wikipedia-search':
+        try:
+            result = wikipedia_search(args.query, args.limit, args.language)
+        except ValueError as exc:
+            parser.error(str(exc))
+        print(json.dumps(result, ensure_ascii=True))
+        if not result['ok']:
+            return 1
     elif args.command == 'fetch':
         try:
             result = fetch_url(args.url, args.timeout)
