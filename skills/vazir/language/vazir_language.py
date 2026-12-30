@@ -4,6 +4,8 @@ V17 sentences(text)/CLI sentences TEXT returns cleaned sentence strings with ter
 
 V18 word_frequency(text)/CLI word-frequency TEXT returns casefolded Unicode word counts (no stopwords removed). Empty input returns {}; invalid types raise TypeError. Offline deterministic lexical counting.
 
+V19 stem(word)/CLI stem WORD returns a light Urdu/Hindi/Roman suffix stem. It is not a dictionary lemma; multiword and unknown forms are not guessed. Empty -> empty; non-str -> TypeError. Offline stdlib only.
+
 Examples:
   python3 vazir_language.py analyze "Kal موسم kaisa hai?"
   python3 vazir_language.py search "mausam" "आज का मौसम" "آج کا موسم"
@@ -121,6 +123,30 @@ def word_frequency(text):
         raise TypeError('text must be a string')
     return dict(Counter(word.casefold() for word in tokens(text)
                         if any(ud.category(c).startswith('L') for c in word)))
+
+
+def stem(word):
+    """Light suffix stemming, not lemmatization: کتابوں -> کتاب, किताबों -> किताब.
+
+    One word only. Strip whitespace and casefold Latin; phrases/punctuation
+    return unchanged after stripping. Remove one longest listed plural/oblique
+    suffix, only if at least three letters remain. Roman suffixes are a tiny
+    allowlist. Exceptions and irregular roots need a dictionary; do not use
+    this for translation. Empty -> ''; non-str -> TypeError. Offline.
+    """
+    if not isinstance(word, str):
+        raise TypeError('word must be a string')
+    word = word.strip()
+    if not word or any(ud.category(c)[0] not in 'LM' for c in word):
+        return word
+    word = word.casefold()
+    suffixes = ('یوں', 'وں', 'یں', 'ों', 'ें', 'ाएँ', 'ाएं', 'ain', 'ein', 'on')
+    for suffix in sorted(suffixes, key=len, reverse=True):
+        if word.endswith(suffix):
+            root = word[:-len(suffix)]
+            if sum(ud.category(c).startswith('L') for c in root) >= 3:
+                return root
+    return word
 
 
 def title(text):
@@ -899,6 +925,36 @@ def search(query, documents):
 
 
 def selftest():
+    assert stem('کتابوں') == 'کتاب'
+    assert stem('किताबों') == 'किताब'
+    assert stem('  KITABAIN  ') == 'kitab'
+    assert stem('کتاب') == 'کتاب'
+    assert stem('adhur') == 'adhur'
+    assert stem('do lafz') == 'do lafz'
+    assert stem('on') == 'on'
+    assert stem('!!!') == '!!!'
+    assert stem('') == ''
+    for bad in (None, 1, True, b'text', [], {}):
+        try:
+            stem(bad)
+        except TypeError:
+            pass
+        else:
+            raise AssertionError('v19 invalid input accepted')
+    import contextlib
+    import io
+    output = io.StringIO()
+    with contextlib.redirect_stdout(output):
+        main(['stem', ''])
+    assert json.loads(output.getvalue()) == stem('')
+    with contextlib.redirect_stderr(io.StringIO()):
+        try:
+            main(['stem'])
+        except SystemExit as exc:
+            assert exc.code != 0
+        else:
+            raise AssertionError('missing CLI input accepted')
+
     assert word_frequency('Kitab kitab! kal') == {'kitab': 2, 'kal': 1}
     assert word_frequency('  سلام، سلام!\n') == {'سلام': 2}
     assert word_frequency('kitab adhuri') == {'kitab': 1, 'adhuri': 1}
@@ -1474,7 +1530,7 @@ def selftest():
             main(args)
         assert json.loads(output.getvalue()) == expected
     assert analyze('achha')['sentiment'] == 'positive'
-    print('Vazir language v18 selftests PASS')
+    print('Vazir language v19 selftests PASS')
 
 
 def main(argv=None):
@@ -1514,6 +1570,8 @@ def main(argv=None):
         result = sentences(args.text)
     elif args.command == 'word-frequency':
         result = word_frequency(args.text)
+    elif args.command == 'stem':
+        result = stem(args.text)
     elif args.command == 'title':
         result = title(args.text)
     elif args.command == 'expand':
