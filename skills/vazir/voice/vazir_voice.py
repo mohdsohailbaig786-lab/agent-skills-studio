@@ -14,6 +14,9 @@
 v21 adds [calm] line-local delivery; labels reset at newlines and compose
 with existing characters, emphasis and literal pauses. No demo renders.
 
+v22 adds [serious] line-local delivery; labels reset at newlines and compose
+with existing characters, emphasis and literal pauses. No demo renders.
+
 v20 adds line-local [question] with a bounded rising tail pitch on speech or
 tones. Tail resampling couples pitch and duration; silence remains literal.
 No downloads or demo renders; offline mocked engine and failure tests.
@@ -282,7 +285,7 @@ def _custom_audio(text, voice, speed, pitch, whisper=False):
 
 # Line-local delivery: False=normal, True=whisper, shout=loud, sad=soft/slow/low, happy=bright/fast/high.
 # Keep the existing private whisper plumbing and public interface compatible.
-_WHISPER_TAG = re.compile(r'\[(?:whisper|shout|sad|happy|angry|question|calm)\b[^\]\n]*(?:\]|$)', re.I | re.M)
+_WHISPER_TAG = re.compile(r'\[(?:whisper|shout|sad|happy|angry|question|calm|serious)\b[^\]\n]*(?:\]|$)', re.I | re.M)
 
 
 def _whisper_parts(text):
@@ -290,13 +293,13 @@ def _whisper_parts(text):
     for line in text.splitlines(keepends=True):
         end, quiet = 0, False
         for match in _WHISPER_TAG.finditer(line):
-            if match[0].lower() not in ('[whisper]', '[shout]', '[sad]', '[happy]', '[angry]', '[question]', '[calm]'):
+            if match[0].lower() not in ('[whisper]', '[shout]', '[sad]', '[happy]', '[angry]', '[question]', '[calm]', '[serious]'):
                 raise ValueError('use [whisper], [shout], [sad], [happy] or [angry] followed by spoken text')
             fragment = line[end:match.start()]
             if quiet and not any(c.isalnum() for c in _without_custom(fragment)):
                 raise ValueError('empty delivery section')
             parts.append((quiet, fragment))
-            end, quiet = match.end(), ({'[shout]': 'shout', '[sad]': 'sad', '[happy]': 'happy', '[angry]': 'angry', '[question]': 'question', '[calm]': 'calm'}.get(match[0].lower(), True))
+            end, quiet = match.end(), ({'[shout]': 'shout', '[sad]': 'sad', '[happy]': 'happy', '[angry]': 'angry', '[question]': 'question', '[serious]': 'serious', '[calm]': 'calm'}.get(match[0].lower(), True))
         fragment = line[end:]
         if quiet and not any(c.isalnum() for c in _without_custom(fragment)):
             raise ValueError('empty delivery section')
@@ -715,7 +718,7 @@ def _story_lines(text, voice):
         if not line:
             continue
         character = 'narrator'
-        if line.startswith('[') and not re.match(r'\[(?:pause|whisper|shout|sad|happy|angry|question|calm)\b', line, re.I):
+        if line.startswith('[') and not re.match(r'\[(?:pause|whisper|shout|sad|happy|angry|question|calm|serious)\b', line, re.I):
             match = re.fullmatch(r'\[([a-z]+)\]\s*(.+)', line)
             if match is None or match[1] not in _CHARACTERS:
                 raise ValueError('expected [narrator], [budha], or [bachcha] and text')
@@ -813,10 +816,13 @@ def synthesize(text, *, voice=None, speed='normal', _pitch=None, _lines=True, pr
         speed = 'slow' if speed == 'normal' else speed
         _pitch = max(0, (50 if _pitch is None else _pitch) - 5)
         _whisper = False
+    if _whisper == 'serious':
+        _pitch = max(0, (50 if _pitch is None else _pitch) - 10)
+        _whisper = False
     text = apply_pronunciations(text, pronunciations)
     rate = _speed_value(speed)
     """Return WAV bytes without touching disk; invalid input fails before rendering."""
-    if _lines and isinstance(text, str) and any(line.lstrip().startswith('[') and not re.match(r'\[(?:pause|whisper|shout|sad|happy|angry|question|calm)\b', line.lstrip(), re.I) for line in text.splitlines()):
+    if _lines and isinstance(text, str) and any(line.lstrip().startswith('[') and not re.match(r'\[(?:pause|whisper|shout|sad|happy|angry|question|calm|serious)\b', line.lstrip(), re.I) for line in text.splitlines()):
         return _story(text, voice, speed)
     text = expand_numbers(text, voice)
     if _WHISPER_TAG.search(text):
@@ -1083,7 +1089,7 @@ def _chapters(text, voice):
         if current is None:
             raise ValueError('text before first chapter label')
         character = 'narrator'
-        if line.startswith('[') and not re.match(r'\[(?:pause|whisper|shout|sad|happy|angry|question|calm)\b', line, re.I):
+        if line.startswith('[') and not re.match(r'\[(?:pause|whisper|shout|sad|happy|angry|question|calm|serious)\b', line, re.I):
             tag = re.fullmatch(r'\[([a-z]+)\]\s*(.+)', line)
             if tag is None or tag[1] not in _CHARACTERS:
                 raise ValueError('expected character label and text')
@@ -1094,17 +1100,17 @@ def _chapters(text, voice):
         quiet = False
         _whisper_parts(line)
         _custom_parts(line)  # keep labels atomic across chapter chunks
-        for word in re.findall(r'\[(?:whisper|shout|sad|happy|angry|question|calm)\]|\[pause\b[^\]]*\]|\S+', line):
+        for word in re.findall(r'\[(?:whisper|shout|sad|happy|angry|question|calm|serious)\]|\[pause\b[^\]]*\]|\S+', line):
             if len(word) > 800:
                 raise ValueError('chapter word exceeds 800 characters')
-            if word in ('[whisper]', '[shout]', '[sad]', '[happy]', '[angry]', '[question]', '[calm]'):
-                if chunk and chunk not in ('[whisper]', '[shout]', '[sad]', '[happy]', '[angry]', '[question]', '[calm]'):
+            if word in ('[whisper]', '[shout]', '[sad]', '[happy]', '[angry]', '[question]', '[calm]', '[serious]'):
+                if chunk and chunk not in ('[whisper]', '[shout]', '[sad]', '[happy]', '[angry]', '[question]', '[calm]', '[serious]'):
                     expanded = expand_numbers(chunk, voice)
                     tokenize(expanded)
                     chapters[current].append((character, expanded))
                 chunk, quiet = word, word
                 continue
-            if chunk and chunk not in ('[whisper]', '[shout]', '[sad]', '[happy]', '[angry]', '[question]', '[calm]') and len(chunk) + len(word) + 1 > 800:
+            if chunk and chunk not in ('[whisper]', '[shout]', '[sad]', '[happy]', '[angry]', '[question]', '[calm]', '[serious]') and len(chunk) + len(word) + 1 > 800:
                 expanded = expand_numbers(chunk, voice)
                 tokenize(expanded)
                 chapters[current].append((character, expanded))
@@ -2230,7 +2236,40 @@ def _calm_selftest():
     assert all('[calm]' in line for _, line in _chapters('[chapter 1] [calm] ' + 'hello ' * 180, None)[1])
     print('vazir_voice v21: PASS (calm, reset, mocked speech, chapters, messy/failure)')
 
+
+def _serious_selftest():
+    from unittest.mock import patch
+    def pcm(data):
+        with wave.open(io.BytesIO(data), 'rb') as source:
+            return source.readframes(source.getnframes())
+    plain = synthesize('hello')
+    changed = synthesize('[serious] hello')
+    assert changed != plain
+    assert changed == synthesize('［SERIOUS］ HELLO')
+    assert tokenize('[serious] 15 spell: AB') == tokenize('fifteen spell: AB')
+    assert pcm(synthesize('[serious] hello\nhello')) == pcm(changed) + pcm(plain)
+    assert pcm(synthesize('[serious] hello [question] hello')) == pcm(changed) + pcm(synthesize('[question] hello'))
+    assert synthesize('[serious] hello', pronunciations={'hello': 'namaste'}) == synthesize('[serious] namaste')
+    with patch(__name__ + '._speech', return_value=plain) as speech:
+        synthesize('[serious] hello', voice='en')
+        assert speech.call_args.kwargs['whisper'] is False
+        assert speech.call_args.kwargs['pitch'] is not None
+    for bad in ('[serious]', '[serious', '[serious extra] hello', '[serious] ???',
+                '[serious] [pause 1]', '[serious] spell:', '[serious] 2026-12-',
+                '[whisper] [serious] hello', '*hello [serious] world*'):
+        with patch.object(subprocess, 'run') as run:
+            try:
+                synthesize(bad, voice='en')
+            except ValueError:
+                pass
+            else:
+                raise AssertionError('invalid serious: ' + bad)
+            run.assert_not_called()
+    assert all('[serious]' in line for _, line in _chapters('[chapter 1] [serious] ' + 'hello ' * 180, None)[1])
+    print('vazir_voice v22: PASS (serious, reset, mocked speech, chapters, messy/failure)')
+
 def selftest():
+    _serious_selftest()
     _calm_selftest()
     _question_selftest()
     _angry_selftest()
