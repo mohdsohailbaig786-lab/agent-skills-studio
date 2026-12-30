@@ -3,6 +3,10 @@
 Run: python3 skills/vazir/memory/vazir_memory.py --test
 Example: m = Memory('private-memory.json'); m.save('preferences', 'language', 'Hindi')
          m.recall('preferences', 'language'); m.forget('preferences', 'language')
+V14: between(start, end, category=None) returns detached recent-shaped live records
+whose saved UTC calendar date is within inclusive ISO YYYY-MM-DD bounds.
+Legacy unknown timestamps are excluded; reversed/invalid bounds raise ValueError.
+Example: m.between("2026-01-01", "2026-12-31", "tasks").
 V13: categories() lists all {category, count} live buckets, including empty ones,
 sorted by count descending then category name. Archives are excluded; normal
 expiry/pin rules and atomic cleanup apply. Returns detached data, adds no history.
@@ -643,6 +647,37 @@ class Memory:
         self._set_metadata(data, '_saved', category, key, now)
         self._write(data)
 
+    @staticmethod
+    def _day(value):
+        from datetime import date
+        if type(value) is not str:
+            raise ValueError('Expected ISO YYYY-MM-DD date')
+        try:
+            result = date.fromisoformat(value)
+        except ValueError as exc:
+            raise ValueError('Expected ISO YYYY-MM-DD date') from exc
+        if result.isoformat() != value:
+            raise ValueError('Expected ISO YYYY-MM-DD date')
+        return result
+
+    @staticmethod
+    def _utc_day(stamp):
+        from datetime import datetime, timezone
+        try:
+            return datetime.fromtimestamp(stamp, timezone.utc).date()
+        except (ValueError, OverflowError, OSError):
+            return None
+
+    def between(self, start, end, category=None):
+        """Inclusive UTC saved-date search, newest first; no history writes."""
+        start, end = self._day(start), self._day(end)
+        if start > end:
+            raise ValueError('Start must not follow end')
+        return [hit for hit in self.recent(MAX_RECORDS, category)
+                if hit['saved_at'] is not None
+                and (day := self._utc_day(hit['saved_at'])) is not None
+                and start <= day <= end]
+
     def recent(self, limit=5, category=None):
         """Return at most limit live records, newest save first; legacy time None."""
         if type(limit) is not int or limit < 0:
@@ -876,6 +911,30 @@ def selftest():
             directory = self.enterContext(tempfile.TemporaryDirectory())
             self.path = Path(directory) / 'memory.json'
             self.memory = Memory(self.path)
+
+        def test_v14_between(self):
+            m = self.memory
+            with patch.object(time, 'time', return_value=86400):
+                m.save('tasks', 'a', [1])
+            with patch.object(time, 'time', return_value=172799):
+                m.save('preferences', 'b', 2)
+            self.assertEqual(len(m.between('1970-01-02', '1970-01-02')), 2)
+            hits = m.between('1970-01-02', '1970-01-02', 'tasks')
+            hits[0]['value'].append(9)
+            self.assertEqual(m.recall('tasks', 'a'), [1])
+            self.assertEqual(m.between('2000-01-01', '2000-01-02'), [])
+            for bounds in [('x', '1970-01-02'), ('1970-01-03', '1970-01-02'),
+                           (None, '1970-01-02'), ('19700102', '1970-01-02')]:
+                with self.assertRaises(ValueError):
+                    m.between(*bounds)
+            with self.assertRaises(ValueError):
+                m.between('1970-01-01', '1970-01-02', 'bad')
+            before = self.path.read_bytes()
+            self.path.write_text('{', encoding='utf-8')
+            with self.assertRaises(ValueError):
+                m.between('1970-01-01', '1970-01-02')
+            self.assertEqual(self.path.read_text(), '{')
+            self.path.write_bytes(before)
 
         def test_v13_categories_empty_order_counts_and_detachment(self):
             m = self.memory
