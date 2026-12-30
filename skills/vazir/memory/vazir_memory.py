@@ -17,6 +17,11 @@ Example: m.tag_count("tasks") -> {"work": 2}. No history writes.
 V17: oldest(category=None) / newest(category=None) return one detached recent-shaped
 live record, or None when no dated record exists. Unknown legacy dates are excluded.
 Ties use category/key ascending; archives excluded. Example: m.oldest("tasks").
+V18: importance_range(minimum=1, maximum=5, category=None) returns detached
+{category, key, value, importance} live hits within inclusive scores 1..5.
+Pins rank first, then importance descending, category/key ascending. Legacy score
+is 1; archives excluded. Invalid/reversed bounds raise ValueError.
+Example: m.importance_range(4, 5, "tasks").
 V13: categories() lists all {category, count} live buckets, including empty ones,
 sorted by count descending then category name. Archives are excluded; normal
 expiry/pin rules and atomic cleanup apply. Returns detached data, adds no history.
@@ -727,6 +732,27 @@ class Memory:
                 if hit['saved_at'] is not None]
         return hits[0] if hits else None
 
+    def importance_range(self, minimum=1, maximum=5, category=None):
+        """Find live memories within inclusive importance bounds."""
+        _importance(minimum)
+        _importance(maximum)
+        if minimum > maximum:
+            raise ValueError('Minimum must not exceed maximum')
+        if category is not None:
+            self._category(category)
+        data = self._read()
+        hits = []
+        for cat in CATEGORIES if category is None else (category,):
+            for key, value in data[cat].items():
+                score = data.get('_importance', {}).get(cat, {}).get(key, 1)
+                if minimum <= score <= maximum:
+                    hits.append(dict(category=cat, key=key, value=value,
+                                     importance=score))
+        hits.sort(key=lambda hit: (
+            not data.get('_pinned', {}).get(hit['category'], {}).get(hit['key'], False),
+            -hit['importance'], hit['category'], hit['key']))
+        return _decode(_encode(hits))
+
     def recent(self, limit=5, category=None):
         """Return at most limit live records, newest save first; legacy time None."""
         if type(limit) is not int or limit < 0:
@@ -1060,6 +1086,32 @@ def selftest():
             self.path.write_text('{', encoding='utf-8')
             with self.assertRaises(ValueError):
                 m.oldest()
+
+        def test_v18_importance_range(self):
+            m = self.memory
+            self.assertEqual(m.importance_range(), [])
+            m.save('tasks', 'low', [1])
+            m.save('tasks', 'high', 2, importance=5)
+            m.save('preferences', 'mid', 3, importance=3)
+            m.pin('tasks', 'low')
+            self.assertEqual([h['key'] for h in m.importance_range()], ['low', 'high', 'mid'])
+            self.assertEqual([h['key'] for h in m.importance_range(3, 5)], ['high', 'mid'])
+            self.assertEqual(m.importance_range(5, 5, 'preferences'), [])
+            hit = m.importance_range(1, 1)[0]
+            hit['value'].append(9)
+            self.assertEqual(m.recall('tasks', 'low'), [1])
+            m.archive('tasks', 'high')
+            self.assertEqual(m.importance_range(4, 5), [])
+            before = self.path.read_bytes()
+            for bounds in [(0, 5), (1, 6), (True, 5), (3, 2), ('1', 5), (1.0, 5)]:
+                with self.assertRaises(ValueError):
+                    m.importance_range(*bounds)
+                self.assertEqual(self.path.read_bytes(), before)
+            with self.assertRaises(ValueError):
+                m.importance_range(category='bad')
+            self.path.write_text('{', encoding='utf-8')
+            with self.assertRaises(ValueError):
+                m.importance_range()
 
         def test_v13_categories_empty_order_counts_and_detachment(self):
             m = self.memory
