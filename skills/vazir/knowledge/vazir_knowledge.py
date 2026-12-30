@@ -1709,6 +1709,7 @@ def _v17_selftest():
 
 
 def selftest():
+    _v23_selftest()
     _v22_selftest()
     _v21_selftest()
     _v20_selftest()
@@ -2360,6 +2361,47 @@ def _v22_selftest():
             raise AssertionError('invalid cloze input')
 
 
+
+def study_plan(text=None, days=7, *, path=None):
+    """v23: distribute quiz and flashcard practice over days, without inference.
+
+    study_plan(text, days=7); CLI study-plan --text 'API: Interface' --days 3.
+    Returns [{day,quiz,flashcards}]; days positive int <=366. Empty source =>
+    daily empty lists. Source/errors follow quiz; offline stdlib only.
+    Up to 366 tasks of each kind occur once in round-robin order; no claim of optimal scheduling.
+    """
+    if type(days) is not int or not 1 <= days <= 366:
+        raise ValueError('days must be an integer in 1..366')
+    text, source = _document(text, path=path)
+    questions = quiz(text, 366)
+    cards = flashcards(text, 366)
+    for row in questions + cards:
+        row['citation'] = row['citation'].replace('<text>:', source + ':', 1)
+    return [{'day': d + 1, 'quiz': questions[d::days], 'flashcards': cards[d::days]} for d in range(days)]
+
+
+def _v23_selftest():
+    sample = 'API: Application interface\nWater supports life.\nPlants grow tall.'
+    plan = study_plan(sample, 2)
+    assert [p['day'] for p in plan] == [1, 2]
+    assert sum(len(p['quiz']) for p in plan) == len(quiz(sample))
+    assert sum(len(p['flashcards']) for p in plan) == len(flashcards(sample))
+    assert study_plan('', 1) == [{'day':1, 'quiz':[], 'flashcards':[]}]
+    assert study_plan('unfinished draft', 2)[0]['quiz']
+    assert study_plan('\ufeffAPI: Interface\r\n', 1)[0]['flashcards']
+    for days in (0, True, -1, 367, '2'):
+        try:
+            study_plan(sample, days)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('invalid study days')
+    with tempfile.TemporaryDirectory() as temp:
+        note = Path(temp) / 'note.md'
+        note.write_text(sample, encoding='utf-8')
+        assert all(r['citation'].startswith('note.md:') for p in study_plan(path=note, days=2) for r in p['quiz'] + p['flashcards'])
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--test', action='store_true')
@@ -2469,6 +2511,11 @@ def main():
     ext_source.add_argument('--text')
     ext_source.add_argument('--path')
     ext.add_argument('--limit', type=int, default=5)
+    ext = commands.add_parser('study-plan')
+    ext_source = ext.add_mutually_exclusive_group(required=True)
+    ext_source.add_argument('--text')
+    ext_source.add_argument('--path')
+    ext.add_argument('--days', type=int, default=7)
     args = parser.parse_args()
     if args.test:
         selftest()
@@ -2502,6 +2549,12 @@ def main():
         except (OSError, ValueError) as error:
             parser.error(str(error))
         print(json.dumps({'fill_blanks': result}, ensure_ascii=True))
+    elif args.command == 'study-plan':
+        try:
+            result = study_plan(args.text, path=args.path, days=args.days)
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
+        print(json.dumps({'study_plan': result}, ensure_ascii=True))
     elif args.command == 'entities':
         try:
             result = entities(args.text, args.limit, path=args.path)
