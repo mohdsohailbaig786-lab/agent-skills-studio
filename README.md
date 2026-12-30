@@ -1,5 +1,6 @@
 # Agent Skills Studio
 
+![Vazir v1.0.0 release banner](assets/vazir-banner.svg)
 ## Vazir — AI agent ka maha-mantri
 
 **Vazir** AI agent ka maha-mantri hai: studio ke **18 modules/hisson** ka ek nizaam — neeche 16 code modules ke saath docs aur community files ke do hisse shamil hain. Har hissa apni zimmedari sambhalta hai; planner ka plan ya dimaag ka mashwara apne aap kaam execute karne ki ijazat nahin hai.
