@@ -1709,6 +1709,7 @@ def _v17_selftest():
 
 
 def selftest():
+    _v22_selftest()
     _v21_selftest()
     _v20_selftest()
     _v19_selftest()
@@ -2330,6 +2331,35 @@ def _v21_selftest():
             raise AssertionError('invalid true/false input')
 
 
+
+def fill_blanks(text=None, limit=5, *, path=None):
+    """v22: cited cloze rows {question,answer,citation}; uses quiz's policy.
+
+    fill_blanks(text, limit=5); CLI fill-blanks --text 'Water supports life.'.
+    One whole keyword blank per sentence, answer kept separate. Existing blanks,
+    code fences and no-context rows skipped. Incomplete tails retained.
+    Empty => []; invalid => ValueError, I/O => OSError. Offline stdlib only.
+    """
+    return quiz(text, limit, path=path)
+
+
+def _v22_selftest():
+    sample = 'Water supports life. Water fills lakes.'
+    assert fill_blanks(sample) == quiz(sample)
+    row = fill_blanks('unfinished draft')[0]
+    assert row['question'].replace('____', row['answer']) == 'unfinished draft'
+    assert fill_blanks('\ufeffWater supports life.\r\nWater supports life.') == fill_blanks('Water supports life.')
+    assert fill_blanks('') == []
+    assert fill_blanks('Water ____ flows.') == []
+    for text, limit in ((None, 5), ('Water flows.', True), ('Water flows.', -1)):
+        try:
+            fill_blanks(text, limit)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('invalid cloze input')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--test', action='store_true')
@@ -2434,6 +2464,11 @@ def main():
     ext_source.add_argument('--text')
     ext_source.add_argument('--path')
     ext.add_argument('--limit', type=int, default=5)
+    ext = commands.add_parser('fill-blanks')
+    ext_source = ext.add_mutually_exclusive_group(required=True)
+    ext_source.add_argument('--text')
+    ext_source.add_argument('--path')
+    ext.add_argument('--limit', type=int, default=5)
     args = parser.parse_args()
     if args.test:
         selftest()
@@ -2461,6 +2496,12 @@ def main():
         except (OSError, ValueError) as error:
             parser.error(str(error))
         print(json.dumps({'true_false_quiz': result}, ensure_ascii=True))
+    elif args.command == 'fill-blanks':
+        try:
+            result = fill_blanks(args.text, path=args.path, limit=args.limit)
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
+        print(json.dumps({'fill_blanks': result}, ensure_ascii=True))
     elif args.command == 'entities':
         try:
             result = entities(args.text, args.limit, path=args.path)
