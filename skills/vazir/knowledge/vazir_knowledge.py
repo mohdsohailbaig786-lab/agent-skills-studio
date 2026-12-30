@@ -1,6 +1,9 @@
 """Index and search local UTF-8 text offline, with line-level citations.
 
 Usage:
+v17: entities(text, limit=50, path=None); CLI entities --text "Ada Lovelace in Delhi".
+Returns [{text,type,citation}]. Heuristic multilingual candidates; see entities().
+Empty => []; invalid => ValueError, I/O => OSError. Offline stdlib; --test.
 v16 API: flashcards(text, limit=5) or flashcards(path="notes.md")
 python3 vazir_knowledge.py flashcards --text "API: Application interface"
 Returns [{term, definition, citation}] (CLI: {"flashcards": rows}). Explicit
@@ -1623,7 +1626,90 @@ def _outline_selftest():
         assert subprocess.run(cmd + ['--path', str(bad)], capture_output=True).returncode != 0
 
 
+
+def _document(text=None, *, path=None):
+    """Validated Unicode input; shared limits match keywords()."""
+    keywords(text, path=path)
+    if path is not None:
+        with Path(path).open('rb') as stream:
+            data = stream.read(MAX_BYTES + 1)
+        if len(data) > MAX_BYTES:
+            raise ValueError('document exceeds MAX_BYTES')
+        text = data.decode('utf-8-sig')
+    return text.removeprefix('\ufeff'), Path(path).name if path is not None else '<text>'
+
+
+def entities(text=None, limit=50, *, path=None):
+    """v17: cited lexical name/place/date candidates, not statistical NER.
+
+    English capitalized multiword names or honorific names in English/Hindi/
+    Urdu; a small multilingual place gazetteer; numeric and month dates.
+    Unknown unmarked Hindi/Urdu names may be missed. No inferred identity.
+    """
+    if type(limit) is not int or limit < 1:
+        raise ValueError('limit must be a positive integer')
+    text, source = _document(text, path=path)
+    places = ('New Delhi', 'Delhi', 'Mumbai', 'London', 'Paris', 'Hyderabad',
+              'दिल्ली', 'नई दिल्ली', 'मुंबई', 'हैदराबाद', 'लंदन',
+              'دہلی', 'نئی دہلی', 'ممبئی', 'حیدرآباد', 'لندن')
+    months = ('January|February|March|April|May|June|July|August|September|October|November|December|'
+              'जनवरी|फरवरी|मार्च|अप्रैल|मई|जून|जुलाई|अगस्त|सितंबर|अक्टूबर|नवंबर|दिसंबर|'
+              'جنوری|فروری|مارچ|اپریل|مئی|جون|جولائی|اگست|ستمبر|اکتوبر|نومبر|دسمبر')
+    patterns = [('date', r'(?<!\w)\d{4}[-/]\d{1,2}[-/]\d{1,2}(?!\w)|(?<!\w)\d{1,2}\s+(?:' + months + r')\s+\d{4}(?!\w)'),
+                ('place', r'(?<!\w)(?:' + '|'.join(map(re.escape, sorted(places, key=len, reverse=True))) + r')(?!\w)'),
+                ('name', r'(?<!\w)(?:(?:Mr\.?|Ms\.?|Dr\.?|श्री|श्रीमती|डॉ\.?|جناب|محترمہ|ڈاکٹر)\s+[^\W\d_][\w\u0900-\u097f]*(?:\s+[^\W\d_][\w\u0900-\u097f]*)?|[A-Z][a-z]+(?:[ \t]+[A-Z][a-z]+)+)')]
+    rows, seen, fence = [], set(), None
+    for number, line in enumerate(text.splitlines(), 1):
+        marker = re.match(r'^\s*(' + chr(96) + r'{3,}|~{3,})(.*)$', line)
+        if fence:
+            if marker and marker[1][0] == fence[0] and len(marker[1]) >= len(fence) and not marker[2].strip():
+                fence = None
+            continue
+        if marker:
+            fence = marker[1]
+            continue
+        found, occupied = [], []
+        for kind, pattern in patterns:
+            for hit in re.finditer(pattern, line):
+                if any(hit.start() < end and hit.end() > start for start, end in occupied):
+                    continue
+                occupied.append(hit.span())
+                found.append((hit.start(), kind, hit.group()))
+        for _, kind, value in sorted(found):
+            key = (kind, value.casefold(), number)
+            if key not in seen:
+                seen.add(key)
+                rows.append({'text': value, 'type': kind,
+                             'citation': Passage(source, number, number, '').citation()})
+                if len(rows) == limit:
+                    return rows
+    return rows
+
+
+def _v17_selftest():
+    rows = entities('Ada Lovelace visited Delhi on 2026-12-30.\nश्री राम दिल्ली १ जनवरी २०२६\nجناب علی لندن ۲ جنوری ۲۰۲۶', 50)
+    assert {'name', 'place', 'date'} <= {r['type'] for r in rows}
+    assert any(r['text'] == 'दिल्ली' and r['citation'] == '<text>:2' for r in rows)
+    assert any(r['text'] == 'لندن' and r['citation'] == '<text>:3' for r in rows)
+    assert entities('') == []
+    assert entities('~~~\nDelhi\n~~~\n\nDelhi')[0]['citation'] == '<text>:5'
+    assert entities('unfinished Delhi')[0]['text'] == 'Delhi'
+    assert len(entities('Delhi London', 1)) == 1
+    for args in ({'text': 3}, {'text': 'Delhi', 'limit': 0}, {'text': 'x', 'path': 'x.md'}, {'text': None}):
+        try:
+            entities(**args)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('entities accepted invalid input')
+    with tempfile.TemporaryDirectory() as temp:
+        p = Path(temp) / 'note.md'
+        p.write_text('Delhi', encoding='utf-8')
+        assert entities(path=p)[0]['citation'] == 'note.md:1'
+
+
 def selftest():
+    _v17_selftest()
     _flashcards_selftest()
     _quiz_selftest()
     _bullets_selftest()
@@ -2148,9 +2234,20 @@ def main():
     heading_source = headings.add_mutually_exclusive_group(required=True)
     heading_source.add_argument('--text')
     heading_source.add_argument('--path')
+    new = commands.add_parser('entities')
+    inp = new.add_mutually_exclusive_group(required=True)
+    inp.add_argument('--text')
+    inp.add_argument('--path')
+    new.add_argument('--limit', type=int, default=5)
     args = parser.parse_args()
     if args.test:
         selftest()
+    elif args.command == 'entities':
+        try:
+            result = entities(args.text, args.limit, path=args.path)
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
+        print(json.dumps({'entities': result}, ensure_ascii=True))
     elif args.command == 'flashcards':
         try:
             result = flashcards(args.text, args.limit, path=args.path)
