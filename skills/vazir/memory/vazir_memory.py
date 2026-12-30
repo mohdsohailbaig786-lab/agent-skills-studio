@@ -14,6 +14,9 @@ Unlike save, edit never deduplicates or creates a key. Example: m.edit("tasks", 
 V16: tag_count(category=None) returns sorted normalized tag -> live record counts.
 Archives are excluded, pins/expiry match recall; bad categories raise ValueError.
 Example: m.tag_count("tasks") -> {"work": 2}. No history writes.
+V17: oldest(category=None) / newest(category=None) return one detached recent-shaped
+live record, or None when no dated record exists. Unknown legacy dates are excluded.
+Ties use category/key ascending; archives excluded. Example: m.oldest("tasks").
 V13: categories() lists all {category, count} live buckets, including empty ones,
 sorted by count descending then category name. Archives are excluded; normal
 expiry/pin rules and atomic cleanup apply. Returns detached data, adds no history.
@@ -711,6 +714,19 @@ class Memory:
                     result[tag] = result.get(tag, 0) + 1
         return dict(sorted(result.items()))
 
+    def oldest(self, category=None):
+        """Return the oldest dated live record or None; stable lexical ties."""
+        hits = [hit for hit in self.recent(MAX_RECORDS, category)
+                if hit['saved_at'] is not None]
+        return min(hits, key=lambda hit: (hit['saved_at'], hit['category'],
+                                         hit['key']), default=None)
+
+    def newest(self, category=None):
+        """Return the newest dated live record or None; stable lexical ties."""
+        hits = [hit for hit in self.recent(MAX_RECORDS, category)
+                if hit['saved_at'] is not None]
+        return hits[0] if hits else None
+
     def recent(self, limit=5, category=None):
         """Return at most limit live records, newest save first; legacy time None."""
         if type(limit) is not int or limit < 0:
@@ -1014,6 +1030,36 @@ def selftest():
             with self.assertRaises(ValueError):
                 m.tag_count()
             self.assertEqual(self.path.read_text(), '{')
+
+        def test_v17_extremes(self):
+            m = self.memory
+            self.assertIsNone(m.oldest())
+            self.assertIsNone(m.newest())
+            with patch.object(time, 'time', return_value=100):
+                m.save('tasks', 'z', [1])
+                m.save('tasks', 'a', 2)
+            with patch.object(time, 'time', return_value=200):
+                m.save('preferences', 'b', 3)
+            self.assertEqual(m.oldest()['key'], 'a')
+            self.assertEqual(m.newest()['key'], 'b')
+            self.assertEqual(m.newest('tasks')['key'], 'a')
+            m.archive('preferences', 'b')
+            self.assertEqual(m.newest()['key'], 'a')
+            m.edit('tasks', 'a', [9])
+            result = m.oldest()
+            result['value'].append(10)
+            self.assertEqual(m.recall('tasks', 'a'), [9])
+            data = json.loads(m.export_json())
+            data.pop('_saved', None)
+            m.import_json(json.dumps(data))
+            self.assertIsNone(m.oldest())
+            self.assertIsNone(m.newest())
+            for method in (m.oldest, m.newest):
+                with self.assertRaises(ValueError):
+                    method('bad')
+            self.path.write_text('{', encoding='utf-8')
+            with self.assertRaises(ValueError):
+                m.oldest()
 
         def test_v13_categories_empty_order_counts_and_detachment(self):
             m = self.memory
