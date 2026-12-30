@@ -12,6 +12,8 @@ V21 readability(text)/CLI readability TEXT returns heuristic ease (0..100), labe
 
 V22 tokenize(text)/CLI tokenize TEXT returns Unicode word tokens for Roman Urdu, retaining case, digits, combining marks and internal apostrophes. Empty -> []; invalid types raise TypeError. Opt-in, offline, and separate from legacy tokens().
 
+V23 normalize_spelling(text)/CLI normalize-spelling TEXT canonicalizes explicit Roman Urdu chat variants (aa/a, h/he, hy/hai, nhi/nahi). Returns a string, retaining layout/case; empty unchanged, invalid types TypeError. Lossy opt-in allowlist, not autocorrect; offline.
+
 Examples:
   python3 vazir_language.py analyze "Kal موسم kaisa hai?"
   python3 vazir_language.py search "mausam" "आज का मौसम" "آج کا موسم"
@@ -243,6 +245,39 @@ def tokenize(text):
     if word:
         result.append(''.join(word))
     return result
+
+
+def normalize_spelling(text):
+    """Normalize a small, explicit Roman Urdu spelling allowlist.
+
+    normalize_spelling('aa h nhi') -> 'a he nahi'. Full map: aa->a,
+    h->he, hy/hey->hai, nhi->nahi, acha/accha->achha. Lowercase,
+    titlecase and uppercase are retained; mixed-case replacements lowercase.
+    Unknown tokens, Urdu/Hindi script, punctuation and whitespace stay intact.
+    Apostrophe-adjacent tokens and tokens with combining marks are left alone.
+    Whole tokens only: aap, khabar are never shortened by substring rules.
+    Ambiguous aa/h/hey may have other meanings: this is deliberately lossy,
+    opt-in chat normalization, not general spell checking or translation.
+    Empty -> ''; non-str -> TypeError. Offline; no existing API calls it.
+    """
+    if not isinstance(text, str):
+        raise TypeError('text must be a string')
+    mapping = {'aa': 'a', 'h': 'he', 'hy': 'hai', 'hey': 'hai',
+               'nhi': 'nahi', 'acha': 'achha', 'accha': 'achha'}
+    def replace(match):
+        start, end = match.span()
+        if ((start and ud.category(text[start - 1])[0] == 'M') or
+                (end < len(text) and ud.category(text[end])[0] == 'M')):
+            return match.group()
+        word = match.group()
+        value = mapping[word.casefold()]
+        if word.isupper():
+            return value.upper()
+        if word.istitle():
+            return value.title()
+        return value
+    return re.sub(r"(?<![\w'’])(?:aa|h|hy|hey|nhi|acha|accha)(?![\w'’])",
+                  replace, text, flags=re.IGNORECASE)
 
 
 def title(text):
@@ -1021,6 +1056,39 @@ def search(query, documents):
 
 
 def selftest():
+    assert normalize_spelling('aa h nhi acha') == 'a he nahi achha'
+    assert normalize_spelling('  AA\t Hy!\n accha') == '  A\t Hai!\n achha'
+    assert normalize_spelling('a he hai nahi achha') == 'a he hai nahi achha'
+    assert normalize_spelling('aap khabar hmmm') == 'aap khabar hmmm'
+    assert normalize_spelling('سلام है') == 'سلام है'
+    assert normalize_spelling('h\u0301') == 'h\u0301'
+    assert normalize_spelling("h's") == "h's"
+    assert normalize_spelling('adhura h...') == 'adhura he...'
+    assert normalize_spelling('') == ''
+    sample = 'aa H hy NHI accha'
+    assert normalize_spelling(normalize_spelling(sample)) == normalize_spelling(sample)
+    for bad in (None, 1, True, b'text', [], {}):
+        try:
+            normalize_spelling(bad)
+        except TypeError:
+            pass
+        else:
+            raise AssertionError('v23 invalid input accepted')
+    import contextlib
+    import io
+    for sample in ('', 'Aaj ka din acha hai?'):
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            main(['normalize-spelling', sample])
+        assert json.loads(output.getvalue()) == normalize_spelling(sample)
+    with contextlib.redirect_stderr(io.StringIO()):
+        try:
+            main(['normalize-spelling'])
+        except SystemExit as exc:
+            assert exc.code != 0
+        else:
+            raise AssertionError('missing CLI input accepted')
+
     assert tokenize('Aap kaise hain?') == ['Aap', 'kaise', 'hain']
     assert tokenize("  'Salam'\t aap-ka\n don't 🙂 ۱۲۳") == ['Salam', 'aap', 'ka', "don't", '۱۲۳']
     assert tokenize('آپ کیسے ہیں؟') == ['آپ', 'کیسے', 'ہیں']
@@ -1728,14 +1796,14 @@ def selftest():
             main(args)
         assert json.loads(output.getvalue()) == expected
     assert analyze('achha')['sentiment'] == 'positive'
-    print('Vazir language v22 selftests PASS')
+    print('Vazir language v23 selftests PASS')
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--test', action='store_true')
     sub = parser.add_subparsers(dest='command')
-    for name in ('analyze', 'romanize', 'transliterate', 'intent', 'sentiment', 'detect-language', 'redact', 'tone-check', 'fix-typos', 'simplify', 'shorten', 'expand', 'word-frequency', 'stem', 'ngrams', 'title', 'sentences', 'readability', 'tokenize'):
+    for name in ('analyze', 'romanize', 'transliterate', 'intent', 'sentiment', 'detect-language', 'redact', 'tone-check', 'fix-typos', 'simplify', 'shorten', 'expand', 'word-frequency', 'stem', 'ngrams', 'title', 'sentences', 'readability', 'tokenize', 'normalize-spelling'):
         sub.add_parser(name).add_argument('text')
     fill = sub.add_parser('fill-template')
     fill.add_argument('template')
@@ -1776,6 +1844,8 @@ def main(argv=None):
         result = readability(args.text)
     elif args.command == 'tokenize':
         result = tokenize(args.text)
+    elif args.command == 'normalize-spelling':
+        result = normalize_spelling(args.text)
     elif args.command == 'title':
         result = title(args.text)
     elif args.command == 'expand':
