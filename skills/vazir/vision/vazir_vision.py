@@ -1,4 +1,4 @@
-"""Vazir Vision v14: offline OCR for a single scanned page or image.
+"""Vazir Vision v15: offline OCR for a single scanned page or image.
 
 
 
@@ -11,6 +11,9 @@ Use --no-cleanup to skip tonal cleanup (geometry still runs); severe blur cannot
 Before cleanup/OCR, low Laplacian variance adds a blur/low-detail warning.
 OCR still runs; sharp images get no extra warning. This heuristic is not a
 focus guarantee: blank pages also warn; tiny (<3x3) images are not scored.
+Optional --binarize applies a global Otsu threshold after normal cleanup;
+use it only when needed, since faint ink can disappear. --no-cleanup skips
+normal tonal cleanup but does not cancel an explicit --binarize request.
 Tests: python3 vazir_vision.py --test (standard library only).
 Input: local PNG, JPEG or single-frame TIFF; max 20 MiB and 16 MP.
 Output: JSON with dimensions, text, lines, word boxes and confidence, plus
@@ -274,7 +277,7 @@ def auto_crop(gray):
     return gray.crop(box)
 
 
-def prepare(path, *, cleanup=True, warnings=None, lang='eng'):
+def prepare(path, *, cleanup=True, warnings=None, lang='eng', binarize=False):
     """Read and normalize a bounded image without writing temporary files."""
     try:
         from PIL import Image, ImageOps
@@ -303,6 +306,8 @@ def prepare(path, *, cleanup=True, warnings=None, lang='eng'):
             gray = straighten(gray)
             if cleanup:
                 gray = clean_photo(gray)
+            if binarize:
+                gray = binarize_photo(gray)
             gray.save(output, format='PNG')
             png = orient_photo(output.getvalue(), gray.size, lang, warnings)
             # Real PNG dimensions follow the selected orientation; mocked fixtures retain size.
@@ -459,6 +464,32 @@ def orient_photo(png, size, lang, warnings=None):
     return best
 
 
+def otsu_threshold(histogram):
+    """Global between-class variance threshold, None for empty/flat pages."""
+    if len(histogram) != 256 or any(not isinstance(n, int) or n < 0 for n in histogram):
+        raise ValueError('Expected 256 nonnegative histogram counts')
+    total = sum(histogram)
+    weighted = sum(i*n for i, n in enumerate(histogram))
+    count = partial = 0
+    best, threshold = 0.0, None
+    for i, n in enumerate(histogram):
+        count += n
+        partial += i*n
+        if count == 0 or count == total:
+            continue
+        variance = count*(total-count)*(partial/count - (weighted-partial)/(total-count))**2
+        if variance > best:
+            best, threshold = variance, i
+    return threshold
+
+
+def binarize_photo(gray):
+    """Opt-in Otsu black/white image; global thresholds can lose faint text."""
+    threshold = otsu_threshold(gray.histogram())
+    return gray if threshold is None else gray.point(
+        [0 if value <= threshold else 255 for value in range(256)])
+
+
 def handwriting_warning(result):
     """Advisory only: low-confidence multiword OCR may be handwriting/noise."""
     score, words, letters = orientation_score(result)
@@ -468,14 +499,15 @@ def handwriting_warning(result):
     return None
 
 
-def analyze(path, lang='eng', *, cleanup=True):
+def analyze(path, lang='eng', *, cleanup=True, binarize=False):
     """Recognize a local page using a bounded, shell-free subprocess."""
     if not re.fullmatch(r'[a-zA-Z0-9_]{1,24}(?:\+[a-zA-Z0-9_]{1,24}){0,3}', lang):
         raise VisionError('Invalid OCR language code')
     aliases = {'hi': 'hin', 'ur': 'urd'}
     lang = '+'.join(aliases.get(code.lower(), code) for code in lang.split('+'))
     warnings = []
-    png, size = prepare(path, cleanup=cleanup, warnings=warnings, lang=lang)
+    png, size = prepare(path, cleanup=cleanup, warnings=warnings, lang=lang,
+                        **({'binarize': True} if binarize else {}))
     result = recognize(png, size, lang)
     advice = handwriting_warning(result)
     if advice:
@@ -626,6 +658,15 @@ def selftest():
         pass
     else:
         raise AssertionError('Expected histogram failure')
+    assert otsu_threshold(histogram((20, 50), (220, 50))) == 20
+    assert otsu_threshold(histogram((200, 100))) is None
+    assert otsu_threshold([0] * 256) is None
+    try:
+        otsu_threshold([-1] + [0]*255)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError('Expected binarize histogram failure')
     filters = SimpleNamespace(UnsharpMask=MagicMock(return_value='sharpen'))
     ops = SimpleNamespace(autocontrast=MagicMock())
     with patch.dict(sys.modules, {'PIL': SimpleNamespace(
@@ -865,6 +906,7 @@ def main():
     parser.add_argument('--lang', default='eng')
     parser.add_argument('--no-cleanup', action='store_true',
                         help='use baseline grayscale without contrast or sharpening')
+    parser.add_argument('--binarize', action='store_true', help='Opt-in Otsu black/white OCR')
     parser.add_argument('--test', action='store_true')
     args = parser.parse_args()
     if args.test:
@@ -873,7 +915,8 @@ def main():
     if not args.image:
         parser.error('image is required unless --test is used')
     try:
-        print(json.dumps(analyze(args.image, args.lang, cleanup=not args.no_cleanup)))
+        print(json.dumps(analyze(args.image, args.lang, cleanup=not args.no_cleanup,
+                                         binarize=args.binarize)))
         return 0
     except VisionError as exc:
         print(json.dumps({'error': str(exc)}), file=sys.stderr)
