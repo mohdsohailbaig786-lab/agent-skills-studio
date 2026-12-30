@@ -445,6 +445,57 @@ class PlannerQueue:
         """Return detached note text for any known task, even after completion."""
         return self._notes.get(self._note_key(task_id), [])[:]
 
+    def calendar_export(self):
+        """Return RFC 5545 .ics text for unfinished tasks with due dates.
+
+        Example: Path("agenda.ics").write_bytes(q.calendar_export().encode("utf-8"))
+        Each deadline becomes an all-day VEVENT (not a promised time block).
+        Undated/completed tasks are omitted; notes become DESCRIPTION. Stable
+        ID-based UIDs and a fixed epoch DTSTAMP make exports deterministic.
+        Escapes text, folds UTF-8 lines to 75 octets and uses CRLF. No disk or
+        network side effects. Unsupported end-date overflow raises ValueError.
+        """
+        def escape(text):
+            return (text.replace("\\", "\\\\").replace("\r\n", "\n")
+                    .replace("\r", "\n").replace("\n", "\\n")
+                    .replace(";", "\\;").replace(",", "\\,"))
+
+        def fold(text):
+            lines, line, size = [], "", 0
+            for char in text:
+                width = len(char.encode("utf-8"))
+                if size + width > 75:
+                    lines.append(line)
+                    line, size = " ", 1
+                line += char
+                size += width
+            return "\r\n".join(lines + [line])
+
+        lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Vazir//Planner//EN",
+                 "CALSCALE:GREGORIAN"]
+        rows = ([self._active] if self._active is not None else []) + self._pending
+        for task in rows:
+            if "due_date" not in task:
+                continue
+            due = date.fromisoformat(task["due_date"])
+            try:
+                end = due + timedelta(days=1)
+            except OverflowError as exc:
+                raise ValueError("calendar end date exceeds supported dates") from exc
+            lines.extend(["BEGIN:VEVENT", "UID:" + task["id"].encode("utf-8").hex() + "@vazir.local",
+                          "DTSTAMP:19700101T000000Z",
+                          "DTSTART;VALUE=DATE:" + due.isoformat().replace("-", ""),
+                          "DTEND;VALUE=DATE:" + end.isoformat().replace("-", ""),
+                          "SUMMARY:" + escape(task["title"])])
+            notes = self.notes(task["id"])
+            if notes:
+                lines.append("DESCRIPTION:" + escape("\n".join(notes)))
+            lines.append("END:VEVENT")
+        lines.append("END:VCALENDAR")
+        return "\r\n".join(fold(line) for line in lines) + "\r\n"
+
+    export_calendar = calendar_export
+
     def workload(self, members=None, overload_threshold=2):
         """Return advisory unfinished-task counts without changing assignments.
 
@@ -708,6 +759,29 @@ def selftest():
                 q.add_note("step-1", "too late")
             self.assertEqual(len(q.notes("step-1")), 1)
             self.assertEqual(q.assign()["id"], "step-2")
+
+        def test_calendar_export(self):
+            q = PlannerQueue("G", [{"id": "x", "title": "A, B; C\\D\nInjected: no " + "اردو" * 40,
+                                     "due_date": "2026-12-31"},
+                                    {"id": "undated", "title": "Undated"}])
+            q.add_note("x", " First; note\nsecond, line ")
+            before = q.progress()
+            text = q.calendar_export()
+            unfolded = text.replace("\r\n ", "")
+            self.assertIn("DTEND;VALUE=DATE:20270101\r\n", text)
+            self.assertIn("SUMMARY:A\\, B\\; C\\\\D\\nInjected: no ", unfolded)
+            self.assertIn("DESCRIPTION:First\\; note\\nsecond\\, line", unfolded)
+            self.assertEqual(text.count("BEGIN:VEVENT"), 1)
+            self.assertEqual(text, q.export_calendar())
+            self.assertTrue(text.endswith("END:VCALENDAR\r\n"))
+            self.assertTrue(all(len(line.encode("utf-8")) <= 75 for line in text.split("\r\n")))
+            self.assertEqual(q.progress(), before)
+            q.assign(); q.complete("x")
+            self.assertNotIn("BEGIN:VEVENT", q.calendar_export())
+            self.assertNotIn("BEGIN:VEVENT", PlannerQueue("G").calendar_export())
+            bad = PlannerQueue("G", [{"id": "a", "title": "A", "due_date": "9999-12-31"}])
+            with self.assertRaises(ValueError):
+                bad.calendar_export()
 
         def test_estimate_normal(self):
             self.assertEqual(estimate("Draft"), 5)
