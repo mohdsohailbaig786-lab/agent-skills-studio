@@ -146,6 +146,34 @@ def split(task, parts=3):
     return result
 
 
+def priority(tasks, today=None):
+    """Return detached advisory ranks (1 first), never change plan priorities.
+
+    Earlier deadlines win (undated last); equal deadlines favor larger rough
+    estimates, then input order. Overdue work comes first. Dependency readiness
+    is deliberately unchanged: use queue.assign() for executable work.
+    tasks is a list/tuple of structured tasks; malformed graphs/text/dates fail
+    with ValueError. Optional description is used by estimate().
+    """
+    if today is not None:
+        _date(today, "today")
+    if not isinstance(tasks, (list, tuple)):
+        raise ValueError("tasks must be a list or tuple")
+    validated = plan("Priority ranking", tasks)["tasks"]
+    by_id = {task["id"]: task for task in validated}
+    rows = []
+    for task in tasks:
+        row = deepcopy(task)
+        row.update(by_id[task["id"].strip()])
+        row["estimated_minutes"] = estimate(task)
+        rows.append(row)
+    rows.sort(key=lambda row: (row.get("due_date", "9999-12-31"),
+                               -row["estimated_minutes"]))
+    for rank, row in enumerate(rows, 1):
+        row["rank"] = rank
+    return rows
+
+
 def plan(goal, tasks=None):
     """Order prerequisite-ready tasks by descending priority, then input order."""
     if not isinstance(goal, str) or not goal.strip():
@@ -346,6 +374,24 @@ class PlannerQueue:
 def selftest():
     """Run the offline planner tests and fail if any assertion fails."""
     class PlannerTests(unittest.TestCase):
+        def test_priority_ranking(self):
+            tasks = [{"id": " a ", "title": "Tiny", "due_date": " 2026-12-30 "},
+                     {"id": "b", "title": "Large", "description": "x" * 241,
+                      "due_date": "2026-12-30"},
+                     {"id": "c", "title": "Late", "due_date": "2026-12-29"}]
+            before = deepcopy(tasks)
+            rows = priority(tasks, " 2026-12-30 ")
+            self.assertEqual([r["id"] for r in rows], ["c", "b", "a"])
+            self.assertEqual([r["rank"] for r in rows], [1, 2, 3])
+            self.assertEqual(tasks, before)
+            rows[0]["title"] = "Changed"
+            self.assertEqual(priority([], "2026-12-30"), [])
+            for bad in (None, "tasks", [{}], [{"id": "a", "title": "A", "description": 3}]):
+                with self.subTest(bad=bad), self.assertRaises(ValueError):
+                    priority(bad)
+            with self.assertRaises(ValueError):
+                priority([], "not a date")
+
         def test_estimate_normal(self):
             self.assertEqual(estimate("Draft"), 5)
             self.assertEqual(estimate({"title": "Release", "description":
