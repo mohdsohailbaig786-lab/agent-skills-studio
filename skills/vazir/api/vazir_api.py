@@ -77,6 +77,86 @@ def _reject_constant(value):
     raise ValueError('nonfinite JSON')
 
 
+Use: PORT=8000 python3 skills/vazir/api/vazir_api.py; GET /health -> ok.
+GET /skills or /modules -> installed modules and public Python function commands.
+Unavailable components have an explicit error, not a silent omission.
+POST /call application/json: {"module":"language","command":"analyze",
+"args":{"text":"kaise ho?"}} -> exact function JSON result. args may also be a list.
+Only public functions defined in installed Vazir components are callable, not tests/main.
+Commands can write files or need optional runtimes; trusted local callers only.
+Python: serve(port=None, host="127.0.0.1", server_factory=None).
+Inputs: PORT (0..65535); outputs: HTTP text. Invalid ports raise ValueError.
+No external network/dependencies. Local socket only when serve() is called.
+--test uses mocked server lifecycle and in-memory HTTP, never binds a port.
+Unauthenticated local tool; do not expose to an untrusted network.
+"""
+import io
+import importlib
+import inspect
+import json
+from pathlib import Path
+import os
+import sys
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from unittest.mock import Mock, patch
+
+ROUTED = ('language', 'planner', 'memory', 'knowledge', 'voice', 'vision')
+EXCLUDED = {'main', 'selftest', 'serve', 'request', 'load_module', 'call_skill', 'list_skills'}
+
+
+def module_names():
+    root = Path(__file__).resolve().parents[1]
+    return sorted(p.name for p in root.iterdir()
+                  if p.is_dir() and p.name != 'api'
+                  and (p / ('vazir_' + p.name + '.py')).is_file())
+
+
+def load_module(name):
+    if not isinstance(name, str) or name not in module_names():
+        raise ValueError('anjaan module')
+    root = str(Path(__file__).resolve().parents[3])
+    added = root not in sys.path
+    if added:
+        sys.path.insert(0, root)
+    try:
+        if name in ROUTED:
+            return getattr(importlib.import_module('skills.vazir.vazir'), name)
+        return importlib.import_module('skills.vazir.' + name + '.vazir_' + name)
+    finally:
+        if added:
+            sys.path.remove(root)
+
+
+def commands(module):
+    return {name: fn for name, fn in vars(module).items()
+            if not name.startswith('_') and name not in EXCLUDED
+            and inspect.isfunction(fn) and fn.__module__ == module.__name__}
+
+
+def call_skill(payload):
+    if not isinstance(payload, dict) or set(payload) != {'module', 'command', 'args'}:
+        raise ValueError('module, command aur args zaroori hain')
+    name, command, args = (payload[k] for k in ('module', 'command', 'args'))
+    if not isinstance(command, str) or not isinstance(args, (dict, list)):
+        raise ValueError('command naam aur args object ya list chahiye')
+    fn = commands(load_module(name)).get(command)
+    if fn is None:
+        raise ValueError('is module ka command nahi mila')
+    if isinstance(args, dict):
+        inspect.signature(fn).bind(**args)
+        return fn(**args)
+    inspect.signature(fn).bind(*args)
+    return fn(*args)
+
+
+def encode_json(value):
+    return json.dumps(value, ensure_ascii=False, allow_nan=False).encode('utf-8')
+
+
+def _reject_constant(value):
+    raise ValueError('nonfinite JSON')
+
+
 def _call_tests():
     payload = {'module': 'language', 'command': 'analyze', 'args': {'text': '  kaise ho? موسم  '}}
     assert call_skill(payload) == load_module('language').analyze(payload['args']['text'])
@@ -110,6 +190,36 @@ def _call_tests():
         assert b'500' in response and b'private detail' not in response
     for name in ('talash', 'dimaag', 'connecter', 'cli', 'plugin'):
         assert load_module(name).__name__.endswith('.vazir_' + name)
+
+
+def list_skills():
+    """Installed module names mapped to their public Python function commands."""
+    result = {}
+    for name in module_names():
+        try:
+            result[name] = {'commands': sorted(commands(load_module(name)))}
+        except Exception:
+            result[name] = {'commands': [], 'error': 'module import nahi hua; local runtime jaancho'}
+    return result
+
+
+def _list_tests():
+    skills = list_skills()
+    assert set(skills) == set(module_names())
+    assert 'analyze' in skills['language']['commands']
+    assert 'plan' in skills['planner']['commands']
+    assert 'plan' not in skills['language']['commands']
+    assert 'selftest' not in skills['language']['commands']
+    for name, row in skills.items():
+        assert 'error' not in row, (name, row)
+        assert row['commands'] == sorted(commands(load_module(name)))
+    for path in ('/skills', '/modules'):
+        response = request(path=path)
+        assert b'200 OK' in response
+        assert json.loads(response.split(b'\r\n\r\n', 1)[1]) == skills
+    with patch(__name__ + '.load_module', side_effect=ImportError('secret')):
+        assert all(row['error'] and row['commands'] == [] for row in list_skills().values())
+        assert 'secret' not in json.dumps(list_skills())
 
 
 def port_number(value):
@@ -170,7 +280,9 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(200, body, 'application/json; charset=utf-8')
 
     def do_GET(self):
-        if self.path == "/health":
+        if self.path in ("/skills", "/modules"):
+            self.reply(200, encode_json(list_skills()), "application/json; charset=utf-8")
+        elif self.path == "/health":
             self.reply(200, b"ok")
         else:
             self.reply(404, b"not found")
@@ -204,6 +316,7 @@ def selftest():
     assert b"404" in request(path="/missing")
     assert b"404" in request(method="POST")
     _call_tests()
+    _list_tests()
     for value in ("oops", "", -1, 65536, None, True, 1.5):
         try:
             port_number(value)
@@ -235,7 +348,7 @@ def selftest():
         else:
             raise AssertionError("bad port accepted")
         factory.assert_not_called()
-    print("vazir api v2 selftest PASS")
+    print("vazir api v3 selftest PASS")
 
 
 if __name__ == "__main__":
@@ -245,3 +358,4 @@ if __name__ == "__main__":
         raise SystemExit("Use --test or no arguments; configure PORT in environment")
     else:
         serve()
+        
