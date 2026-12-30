@@ -14,6 +14,8 @@
 v21 adds [calm] line-local delivery; labels reset at newlines and compose
 with existing characters, emphasis and literal pauses. No demo renders.
 
+v30 adds master INPUT.wav OUTPUT.wav: common clip-wide RMS level and peak cap.
+
 v29 adds [slow]/[fast] line/section speed tags; next delivery label switches
 and newline resets. Per-line tags override the global speed for that section.
 
@@ -2630,7 +2632,55 @@ def _line_speed_selftest():
     print('vazir_voice v29: PASS (line speeds, reset, chapters, exact pauses, mocked speech/failures)')
 
 
+def master_volume(path, output, *, target_rms=0.18, ceiling=0.95):
+    """Set a clip-wide RMS level with one linked gain, bounded by peak ceiling.
+
+    CLI: master INPUT.wav OUTPUT.wav --target-rms 0.18 --ceiling 0.95.
+    Silent files stay silent; channels/dynamics stay linked. A transient peak
+    may prevent reaching target RMS, rather than clipping. PCM/offline only.
+    """
+    target_rms = _number(target_rms, 'target RMS', 0.001, 1)
+    ceiling = _number(ceiling, 'ceiling', 0.01, 1)
+    params, raw = read_wav(path)
+    full = 2 ** (8 * params.sampwidth - 1)
+    values = list(_samples(raw, params.sampwidth))
+    rms = math.sqrt(sum(x * x for x in values) / max(1, len(values)))
+    peak = max(map(abs, values), default=0)
+    gain = min(target_rms * full / rms, ceiling * (full - 1) / peak) if peak else 1
+    return _effect_write(path, output, lambda frames, rate: [[x * gain for x in frame] for frame in frames])
+
+
+def _master_selftest():
+    with TemporaryDirectory() as directory:
+        root = Path(directory)
+        source = _effect_fixture(root, channels=2)
+        output = root / 'master.wav'
+        master_volume(source, output, target_rms=0.1)
+        params, raw = read_wav(output)
+        values = list(_samples(raw, params.sampwidth))
+        rms = math.sqrt(sum(x*x for x in values) / len(values)) / 32768
+        assert abs(rms - 0.1) < 0.001
+        assert values[::2] == values[1::2]
+        master_volume(source, output, target_rms=1, ceiling=0.5)
+        assert max(map(abs, _samples(read_wav(output)[1], 2))) <= 16384
+        for rms, ceiling in ((0, 1), (2, 1), (0.1, 0), (True, 1), (float('nan'), 1)):
+            try:
+                master_volume(source, root / 'never.wav', target_rms=rms, ceiling=ceiling)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError('invalid master')
+            assert not (root / 'never.wav').exists()
+        with wave.open(str(source), 'wb') as target:
+            target.setparams((1, 2, 8000, 0, 'NONE', 'not compressed'))
+            target.writeframes(bytes(160))
+        master_volume(source, output)
+        assert read_wav(output)[1] == bytes(160)
+    print('vazir_voice v30: PASS (master RMS, peak ceiling, stereo, silence and failures)')
+
+
 def selftest():
+    _master_selftest()
     _line_speed_selftest()
     _guess_selftest()
     _jitter_selftest()
@@ -2864,6 +2914,11 @@ def main():
     effect_jitter.add_argument('path')
     effect_jitter.add_argument('output')
     effect_jitter.add_argument('--amount', type=float, default=0.15)
+    effect_master = commands.add_parser('master')
+    effect_master.add_argument('path')
+    effect_master.add_argument('output')
+    effect_master.add_argument('--target-rms', type=float, default=0.18)
+    effect_master.add_argument('--ceiling', type=float, default=0.95)
     pitch = commands.add_parser('pitch')
     pitch.add_argument('path')
     pitch.add_argument('output')
@@ -2897,6 +2952,8 @@ def main():
             speed_ramp(args.path, args.output, start=args.start_speed, end=args.end_speed)
         elif args.command == 'jitter':
             natural_jitter(args.path, args.output, amount=args.amount)
+        elif args.command == 'master':
+            master_volume(args.path, args.output, target_rms=args.target_rms, ceiling=args.ceiling)
         elif args.command == 'pitch':
             pitch_shift(args.path, args.output, semitones=args.semitones)
         elif args.command in ('trim', 'normalize'):
