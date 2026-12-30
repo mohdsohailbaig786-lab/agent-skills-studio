@@ -1709,6 +1709,7 @@ def _v17_selftest():
 
 
 def selftest():
+    _v26_selftest()
     _v25_selftest()
     _v24_selftest()
     _v23_selftest()
@@ -2483,6 +2484,31 @@ def _v25_selftest():
             raise AssertionError('invalid related arguments')
 
 
+
+def tag_suggestions(text=None, limit=5, *, path=None):
+    """v26: deterministic keyword tags, not external taxonomy classification.
+
+    tag_suggestions(text, limit=5); CLI tag-suggestions --text 'Water flows.'.
+    Returns normalized keyword strings in keywords() rank order. Empty => [];
+    invalid => ValueError; I/O => OSError. Offline stdlib; multilingual tokens.
+    """
+    return keywords(text, limit, path=path)
+
+
+def _v26_selftest():
+    assert tag_suggestions('Water flows. Water matters.', 1) == ['water']
+    assert tag_suggestions('unfinished draft')
+    assert tag_suggestions('\ufeff WATER\r\nwater', 1) == ['water']
+    assert tag_suggestions('') == []
+    for text, limit in ((None,5), ('Water',0), ('Water',True)):
+        try:
+            tag_suggestions(text,limit)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('invalid tags input')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--test', action='store_true')
@@ -2608,6 +2634,11 @@ def main():
     ext_source.add_argument('--path')
     ext.add_argument('--query', required=True)
     ext.add_argument('--limit', type=int, default=5)
+    ext = commands.add_parser('tag-suggestions')
+    ext_source = ext.add_mutually_exclusive_group(required=True)
+    ext_source.add_argument('--text')
+    ext_source.add_argument('--path')
+    ext.add_argument('--limit', type=int, default=5)
     args = parser.parse_args()
     if args.test:
         selftest()
@@ -2659,6 +2690,12 @@ def main():
         except (OSError, ValueError) as error:
             parser.error(str(error))
         print(json.dumps({'related_paragraphs': result}, ensure_ascii=True))
+    elif args.command == 'tag-suggestions':
+        try:
+            result = tag_suggestions(args.text, path=args.path, limit=args.limit)
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
+        print(json.dumps({'tag_suggestions': result}, ensure_ascii=True))
     elif args.command == 'entities':
         try:
             result = entities(args.text, args.limit, path=args.path)
