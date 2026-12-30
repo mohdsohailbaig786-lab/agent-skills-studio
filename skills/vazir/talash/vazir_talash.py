@@ -1,4 +1,4 @@
-"""Talash v3: bounded public HTTP(S) page fetch using urllib, stdlib only.
+"""Talash v4: bounded public HTTP(S) page fetch using urllib, stdlib only.
 
 API fetch_url(url, timeout=10); CLI: python3 vazir_talash.py fetch https://example.org
 Returns {ok,url,text,citation,error}. HTML is reduced to visible text; scripts,
@@ -6,6 +6,8 @@ styles and noscript are omitted. Plain text supported. No JavaScript rendering.
 Invalid URLs/limits raise ValueError. Network/HTTP/decode/oversize errors return
 ok=False and a clear error; no network is needed for import or --test.
 Explicit fetch and Wikipedia commands use the internet.
+DuckDuckGo: duckduckgo_search(query, limit=5); CLI duckduckgo-search QUERY.
+Search returns leads only; verification challenges are reported, not bypassed.
 Wikipedia APIs: wikipedia_search(query, limit=5, language="en") and
 wikipedia_summary(title, language="en"). CLI wikipedia-search QUERY or
 wikipedia-summary TITLE; structured errors and URL citations. No credentials/cookies are sent.
@@ -124,6 +126,7 @@ def fetch_url(url, timeout=10):
 
 
 def selftest():
+    _v4_selftest()
     _v3_selftest()
     _v2_selftest()
     from unittest.mock import patch
@@ -317,6 +320,94 @@ def _v3_selftest():
             raise AssertionError('invalid title')
 
 
+
+class _SearchLinks(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.rows = []
+        self.current = None
+        self.label = []
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        if tag == 'a' and 'result__a' in attrs.get('class', '').split():
+            self.current = attrs.get('href', '')
+            self.label = []
+
+    def handle_data(self, data):
+        if self.current is not None:
+            self.label.append(data)
+
+    def handle_endtag(self, tag):
+        if tag == 'a' and self.current is not None:
+            link = self.current
+            title = ' '.join(''.join(self.label).split())
+            self.current = None
+            if link.startswith('//'):
+                link = 'https:' + link
+            parsed = parse.urlsplit(link)
+            if parsed.hostname in ('duckduckgo.com', 'www.duckduckgo.com', 'html.duckduckgo.com'):
+                target = parse.parse_qs(parsed.query).get('uddg')
+                if target:
+                    link = target[0]
+            try:
+                link = _url(link)
+            except ValueError:
+                return
+            if title:
+                self.rows.append({'title':title, 'url':link, 'citation':link})
+
+
+def duckduckgo_search(query, limit=5):
+    """v4: DuckDuckGo HTML search leads, not verified page content.
+
+    API duckduckgo_search(query, limit=5); CLI duckduckgo-search QUERY --limit 5.
+    Returns {ok,query,results:[{title,url,citation}],error}. No JS/browser API,
+    no CAPTCHA bypass. Empty results are valid; a challenge or unavailable
+    response gives ok=False. Invalid arguments raise ValueError. Online only
+    when called; offline selftests mock urllib results.
+    """
+    query = _query(query, limit)
+    url = 'https://html.duckduckgo.com/html/?' + parse.urlencode({'q':query})
+    try:
+        text, final, kind = _request(url)
+        if 'html' not in kind:
+            raise ValueError('expected HTML search response')
+        if any(marker in text.lower() for marker in ('anomaly.js', 'challenge-form', 'captcha')):
+            raise ValueError('search verification required')
+        parser = _SearchLinks()
+        parser.feed(text)
+        parser.close()
+        rows, seen = [], set()
+        for row in parser.rows:
+            if row['url'] not in seen:
+                seen.add(row['url'])
+                rows.append(row)
+        return {'ok':True, 'query':query, 'results':rows[:limit], 'error':None}
+    except (OSError, ValueError, UnicodeError, LookupError) as exc:
+        return {'ok':False, 'query':query, 'results':[], 'error':'DuckDuckGo search unavailable: ' + str(exc)}
+
+
+def _v4_selftest():
+    from unittest.mock import patch
+    html = '<a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.org%2F"> Water <b>cycle</b> </a><a class="result__a" href="https://example.org/">duplicate</a><a class="result__a" href="javascript:bad">bad</a><a class="result__a" href="https://example.net/">unfinished'
+    with patch(__name__ + '._request', return_value=(html, 'https://html.duckduckgo.com/', 'text/html')):
+        rows = duckduckgo_search(' water ')['results']
+        assert rows == [{'title':'Water cycle', 'url':'https://example.org/', 'citation':'https://example.org/'}]
+    for text, kind, ok in (('', 'text/html', True), ('<form id="challenge-form">', 'text/html',False), ('{}','application/json',False)):
+        with patch(__name__ + '._request', return_value=(text,'https://html.duckduckgo.com/',kind)):
+            assert duckduckgo_search('water')['ok'] is ok
+    with patch(__name__ + '._request', side_effect=error.URLError('offline')):
+        assert not duckduckgo_search('water')['ok']
+    for query, limit in (('',5), (None,5), ('x',0), ('x',True)):
+        try:
+            duckduckgo_search(query,limit)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('invalid DuckDuckGo arguments')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--test', action='store_true')
@@ -331,6 +422,9 @@ def main():
     intro = commands.add_parser('wikipedia-summary')
     intro.add_argument('title')
     intro.add_argument('--language', default='en')
+    ddg = commands.add_parser('duckduckgo-search')
+    ddg.add_argument('query')
+    ddg.add_argument('--limit', type=int, default=5)
     args = parser.parse_args()
     if args.test:
         selftest()
@@ -345,6 +439,14 @@ def main():
     elif args.command == 'wikipedia-summary':
         try:
             result = wikipedia_summary(args.title, args.language)
+        except ValueError as exc:
+            parser.error(str(exc))
+        print(json.dumps(result, ensure_ascii=True))
+        if not result['ok']:
+            return 1
+    elif args.command == 'duckduckgo-search':
+        try:
+            result = duckduckgo_search(args.query, args.limit)
         except ValueError as exc:
             parser.error(str(exc))
         print(json.dumps(result, ensure_ascii=True))
