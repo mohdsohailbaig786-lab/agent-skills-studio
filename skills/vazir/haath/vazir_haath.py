@@ -1,4 +1,4 @@
-"""Haath v1: explicit offline file rename, move and copy (stdlib only).
+"""Haath v2: explicit offline file rename, move and copy (stdlib only).
 
 Examples: copy("draft.txt", "backup.txt"); rename("draft.txt", "final.txt");
 move("final.txt", "archive/final.txt"). Run python3 vazir_haath.py --test.
@@ -19,6 +19,8 @@ import argparse
 import os
 from pathlib import Path
 import shutil
+import stat
+import zipfile
 import tempfile
 import unittest
 
@@ -88,9 +90,173 @@ def rename(source, new_name):
     return {"operation": "rename", "source": str(src), "destination": str(dst)}
 
 
+def zip_files(sources, destination):
+    """Create a new ZIP from 1..1000 regular files, stored by basename.
+
+    Example: zip_files(["a.txt", "b.txt"], "bundle.zip"). Colliding basenames
+    (case-insensitive), symlinks and existing output are rejected before writing.
+    Entries use fixed timestamps and preserve contents, not file metadata.
+    Returns output path and file count. Failures remove this call's partial ZIP.
+    """
+    if not isinstance(sources, (list, tuple)) or not 1 <= len(sources) <= 1000:
+        raise ValueError("sources must contain 1..1000 file paths")
+    dst = _path(destination)
+    if dst.exists():
+        raise FileExistsError(str(dst))
+    if not dst.parent.is_dir():
+        raise FileNotFoundError("destination parent must exist")
+    paths, names = [], set()
+    for source in sources:
+        src = _path(source)
+        if not src.is_file():
+            raise ValueError("ZIP sources must be regular files")
+        key = src.name.casefold()
+        if key in names or any(c in src.name for c in ("\\", ":")):
+            raise ValueError("ZIP basenames must be unique and portable")
+        paths.append(src)
+        names.add(key)
+    created = False
+    try:
+        with dst.open("xb") as out:
+            created = True
+            with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+                for src in paths:
+                    entry = zipfile.ZipInfo(src.name, date_time=(1980, 1, 1, 0, 0, 0))
+                    entry.compress_type = zipfile.ZIP_DEFLATED
+                    entry.external_attr = (stat.S_IFREG | 0o600) << 16
+                    with src.open("rb") as inp, archive.open(entry, "w") as target:
+                        shutil.copyfileobj(inp, target)
+    except BaseException:
+        if created:
+            dst.unlink(missing_ok=True)
+        raise
+    return {"destination": str(dst), "files": len(paths)}
+
+
+def unzip(source, destination, max_files=1000, max_bytes=100 * 1024 * 1024):
+    """Extract a ZIP into a NEW directory, with bounded validated members.
+
+    Example: unzip("bundle.zip", "unpacked"). Reject traversal, absolute/drive
+    paths, backslashes, symlinks/special files, encryption, portable-name clashes
+    and file/directory conflicts before extraction. Limits count every entry
+    and total uncompressed bytes. Malformed ZIPs raise zipfile.BadZipFile;
+    invalid names/limits raise ValueError; I/O errors propagate. A failure after
+    creating the output removes only that newly-created directory. Trusted local
+    paths only; no defense against concurrent external filesystem mutation.
+    """
+    if type(max_files) is not int or max_files < 1 or type(max_bytes) is not int or max_bytes < 0:
+        raise ValueError("limits must be positive file count and nonnegative byte count")
+    src, dst = _pair(source, destination)
+    with zipfile.ZipFile(src, "r") as archive:
+        infos = archive.infolist()
+        if len(infos) > max_files or sum(i.file_size for i in infos) > max_bytes:
+            raise ValueError("ZIP exceeds extraction limits")
+        entries, kinds = [], {}
+        for info in infos:
+            name = info.orig_filename
+            parts = name.rstrip("/").split("/")
+            mode = info.external_attr >> 16
+            kind = stat.S_IFMT(mode)
+            if (not name or "\x00" in name or "\\" in name or ":" in name
+                    or name.startswith("/") or any(p in ("", ".", "..") for p in parts)
+                    or kind not in (0, stat.S_IFREG, stat.S_IFDIR) or info.flag_bits & 1):
+                raise ValueError("unsafe ZIP member")
+            directory = info.is_dir()
+            if kind == stat.S_IFDIR and not directory:
+                raise ValueError("inconsistent ZIP directory")
+            key = "/".join(parts).casefold()
+            if key in kinds:
+                raise ValueError("duplicate ZIP member")
+            kinds[key] = directory
+            entries.append((info, parts, directory))
+        for key in kinds:
+            parent = key.rpartition("/")[0]
+            while parent:
+                if parent in kinds and not kinds[parent]:
+                    raise ValueError("ZIP file/directory conflict")
+                parent = parent.rpartition("/")[0]
+        dst.mkdir()
+        try:
+            total = 0
+            for info, parts, directory in entries:
+                target = dst.joinpath(*parts)
+                if directory:
+                    target.mkdir(parents=True, exist_ok=True)
+                else:
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    with archive.open(info, "r") as inp, target.open("xb") as out:
+                        while True:
+                            chunk = inp.read(65536)
+                            if not chunk:
+                                break
+                            total += len(chunk)
+                            if total > max_bytes:
+                                raise ValueError("ZIP exceeds extraction limits")
+                            out.write(chunk)
+        except BaseException:
+            shutil.rmtree(dst)
+            raise
+    return {"destination": str(dst), "files": sum(not d for _, _, d in entries)}
+
+
 def selftest():
     """Run deterministic offline checks in disposable temporary directories."""
     class HaathTests(unittest.TestCase):
+        def test_zip_roundtrip_and_limits(self):
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                a, b = root / "a.txt", root / "b.bin"
+                a.write_text("hello اردو", encoding="utf-8")
+                b.write_bytes(bytes(range(256)))
+                archive = root / "bundle.zip"
+                self.assertEqual(zip_files([a, b], archive)["files"], 2)
+                out = root / "unpacked"
+                self.assertEqual(unzip(archive, out)["files"], 2)
+                self.assertEqual((out / a.name).read_bytes(), a.read_bytes())
+                self.assertEqual((out / b.name).read_bytes(), b.read_bytes())
+                for limits in ({"max_files": 1}, {"max_bytes": 2}, {"max_files": True}):
+                    with self.assertRaises(ValueError):
+                        unzip(archive, root / "limited", **limits)
+                    self.assertFalse((root / "limited").exists())
+                with self.assertRaises(FileExistsError):
+                    zip_files([a], archive)
+                with self.assertRaises(FileExistsError):
+                    unzip(archive, out)
+                for bad in ([], None, "a", [root / "missing"], [a, a]):
+                    with self.assertRaises(ValueError):
+                        zip_files(bad, root / "new.zip")
+                self.assertFalse((root / "new.zip").exists())
+                broken = root / "broken.zip"
+                broken.write_bytes(b"not a zip")
+                with self.assertRaises(zipfile.BadZipFile):
+                    unzip(broken, root / "broken-out")
+                self.assertFalse((root / "broken-out").exists())
+
+        def test_zip_rejects_unsafe_names_and_symlinks(self):
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                for i, name in enumerate(("../escape", "/absolute", "C:/drive", "a\\b", "a/../b", "a//b")):
+                    archive = root / (str(i) + ".zip")
+                    with zipfile.ZipFile(archive, "w") as z:
+                        z.writestr(name, "bad")
+                    with self.assertRaises(ValueError):
+                        unzip(archive, root / "out")
+                    self.assertFalse((root / "out").exists())
+                archive = root / "link.zip"
+                entry = zipfile.ZipInfo("link")
+                entry.external_attr = (stat.S_IFLNK | 0o777) << 16
+                with zipfile.ZipFile(archive, "w") as z:
+                    z.writestr(entry, "outside")
+                with self.assertRaises(ValueError):
+                    unzip(archive, root / "out")
+                conflict = root / "conflict.zip"
+                with zipfile.ZipFile(conflict, "w") as z:
+                    z.writestr("a", "file")
+                    z.writestr("a/b", "nested")
+                with self.assertRaises(ValueError):
+                    unzip(conflict, root / "out")
+                self.assertFalse((root / "out").exists())
+
         def test_file_operations(self):
             with tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
