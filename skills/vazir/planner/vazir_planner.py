@@ -722,9 +722,68 @@ class PlannerQueue:
         return self.assign()
 
 
+def spawn_subagents(task, count, *, worker, enabled=False, max_workers=4):
+    """Caller ka worker chalao; enabled=True hi task ko azad hisson mein baante.
+
+    Wazeh steps hon to unki tadaad count ke barabar ho; warna numbered
+    hisse milte hain. Sirf aapas mein azad kaam ke liye istemal karo.
+    Bahari prerequisites wala task pehle caller ko resolve karna hoga.
+    Jawab mein har ID ki halat, nakaamiyan aur hisson ki tarteeb mein
+    kamyab results ki ek list milti hai. Default mein asal task ek baar chale.
+    """
+    if type(enabled) is not bool:
+        raise ValueError("enabled must be a boolean")
+    if not isinstance(task, dict) or task.get("depends_on", []):
+        raise ValueError("task must be a dictionary without external dependencies")
+    if not enabled:
+        run = PlannerQueue("Sub-agents off", [task]).run(worker)
+    else:
+        parts = split(task, parts=count)
+        if len(parts) != count:
+            raise ValueError("explicit step count must match sub-agent count")
+        if type(max_workers) is not int or not 1 <= max_workers <= 32:
+            raise ValueError("max_workers must be an integer from 1 to 32")
+        for part in parts:
+            part["depends_on"] = []
+        run = PlannerQueue("Sub-agents", parts,
+                           max_workers=min(count, max_workers)).run(worker)
+    run["merged"] = [run["results"][key] for key in run["status"]
+                     if key in run["results"]]
+    if enabled:
+        run["merged"] = [run["results"][part["id"]] for part in parts
+                         if part["id"] in run["results"]]
+    return run
+
+
 def selftest():
     """Run the offline planner tests and fail if any assertion fails."""
     class PlannerTests(unittest.TestCase):
+        def test_v20_subagents_merge(self):
+            """Teen azad hisse saath chalein aur jawab asal tarteeb mein aaye."""
+            from threading import Barrier
+            gate = Barrier(3, timeout=10)
+
+            def worker(task):
+                gate.wait()
+                return task["title"]
+
+            task = {"id": "job", "title": "Draft; Review; Summarize"}
+            run = spawn_subagents(task, 3, worker=worker, enabled=True)
+            self.assertEqual(run["merged"], ["Draft", "Review", "Summarize"])
+            self.assertEqual(run["status"],
+                             {f"job-step-{i}": "completed" for i in range(1, 4)})
+            self.assertEqual(run["errors"], {})
+            self.assertNotIn("depends_on", task)
+
+        def test_v20_subagents_default_off(self):
+            """Opt-in ke baghair worker ko asal task sirf ek baar mile."""
+            task = {"id": "job", "title": "Draft; Review; Summarize"}
+            worker = lambda row: row["title"]
+            old = PlannerQueue("Original", [task]).run(worker)
+            run = spawn_subagents(task, 3, worker=worker)
+            self.assertEqual(run.pop("merged"), [task["title"]])
+            self.assertEqual(run, old)
+
         def test_parallel_independent_and_bounded(self):
             """Do azad tasks waqai saath chalein aur worker had na torein."""
             from threading import Barrier
