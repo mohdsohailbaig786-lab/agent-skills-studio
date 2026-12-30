@@ -14,6 +14,8 @@ V22 tokenize(text)/CLI tokenize TEXT returns Unicode word tokens for Roman Urdu,
 
 V23 normalize_spelling(text)/CLI normalize-spelling TEXT canonicalizes explicit Roman Urdu chat variants (aa/a, h/he, hy/hai, nhi/nahi). Returns a string, retaining layout/case; empty unchanged, invalid types TypeError. Lossy opt-in allowlist, not autocorrect; offline.
 
+V24 formality(text)/CLI formality TEXT returns address level: formal (aap), familiar (tum), intimate (tu), mixed, or neutral. Lexical cues are not a politeness judgment. Empty -> neutral; invalid types TypeError. Offline only; tone_check unchanged.
+
 Examples:
   python3 vazir_language.py analyze "Kal موسم kaisa hai?"
   python3 vazir_language.py search "mausam" "आज का मौसम" "آج کا موسم"
@@ -278,6 +280,29 @@ def normalize_spelling(text):
         return value
     return re.sub(r"(?<![\w'’])(?:aa|h|hy|hey|nhi|acha|accha)(?![\w'’])",
                   replace, text, flags=re.IGNORECASE)
+
+
+def formality(text):
+    """Detect address level, not social intent or politeness.
+
+    formality('aap kaise hain') -> 'formal'. Whole-token Roman Urdu,
+    Urdu and Hindi address/possessive cues only. Labels: formal (aap),
+    familiar (tum), intimate (tu), mixed (multiple levels), neutral (no cues).
+    Urdu plain تو is ambiguous and deliberately excluded; vocalized تُو works.
+    Quoted speech/multiple addressees can produce mixed; unknown vocabulary
+    abstains. No grammatical, regional, sarcasm or respect inference.
+    Empty -> neutral; wrong type -> TypeError. Offline; tone_check unchanged.
+    """
+    if not isinstance(text, str):
+        raise TypeError('text must be a string')
+    words = {w.casefold() for w in tokenize(text)}
+    groups = {
+        'formal': set('aap aapka aapki aapke آپ आप आपका आपकी आपके'.split()),
+        'familiar': set('tum tumhara tumhari tumhare تم تمہارا تمہاری تمہارے तुम तुम्हारा तुम्हारी तुम्हारे'.split()),
+        'intimate': set('tu tera teri tere تُو तू तेरा तेरी तेरे'.split()),
+    }
+    found = [label for label, cues in groups.items() if words & cues]
+    return found[0] if len(found) == 1 else 'mixed' if found else 'neutral'
 
 
 def title(text):
@@ -1056,6 +1081,40 @@ def search(query, documents):
 
 
 def selftest():
+    assert formality('aap kaise hain') == 'formal'
+    assert formality('Tu idhar aa') == 'intimate'
+    assert formality('  TUM!\n tumhara') == 'familiar'
+    assert formality('آپ کیسے ہیں؟') == 'formal'
+    assert formality('तू कैसा है') == 'intimate'
+    assert formality('تُو') == 'intimate'
+    assert formality('تو') == 'neutral'
+    assert formality('aap aur tum') == 'mixed'
+    assert formality('aap...') == 'formal'
+    assert formality('tumult aapartment') == 'neutral'
+    assert formality('') == 'neutral'
+    assert formality('!!!') == 'neutral'
+    for bad in (None, 1, True, b'text', [], {}):
+        try:
+            formality(bad)
+        except TypeError:
+            pass
+        else:
+            raise AssertionError('v24 invalid input accepted')
+    import contextlib
+    import io
+    for sample in ('', 'Aaj ka din acha hai?'):
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            main(['formality', sample])
+        assert json.loads(output.getvalue()) == formality(sample)
+    with contextlib.redirect_stderr(io.StringIO()):
+        try:
+            main(['formality'])
+        except SystemExit as exc:
+            assert exc.code != 0
+        else:
+            raise AssertionError('missing CLI input accepted')
+
     assert normalize_spelling('aa h nhi acha') == 'a he nahi achha'
     assert normalize_spelling('  AA\t Hy!\n accha') == '  A\t Hai!\n achha'
     assert normalize_spelling('a he hai nahi achha') == 'a he hai nahi achha'
@@ -1796,14 +1855,14 @@ def selftest():
             main(args)
         assert json.loads(output.getvalue()) == expected
     assert analyze('achha')['sentiment'] == 'positive'
-    print('Vazir language v23 selftests PASS')
+    print('Vazir language v24 selftests PASS')
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--test', action='store_true')
     sub = parser.add_subparsers(dest='command')
-    for name in ('analyze', 'romanize', 'transliterate', 'intent', 'sentiment', 'detect-language', 'redact', 'tone-check', 'fix-typos', 'simplify', 'shorten', 'expand', 'word-frequency', 'stem', 'ngrams', 'title', 'sentences', 'readability', 'tokenize', 'normalize-spelling'):
+    for name in ('analyze', 'romanize', 'transliterate', 'intent', 'sentiment', 'detect-language', 'redact', 'tone-check', 'fix-typos', 'simplify', 'shorten', 'expand', 'word-frequency', 'stem', 'ngrams', 'title', 'sentences', 'readability', 'tokenize', 'normalize-spelling', 'formality'):
         sub.add_parser(name).add_argument('text')
     fill = sub.add_parser('fill-template')
     fill.add_argument('template')
@@ -1846,6 +1905,8 @@ def main(argv=None):
         result = tokenize(args.text)
     elif args.command == 'normalize-spelling':
         result = normalize_spelling(args.text)
+    elif args.command == 'formality':
+        result = formality(args.text)
     elif args.command == 'title':
         result = title(args.text)
     elif args.command == 'expand':
