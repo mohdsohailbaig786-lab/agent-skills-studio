@@ -1709,6 +1709,7 @@ def _v17_selftest():
 
 
 def selftest():
+    _v24_selftest()
     _v23_selftest()
     _v22_selftest()
     _v21_selftest()
@@ -2402,6 +2403,33 @@ def _v23_selftest():
         assert all(r['citation'].startswith('note.md:') for p in study_plan(path=note, days=2) for r in p['quiz'] + p['flashcards'])
 
 
+
+def quotes(text=None, limit=5, *, path=None):
+    """v24: important source sentences, not invented quotations.
+
+    quotes(text, limit=5); CLI quotes --text 'Water flows.'. Returns
+    [{quote,citation}], full normalized sentences ranked as key_sentences.
+    No inferred speaker/attribution. Empty => []; invalid => ValueError;
+    I/O => OSError. Offline stdlib; fences skipped, unfinished tails retained.
+    """
+    return [{'quote': row['text'], 'citation': row['citation']}
+            for row in key_sentences(text, limit, path=path)]
+
+
+def _v24_selftest():
+    assert quotes('Water flows.')[0] == {'quote':'Water flows.', 'citation':'<text>:1'}
+    assert quotes('\ufeff Water\tflows.\r\nWater flows.') == quotes('Water flows.')
+    assert quotes('unfinished draft')[0]['quote'] == 'unfinished draft'
+    assert quotes('') == []
+    for kwargs in ({'text':None}, {'text':'Water flows.', 'limit':0}, {'text':42}):
+        try:
+            quotes(**kwargs)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('invalid quotes input')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--test', action='store_true')
@@ -2516,6 +2544,11 @@ def main():
     ext_source.add_argument('--text')
     ext_source.add_argument('--path')
     ext.add_argument('--days', type=int, default=7)
+    ext = commands.add_parser('quotes')
+    ext_source = ext.add_mutually_exclusive_group(required=True)
+    ext_source.add_argument('--text')
+    ext_source.add_argument('--path')
+    ext.add_argument('--limit', type=int, default=5)
     args = parser.parse_args()
     if args.test:
         selftest()
@@ -2555,6 +2588,12 @@ def main():
         except (OSError, ValueError) as error:
             parser.error(str(error))
         print(json.dumps({'study_plan': result}, ensure_ascii=True))
+    elif args.command == 'quotes':
+        try:
+            result = quotes(args.text, path=args.path, limit=args.limit)
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
+        print(json.dumps({'quotes': result}, ensure_ascii=True))
     elif args.command == 'entities':
         try:
             result = entities(args.text, args.limit, path=args.path)
