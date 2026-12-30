@@ -3,7 +3,7 @@
 ## Pehle yeh samjhein
 Sab commands repository root aur activated Python 3.12 venv se hain; [Install](INSTALL.md) pehle dekhein. Input/output, ghalti aur network ki had har hisse mein hai. Examples shell commands hain; python3 -c wali misaal Python API bulati hai, naya CLI subcommand nahin banati. Apni files ke paths lagayein; outputs Git mein na daalein.
 
-vazir.py ke ROUTES mein abhi sirf language, knowledge, memory, planner, vision, voice hain. Talash, Kaan, Haath, CHOR ko un ke apne path se chalayein. Dimaag, connecter aur plugin ki maujooda implementation is tree mein nahin mili; un ke liye farzi working commands nahin diye gaye. Neeche un ke check aur maujooda alternatives saaf label hain. Source badle to --help/docstring dobara dekhein.
+vazir.py ke ROUTES mein abhi sirf language, knowledge, memory, planner, vision, voice hain. Talash, Kaan, Haath, CHOR ko un ke apne path se chalayein. Dimaag, connecter, plugin, CLI aur API ke apne entry points neeche hain. Source badle to --help/docstring dobara dekhein.
 
 ## language
 Text analyze/romanize karta hai; translation ya yaqini language/sentiment judgement nahin. JSON stdout; ghalat arguments nonzero. Offline, stdlib.
@@ -95,19 +95,21 @@ python3 skills/vazir/chor/vazir_chor.py apply own.mp4 /tmp/vazir-style.json /tmp
 ```
 
 ## dimaag
-Is naam ka module/route abhi tree/ROUTES mein nahin mila. Neeche pehla command sirf presence check hai (abhi False); doosra existing planner alternative hai, Dimaag command nahin. Is se autonomous reasoning/execution ka daawa nahin. Check stdlib/offline; planner ki upar wali limits lagu hain.
+Dimaag (v1–v5) sawal se skill suggest karta hai, chalata nahin. --decide offline hai; aam reply bhi default mein offline hai. OpenRouter sirf opt-in par use hota hai.
 
 ```sh
-python3 -c 'from pathlib import Path; print(Path("skills/vazir/dimaag").exists())'
-python3 skills/vazir/vazir.py planner '{"goal":"Read; Check; Report"}'
+python3 skills/vazir/dimaag/vazir_dimaag.py --decide 'Kal ka plan bana do'
+VAZIR_DIMAAG_ENABLED=0 python3 skills/vazir/dimaag/vazir_dimaag.py 'Photo check karo'
+python3 skills/vazir/dimaag/vazir_dimaag.py --test
 ```
 
 ## connecter
-Is spelling ka connector implementation/route nahin mila; koi account connection setup invent nahin kiya gaya. Pehla presence check (abhi False), doosra existing local search alternative, connector service nahin. Check/search offline; missing input path error deta hai.
+Connecter (v1–v10) platform adapters deta hai. Neeche connection check default offline status deta hai; live check ke liye alag se ijazat, online mode aur platform token chahiye. --test mock use karta hai.
 
 ```sh
-python3 -c 'from pathlib import Path; print(Path("skills/vazir/connecter").exists())'
-python3 skills/vazir/vazir.py knowledge '{"path":"docs","query":"local"}'
+python3 skills/vazir/connecter/vazir_connecter.py
+python3 -c 'import json; from skills.vazir.connecter.vazir_connecter import Connector; print(json.dumps(Connector("github").test_connection()))'
+python3 skills/vazir/connecter/vazir_connecter.py --test
 ```
 
 ## core
@@ -120,28 +122,31 @@ python3 skills/vazir/vazir.py language '{"text":"Salam"}'
 ```
 
 ## plugin
-Plugin loader/registry is source tree mein nahin mila; dynamic install/load command ka daawa nahin. Pehla presence check (abhi False), doosra maujooda dispatcher help dikhata hai, plugin install nahin karta. Dono offline; plugin ki runtime/API abhi documented as unavailable hai.
+Plugin (v1–v4) local Python plugin install, list aur run karta hai. Pehli misaal mein apni trusted file ka path dein; us ka NAME `salam` aur `run(text)` hona chahiye. Plugin load hote hi Python code chal sakta hai; yeh sandbox nahin hai.
 
 ```sh
-python3 -c 'from pathlib import Path; print(Path("skills/vazir/plugin").exists())'
-python3 skills/vazir/vazir.py --help
+python3 skills/vazir/plugin/vazir_plugin.py install /path/to/salam.py
+python3 skills/vazir/plugin/vazir_plugin.py list
+python3 skills/vazir/plugin/vazir_plugin.py run salam 'Amina'
 ```
 
 ## cli
-Alag cli folder nahin; supported entry point vazir.py ka argparse CLI hai. JSON shell quotes mein dein; invalid JSON par nonzero. Help/test ya explicit route bulayein; koi daemon start nahin hota. Offline.
+CLI (v1–v3) module aur command seedha leta hai aur JSON deta hai. Yeh offline hai aur khud se koi action nahin chunta. Ghalat command par exit 2 milta hai.
 
 ```sh
-python3 skills/vazir/vazir.py --help
-python3 skills/vazir/vazir.py planner '{"goal":"Likho; Parho; Bhejo"}'
+python3 skills/vazir/cli/vazir_cli.py language analyze kaise ho
+python3 skills/vazir/cli/vazir_cli.py planner plan bana
+python3 skills/vazir/cli/vazir_cli.py --test
 ```
 
 ## api
-Alag HTTP api server/endpoints nahin; Python run(module, **kwargs) callable hai. JSON-compatible dict/list/string result mil sakta hai; Python mein exceptions caller handle kare. Offline; planner execute nahin karta aur run voice/vision ki prerequisites wahi rehti hain.
+API (v1–v4) local HTTP server hai. Pehla command ek terminal mein chalayein, phir baqi doosre mein. /health se `ok` milta hai; /call installed module ka public function bulata hai aur JSON deta hai. Server trusted local callers ke liye hai.
 
 ```sh
-python3 -c 'from skills.vazir.vazir import run; print(run("planner", goal="Draft; Review"))'
-python3 -c 'from skills.vazir.vazir import run; print(run("language", text="Salam dost"))'
+PORT=8000 python3 skills/vazir/api/vazir_api.py
+curl -fsS http://127.0.0.1:8000/health
+curl -fsS -H 'Content-Type: application/json' -d '{"module":"language","command":"analyze","args":{"text":"kaise ho?"}}' http://127.0.0.1:8000/call
 ```
 
 ## Jaanch aur had
-[SKILL_FORMAT](../SKILL_FORMAT.md) ki tarah purpose, input/output, failure aur network saaf rakhe gaye hain. Yeh manual usage guide hai; examples ko browser mein Python chala kar verify nahin kiya gaya. CI --test mocked engines ke saath hai, live OCR/speech/network proof nahin. [Examples](EXAMPLES.md) mein input/output wale flows hain. Source of truth: [integration](../skills/vazir/vazir.py) aur har upar diye module ka docstring/--help. Ghair-maujood modules ke real feature commands un ke implement hone tak dastiyab nahin.
+[SKILL_FORMAT](../SKILL_FORMAT.md) ki tarah purpose, input/output, failure aur network saaf rakhe gaye hain. Yeh manual usage guide hai; examples ko browser mein Python chala kar verify nahin kiya gaya. CI --test mocked engines ke saath hai, live OCR/speech/network proof nahin. [Examples](EXAMPLES.md) mein input/output wale flows hain. Source of truth: [integration](../skills/vazir/vazir.py) aur har upar diye module ka docstring/--help.
