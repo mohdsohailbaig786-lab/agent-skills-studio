@@ -41,6 +41,12 @@ record, or None for an empty pool. A fresh uniform choice is made on each call
 (not a persisted daily selection); legacy undated records are eligible.
 Example: m.memory_of_the_day("tasks"). Archives excluded; expiry/pin rules apply,
 no history is added. Not a cryptographic random selection; stdlib random only.
+V22: export_diary(destination, category=None) writes a private UTF-8 human-readable
+text file of live memories (UTC saved day, category, JSON-quoted key, indented JSON
+value), oldest first, undated legacy records last. Archives/history/metadata are
+not diary entries; use backup for a complete restorable snapshot.
+Example: m.export_diary("diary.txt", "tasks"). Returns path string. Plaintext;
+exclusive mode-0600 publication and failures match backup; never overwrites a file.
 V13: categories() lists all {category, count} live buckets, including empty ones,
 sorted by count descending then category name. Archives are excluded; normal
 expiry/pin rules and atomic cleanup apply. Returns detached data, adds no history.
@@ -826,6 +832,27 @@ class Memory:
         hits = self.recent(MAX_RECORDS, category)
         return random.choice(hits) if hits else None
 
+    def export_diary(self, destination, category=None):
+        """Write a human-readable chronological live-memory diary to a new file."""
+        if Path(destination).resolve() == self.path.resolve():
+            raise ValueError('Destination must differ from memory store')
+        hits = self.recent(MAX_RECORDS, category)
+        hits.sort(key=lambda hit: (hit['saved_at'] is None,
+                                  hit['saved_at'] or 0,
+                                  hit['category'], hit['key']))
+        lines = ['Vazir memory diary (UTC)', '']
+        for hit in hits:
+            day = (self._utc_day(hit['saved_at'])
+                   if hit['saved_at'] is not None else None)
+            label = str(day) if day is not None else 'unknown date'
+            key = json.dumps(hit['key'], ensure_ascii=False)
+            lines.append(f"{label} | {hit['category']} | {key}")
+            lines.append(json.dumps(hit['value'], ensure_ascii=False,
+                                    allow_nan=False, indent=2))
+            lines.append('')
+        raw = ('\n'.join(lines) + '\n').encode('utf-8')
+        return self._snapshot_file(destination, raw)
+
     def recent(self, limit=5, category=None):
         """Return at most limit live records, newest save first; legacy time None."""
         if type(limit) is not int or limit < 0:
@@ -1272,6 +1299,41 @@ def selftest():
             with self.assertRaises(ValueError):
                 m.memory_of_the_day()
             self.assertEqual(self.path.read_text(), '{')
+
+        def test_v22_diary_export(self):
+            m = self.memory
+            destination = self.path.with_name('diary.txt')
+            with patch.object(time, 'time', return_value=86400):
+                m.save('tasks', 'a\nheading', {'Urdu': 'یاد', 'items': [1, None]})
+            with patch.object(time, 'time', return_value=172800):
+                m.save('preferences', 'b', False)
+            m.save('tasks', 'hidden', 'secret archive')
+            m.archive('tasks', 'hidden')
+            before = self.path.read_bytes()
+            self.assertEqual(m.export_diary(destination), str(destination))
+            text = destination.read_text(encoding='utf-8')
+            self.assertIn('یاد', text)
+            self.assertIn('1970-01-02 | tasks | "a\\nheading"', text)
+            self.assertLess(text.index('1970-01-02'), text.index('1970-01-03'))
+            self.assertNotIn('secret archive', text)
+            self.assertEqual(self.path.read_bytes(), before)
+            with self.assertRaises(FileExistsError):
+                m.export_diary(destination)
+            with self.assertRaises(ValueError):
+                m.export_diary(self.path)
+            other = self.path.with_name('other.txt')
+            with self.assertRaises(ValueError):
+                m.export_diary(other, 'bad')
+            with patch.object(os, 'link', side_effect=OSError('disk')):
+                with self.assertRaises(OSError):
+                    m.export_diary(other)
+            self.assertFalse(other.exists())
+            self.assertEqual(list(self.path.parent.glob('.memory-*')), [])
+            m.export_diary(other, 'conversations')
+            self.assertEqual(other.read_text(), 'Vazir memory diary (UTC)\n\n')
+            self.path.write_text('{', encoding='utf-8')
+            with self.assertRaises(ValueError):
+                m.export_diary(self.path.with_name('broken.txt'))
 
         def test_v13_categories_empty_order_counts_and_detachment(self):
             m = self.memory
