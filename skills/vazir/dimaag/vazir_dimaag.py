@@ -1,5 +1,8 @@
-"""Optional Dimaag v3: default-off companion, never replaces Vazir core.
+"""Optional Dimaag v4: default-off companion, never replaces Vazir core.
 Usage: python3 skills/vazir/dimaag/vazir_dimaag.py 'hello'; --test
+Context: per-instance RAM only, last VAZIR_DIMAAG_CONTEXT_LINES messages
+(default 6, clamped 0..40; 0 disables). Each stored message is one line,
+up to 512 characters; clear_context() erases it. Opt-in sends history too.
 Input: question string; env VAZIR_DIMAAG_ENABLED=1 opts in (default off).
 API: Dimaag(enabled=None, core=None).reply(question). Pass the caller's
 existing rule responder as core(question); its result is preserved unchanged.
@@ -21,7 +24,7 @@ import os
 import re
 from urllib import request
 
-VERSION = 3
+VERSION = 4
 
 
 def core_rules(question):
@@ -73,17 +76,46 @@ def models():
     return list(dict.fromkeys(selected))
 
 
+def context_lines():
+    raw = os.environ.get('VAZIR_DIMAAG_CONTEXT_LINES', '6')
+    try:
+        value = int(raw)
+    except (ValueError, TypeError):
+        return 6
+    return max(0, min(40, value))
+
+
 class Dimaag:
     def __init__(self, enabled=None, core=None):
         self.enabled = switch(os.environ.get('VAZIR_DIMAAG_ENABLED', '') if enabled is None else enabled)
+        self._history = []
         self.core = core if core is not None else core_rules
         if not callable(self.core):
             raise ValueError('core must be callable')
+
+    def clear_context(self):
+        self._history.clear()
+
+    def _finish(self, question, result):
+        limit = context_lines()
+        if self.enabled and limit:
+            answer = result['answer']
+            if not isinstance(answer, str):
+                answer = '[core rules response]'
+            for role, content in (('user', question), ('assistant', answer)):
+                self._history.append({'role': role, 'content': ' '.join(content.splitlines())[:512]})
+            self._history[:] = self._history[-limit:]
+        else:
+            self.clear_context()
+        return result
 
     def reply(self, question):
         if not isinstance(question, str) or not question.strip() or len(question) > 8000:
             raise ValueError('question must be nonblank text of at most 8000 characters')
         question = question.strip()
+        limit = context_lines()
+        self._history[:] = self._history[-limit:] if self.enabled and limit else []
+        messages = [dict(item) for item in self._history] + [{'role': 'user', 'content': question}]
         status = 'Dimaag off: core rules' if not self.enabled else 'No optional API configured: core rules'
         if self.enabled:
             if not os.environ.get('OPENROUTER_API_KEY', '').strip():
@@ -95,13 +127,13 @@ class Dimaag:
                     routes = []
                 for model in routes:
                     try:
-                        answer = send(model, [{'role': 'user', 'content': question}])
-                        return {'source': 'llm', 'answer': answer, 'status': 'optional free API', 'model': model}
+                        answer = send(model, messages)
+                        return self._finish(question, {'source': 'llm', 'answer': answer, 'status': 'optional free API', 'model': model})
                     except Exception:
                         # Continue without logging private exceptions or making a paid call.
                         continue
                 status = 'All free routes unavailable or invalid: core rules'
-        return {'source': 'core', 'answer': self.core(question), 'status': status}
+        return self._finish(question, {'source': 'core', 'answer': self.core(question), 'status': status})
 
 
 def switch_selftest():
@@ -206,12 +238,46 @@ def chain_selftest():
             assert models() == ['a:free', 'b:free']
 
 
+def context_selftest():
+    import sys
+    from unittest.mock import patch
+    env = {'OPENROUTER_API_KEY': 'mock', 'VAZIR_DIMAAG_CONTEXT_LINES': '2'}
+    with patch.dict(os.environ, env, clear=True), patch.object(sys.modules[__name__], 'send', return_value='hello\nfriend') as mocked:
+        brain = Dimaag(True)
+        brain.reply('my name is A')
+        brain.reply('what is my name?')
+        messages = mocked.call_args.args[1]
+        assert messages[0]['content'] == 'my name is A'
+        assert messages[1]['content'] == 'hello friend'
+        assert messages[2]['content'] == 'what is my name?'
+        assert len(brain._history) == 2 and not Dimaag(True)._history
+        brain.reply('x' * 8000)
+        assert all(len(item['content']) <= 512 for item in brain._history)
+        brain.clear_context()
+        assert brain._history == []
+        with patch.dict(os.environ, {'VAZIR_DIMAAG_CONTEXT_LINES': '0'}):
+            brain.reply('no history')
+            assert not brain._history
+        brain.reply('retained')
+        brain.enabled = False
+        brain.reply('off')
+        assert not brain._history
+    for raw, expected in (('broken', 6), ('-2', 0), ('999', 40), ('0', 0)):
+        with patch.dict(os.environ, {'VAZIR_DIMAAG_CONTEXT_LINES': raw}):
+            assert context_lines() == expected
+    with patch.dict(os.environ, {}, clear=True):
+        brain = Dimaag(True)
+        assert brain.reply('offline context')['source'] == 'core'
+        assert len(brain._history) == 2
+
+
 def selftest():
     from unittest.mock import patch
     with patch.dict(os.environ, {}, clear=True):
         switch_selftest()
         api_selftest()
         chain_selftest()
+        context_selftest()
 
 
 def main():
