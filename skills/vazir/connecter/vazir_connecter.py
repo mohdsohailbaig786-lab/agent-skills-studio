@@ -4,6 +4,23 @@ Inputs: environment credentials and explicit online=True; never prints secrets.
 Outputs: JSON-compatible status dictionaries. Offline by default, stdlib only.
 Failures: key nahi hai, offline, net nahi mila, or sanitized API errors.
 Network: HTTPS only when explicitly enabled; selftest uses mock transports.
+
+Environment: YOUTUBE_ACCESS_TOKEN, TELEGRAM_BOT_TOKEN, TIKTOK_ACCESS_TOKEN,
+META_ACCESS_TOKEN, X_ACCESS_TOKEN, GMAIL_ACCESS_TOKEN, GITHUB_TOKEN.
+OAuth tokens are obtained by the owner, never generated, saved or logged here.
+Example: YouTube().latest_videos("channel-id") returns offline, no network.
+Example: Telegram(online=True).send(chat_id, "hello", approved=True).
+TikTok/Meta/X require enabled=True and free_access=True after independent
+no-cost entitlement review. This flag is not proof a platform plan is free.
+Gmail requires standard_tier=True (Standard Tier never incurs Cloud charges).
+Never enable paid/scaled tiers. No route buys quota, ads, paid broadcasts or plans.
+Multi-post targets are explicit named adapter/options tuples; success may be
+partial and no failed/uncertain write is retried automatically.
+YouTube uploads are private, <=25 MiB. TikTok needs an approved app, video.publish
+scope and verified hosted media; Instagram requires a professional linked account.
+GitHub management is read-only: owner repos, latest deployment, sampled Actions.
+No OAuth refresh flow or secret persistence. Expired credentials return API errors.
+
 """
 import json
 import os
@@ -12,7 +29,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-VERSION = 9
+VERSION = 10
 KEYS = {"youtube": "YOUTUBE_ACCESS_TOKEN", "telegram": "TELEGRAM_BOT_TOKEN",
         "tiktok": "TIKTOK_ACCESS_TOKEN", "meta": "META_ACCESS_TOKEN",
         "x": "X_ACCESS_TOKEN", "email": "GMAIL_ACCESS_TOKEN", "github": "GITHUB_TOKEN"}
@@ -22,6 +39,15 @@ def result(ok=False, error=None, data=None):
     return {"ok": ok, "error": error, "data": data}
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _open(req, timeout):
+    return urllib.request.build_opener(_NoRedirect()).open(req, timeout=timeout)
+
+
 class Connector:
     def __init__(self, platform, online=False, env=None, transport=None):
         if platform not in KEYS:
@@ -29,23 +55,32 @@ class Connector:
         self.platform = platform
         self.online = online is True
         self.env = os.environ if env is None else env
-        self.transport = transport or urllib.request.urlopen
+        self.transport = transport or _open
 
     def request(self, url, method="GET", payload=None, headers=None, raw=None):
         if not self.online:
             return result(error="offline")
-        token = self.env.get(KEYS[self.platform], "").strip()
-        if not token:
+        token = self.env.get(KEYS[self.platform], "")
+        if not isinstance(token, str) or not token.strip():
             return result(error="key nahi hai")
-        if not url.startswith("https://"):
+        token = token.strip()
+        if not isinstance(url, str) or not url.startswith("https://"):
             return result(error="HTTPS required")
-        body = raw if raw is not None else (json.dumps(payload).encode() if payload is not None else None)
-        h = {"Authorization": "Bearer " + token, "Content-Type": "application/json"}
-        h.update(headers or {})
+        hosts = {"youtube": "www.googleapis.com", "telegram": "api.telegram.org",
+                 "tiktok": "open.tiktokapis.com", "meta": "graph.facebook.com",
+                 "x": "api.x.com", "email": "gmail.googleapis.com", "github": "api.github.com"}
+        parsed = urllib.parse.urlsplit(url)
+        if parsed.netloc != hosts[self.platform]:
+            return result(error="platform host required")
         try:
+            body = raw if raw is not None else (json.dumps(payload).encode() if payload is not None else None)
+            h = {"Authorization": "Bearer " + token, "Content-Type": "application/json"}
+            h.update(headers or {})
             req = urllib.request.Request(url, data=body, headers=h, method=method)
             with self.transport(req, timeout=15) as response:
                 data = json.loads(response.read(2097152).decode("utf-8"))
+            if self.platform == "github" and isinstance(data, list):
+                return result(True, data=data)
             if not isinstance(data, dict):
                 return result(error="invalid API response")
             error = data.get("error")
@@ -61,7 +96,7 @@ class Connector:
 
     def test_connection(self):
         urls = {"youtube": "https://www.googleapis.com/youtube/v3/channels?part=id&mine=true",
-                "telegram": "https://api.telegram.org/bot" + self.env.get(KEYS["telegram"], "") + "/getMe",
+                "telegram": "https://api.telegram.org/bot" + str(self.env.get(KEYS["telegram"], "") or "") + "/getMe",
                 "tiktok": "https://open.tiktokapis.com/v2/user/info/?fields=open_id",
                 "meta": "https://graph.facebook.com/v22.0/me?fields=id",
                 "x": "https://api.x.com/2/users/me",
@@ -166,7 +201,7 @@ class Telegram(Connector):
     def call(self, method, payload=None):
         if method not in ("getMe", "getUpdates", "sendMessage"):
             return result(error="invalid Telegram method")
-        token = self.env.get(KEYS["telegram"], "")
+        token = str(self.env.get(KEYS["telegram"], "") or "")
         return self.request("https://api.telegram.org/bot" + urllib.parse.quote(token, safe=":") + "/" + method, "POST", payload or {})
 
     def send(self, chat_id, text, approved=False):
@@ -516,6 +551,114 @@ def feature_test_9():
     assert not Gmail(env={}).read()["ok"]
 
 
+
+class GitHub(Connector):
+    """Read-only owner repository management: deploy health and Actions statistics.
+    Uses existing free REST read endpoints, never triggers a billable workflow.
+    Reference: https://docs.github.com/en/rest/actions/workflow-runs
+    """
+    ROOT = "https://api.github.com"
+
+    def __init__(self, **kwargs):
+        super().__init__("github", **kwargs)
+
+    def get(self, route):
+        return self.request(self.ROOT + route, headers={"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"})
+
+    def repos(self):
+        return self.get("/user/repos?affiliation=owner&per_page=100")
+
+    def owner_route(self, repo):
+        import re
+        if not isinstance(repo, str) or not re.fullmatch(r"[A-Za-z0-9_-]+(?:[.][A-Za-z0-9_-]+)*/[A-Za-z0-9_.-]+", repo) or repo.split("/")[1] in (".", ".."):
+            return result(error="owner/repo required")
+        identity = self.get("/user")
+        if not identity["ok"]:
+            return identity
+        if not isinstance(identity["data"], dict):
+            return result(error="invalid identity response")
+        login = identity["data"].get("login", "")
+        if not isinstance(login, str) or login.lower() != repo.split("/")[0].lower():
+            return result(error="owner repositories only")
+        return result(True, data="/repos/" + repo)
+
+    def actions_stats(self, repo, limit=30):
+        if type(limit) is not int or not 1 <= limit <= 100:
+            return result(error="limit must be 1 to 100")
+        route = self.owner_route(repo)
+        if not route["ok"]:
+            return route
+        runs = self.get(route["data"] + "/actions/runs?per_page=" + str(limit))
+        if not runs["ok"]:
+            return runs
+        if not isinstance(runs["data"], dict):
+            return result(error="invalid Actions response")
+        rows = runs["data"].get("workflow_runs")
+        if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
+            return result(error="invalid Actions response")
+        counts = {}
+        for row in rows:
+            state = row.get("conclusion") or row.get("status") or "unknown"
+            if not isinstance(state, str):
+                return result(error="invalid Actions state")
+            counts[state] = counts.get(state, 0) + 1
+        return result(True, data={"sample_count": len(rows), "total_count": runs["data"].get("total_count"), "counts": counts, "runs": rows})
+
+    def deploy_status(self, repo):
+        route = self.owner_route(repo)
+        if not route["ok"]:
+            return route
+        deployments = self.get(route["data"] + "/deployments?per_page=1")
+        if not deployments["ok"]:
+            return deployments
+        rows = deployments["data"]
+        if not isinstance(rows, list):
+            return result(error="invalid deployments response")
+        if not rows:
+            return result(True, data={"deployment": None, "statuses": []})
+        deployment = rows[0]
+        did = deployment.get("id") if isinstance(deployment, dict) else None
+        if type(did) is not int or did <= 0:
+            return result(error="invalid deployment id")
+        statuses = self.get(route["data"] + "/deployments/" + str(did) + "/statuses?per_page=10")
+        if not statuses["ok"]:
+            return statuses
+        if not isinstance(statuses["data"], list):
+            return result(error="invalid deployment statuses")
+        return result(True, data={"deployment": deployment, "statuses": statuses["data"]})
+
+
+def feature_test_10():
+    import io
+    calls = []
+    def mock(req, timeout):
+        calls.append(req.full_url)
+        if req.full_url.endswith("/user"):
+            payload = {"login": "owner"}
+        elif "/actions/runs" in req.full_url:
+            payload = {"total_count": 3, "workflow_runs": [{"conclusion": "success"}, {"conclusion": "failure"}, {"status": "in_progress"}]}
+        elif "/statuses" in req.full_url:
+            payload = [{"state": "success"}]
+        elif "/deployments" in req.full_url:
+            payload = [{"id": 1}]
+        else:
+            payload = [{"name": "repo"}]
+        return io.BytesIO(json.dumps(payload).encode())
+    c = GitHub(online=True, env={"GITHUB_TOKEN": "fixture"}, transport=mock)
+    assert c.actions_stats("owner/repo")["data"]["counts"]["success"] == 1
+    assert c.deploy_status("owner/repo")["data"]["statuses"][0]["state"] == "success"
+    assert c.repos()["ok"]
+    assert c.request("https://example.com")["error"] == "platform host required"
+    assert _NoRedirect().redirect_request(None, None, 302, "", {}, "https://example.com") is None
+    assert not c.actions_stats("stranger/repo")["ok"]
+    assert not c.deploy_status("owner/..")["ok"]
+    assert not c.actions_stats("owner/repo", 101)["ok"]
+    assert GitHub(env={}).actions_stats("owner/repo")["error"] == "offline"
+    c.transport = lambda req, timeout: io.BytesIO(b"[]")
+    assert not c.actions_stats("owner/repo")["ok"]
+    assert Connector("github", True, {"GITHUB_TOKEN": None}).test_connection()["error"] == "key nahi hai"
+
+
 def selftest():
     import io
     import unittest
@@ -550,6 +693,7 @@ def selftest():
     feature_test_7()
     feature_test_8()
     feature_test_9()
+    feature_test_10()
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(Tests)
     return unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful()
 
