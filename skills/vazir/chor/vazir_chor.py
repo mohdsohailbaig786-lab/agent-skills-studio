@@ -1,8 +1,15 @@
-"""CHOR v2: offline edit-pattern analysis, not copying footage or caption words.
+"""CHOR v3: offline edit-pattern analysis, not copying footage or caption words.
 
 Usage: python3 vazir_chor.py analyze own.mp4 [--captions own.srt]
        python3 vazir_chor.py --test
-Report: python3 vazir_chor.py report own.mp4 [--captions own.srt]
+Report: python3 vazir_chor.py report reference.mp4 > style.json
+Apply: python3 vazir_chor.py apply own.mp4 style.json new.mp4 [--dry-run]
+Optional --captions own.srt transfers timing to caller-provided words only.
+Rendering writes a new MP4 atomically, <=20 MiB/16 MP, preserving sampled audio.
+Existing outputs are never overwritten. Needs local libx264/AAC, and libass
+only when captions are supplied. Unmeasured grade uses a neutral adjustment.
+Only measured cuts/pacing/grade/timing transfer; unknown transitions/typefaces
+are not reproduced. Source windows may overlap. --dry-run writes no output.
 Python API: pattern({'duration': 10, 'cuts': [2, 5], 'captions': []}).
 Inputs: local MP4/MOV/MKV/WebM, <=20 MiB, video frames <=16 MP, <=600 s;
 optional UTF-8 SRT <=20 MiB. ffmpeg/ffprobe are optional for the stdlib core,
@@ -51,11 +58,11 @@ def local_file(path, extensions=None):
         raise ChorError('Cannot read local file') from exc
 
 
-def run_tool(args):
+def run_tool(args, *, cwd=None):
     """No shell, no stdin prompt; bounded runtime, explicit failure."""
     try:
         return subprocess.run(args, stdin=subprocess.DEVNULL, capture_output=True,
-                              check=True, timeout=60)
+                              check=True, timeout=60, cwd=cwd)
     except subprocess.TimeoutExpired as exc:
         raise ChorError('Local media command exceeded 60 seconds') from exc
     except (OSError, subprocess.CalledProcessError) as exc:
@@ -273,6 +280,165 @@ def style_report(analysis):
         raise ChorError('Incomplete style analysis') from exc
 
 
+def plan_style(style, info):
+    """Build a deterministic montage using only the caller's source frames.
+
+    Repeats reference shot durations, samples source positions across the clip,
+    and preserves audio from those same source windows. No reference media used.
+    """
+    if not isinstance(style, dict):
+        raise ChorError('Expected style object')
+    style = style.get('pattern', style)
+    try:
+        validated = pattern({'duration': style['duration'], 'cuts': style['cuts'],
+                             'captions': style['captions']['timings']})
+        duration = number(info['duration'], 'source duration', positive=True)
+        if duration > MAX_SECONDS:
+            raise ChorError('Source exceeds 600 seconds')
+        segments, elapsed, index = [], 0.0, 0
+        lengths = validated['shot_lengths']
+        if min(lengths) < 0.1:
+            raise ChorError('Shot durations under 0.1 seconds are unsupported')
+        while elapsed < duration-0.001:
+            length = min(lengths[index % len(lengths)], duration-elapsed)
+            start = ((index*0.61803398875) % 1.0) * max(0.0, duration-length)
+            segments.append({'start': round(start, 6), 'duration': round(length, 6)})
+            elapsed += length
+            index += 1
+            if index > 1000:
+                raise ChorError('Style needs more than 1000 source segments')
+        return {'duration': duration, 'segments': segments,
+                'caption_timings': validated['captions']['timings'],
+                'reference_grade': style.get('grade', {}),
+                'warnings': ['Source windows may repeat or overlap; inspect the montage.',
+                             'Only measured pacing/grade/caption timings transfer, not unseen typography or transitions.']}
+    except (KeyError, TypeError) as exc:
+        raise ChorError('Incomplete style or source metadata') from exc
+
+
+def retime_captions(text, timings, duration):
+    """Reuse only caller-supplied words, with reference timing when available."""
+    parsed = parse_srt(text)
+    blocks = re.split(r'\n\s*\n', text.lstrip('\ufeff').replace('\r\n', '\n').strip())
+    words = []
+    for block in blocks:
+        if not block.strip():
+            continue
+        lines = block.splitlines()
+        if lines[0].strip().isdigit():
+            lines = lines[1:]
+        words.append('\n'.join(lines[1:]))
+    if not parsed:
+        return ''
+    if not isinstance(timings, list):
+        raise ChorError('Expected caption timing list')
+    pattern({'duration': duration, 'cuts': [], 'captions': timings})
+    template = timings or [{'start': c['start'], 'end': c['end']} for c in parsed]
+    cycle = max(t['end'] for t in template)
+    if cycle <= 0:
+        raise ChorError('Invalid caption template')
+    def stamp(seconds):
+        total = int(round(seconds*1000))
+        h, rem = divmod(total, 3600000)
+        m, rem = divmod(rem, 60000)
+        s, ms = divmod(rem, 1000)
+        return f'{h:02d}:{m:02d}:{s:02d},{ms:03d}'
+    output = []
+    for index, text in enumerate(words):
+        slot = template[index % len(template)]
+        offset = (index // len(template))*cycle
+        start, end = slot['start']+offset, min(duration, slot['end']+offset)
+        if start >= duration or end <= start:
+            break
+        # Drop ASS override syntax; captions are data, never filter expressions.
+        text = re.sub(r'\{[^}]*\}', '', text)
+        output.append(f'{len(output)+1}\n{stamp(start)} --> {stamp(end)}\n{text}\n')
+    return '\n'.join(output)
+
+
+def grade_filter(reference, source):
+    """Bounded relative luma/saturation adjustment; no invented grading LUT."""
+    try:
+        target_y = number(reference['mean_luma'], 'reference luma')
+        source_y = number(source['mean_luma'], 'source luma')
+        target_s = number(reference['mean_saturation'], 'reference saturation')
+        source_s = number(source['mean_saturation'], 'source saturation')
+        if max(target_y, source_y, target_s, source_s) > 255:
+            raise ChorError('Grade statistics out of range')
+        brightness = max(-0.12, min(0.12, (target_y-source_y)/255))
+        saturation = max(0.6, min(1.4, target_s/source_s)) if source_s else 1.0
+        return f'eq=brightness={brightness:.6f}:saturation={saturation:.6f}'
+    except (KeyError, TypeError, ChorError):
+        return 'eq=brightness=0:saturation=1'
+
+
+def apply_style(video, style_path, output, *, captions=None, dry_run=False):
+    """Render atomically with ffmpeg; never overwrite any existing output."""
+    import tempfile
+    import os
+    info = media_info(video)
+    try:
+        style = json.loads(local_file(style_path, {'.json'}).read_text(encoding='utf-8'))
+    except (OSError, UnicodeError, ValueError) as exc:
+        raise ChorError('Cannot read style JSON') from exc
+    plan = plan_style(style, info)
+    destination = Path(output).expanduser().resolve()
+    if destination.suffix.lower() != '.mp4' or destination.exists():
+        raise ChorError('Choose a new .mp4 output path; overwrite is forbidden')
+    own_captions = None
+    if captions:
+        try:
+            own_captions = retime_captions(local_file(captions, {'.srt'}).read_text(
+                encoding='utf-8-sig'), plan['caption_timings'], plan['duration'])
+        except (OSError, UnicodeError) as exc:
+            raise ChorError('Cannot read own UTF-8 captions') from exc
+    if dry_run:
+        return dict(plan, rendered=False)
+    grade = grade_filter(plan['reference_grade'], measure_grade(info))
+    try:
+        with tempfile.TemporaryDirectory(prefix='chor-', dir=destination.parent) as directory:
+            folder = Path(directory)
+            filters, labels = [], []
+            for i, segment in enumerate(plan['segments']):
+                start, length = segment['start'], segment['duration']
+                filters.append(f'[0:v]trim=start={start}:duration={length},setpts=PTS-STARTPTS[v{i}]')
+                labels.append(f'[v{i}]')
+                if info['audio']:
+                    filters.append(f'[0:a]atrim=start={start}:duration={length},asetpts=PTS-STARTPTS[a{i}]')
+                    labels.append(f'[a{i}]')
+            audio = 1 if info['audio'] else 0
+            filters.append(''.join(labels)+f'concat=n={len(plan["segments"])}:v=1:a={audio}[joined]'
+                           + ('[audio]' if audio else ''))
+            visual = "[joined]scale=w='min(1280,iw)':h='min(720,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2,"+grade
+            if own_captions:
+                (folder/'captions.srt').write_text(own_captions, encoding='utf-8')
+                visual += ',subtitles=captions.srt'
+            filters.append(visual+'[video]')
+            (folder/'filters.txt').write_text(';\n'.join(filters), encoding='utf-8')
+            args = ['ffmpeg', '-nostdin', '-v', 'error', '-n', '-protocol_whitelist',
+                    'file,pipe', '-i', info['path'], '-filter_complex_script', 'filters.txt',
+                    '-map', '[video]']
+            if audio:
+                args += ['-map', '[audio]', '-c:a', 'aac', '-b:a', '96k']
+            # Bound expected output bitrate; enforce the actual byte limit afterward.
+            bitrate = max(32000, min(2000000, int(MAX_BYTES*8*0.8/plan['duration'])-96000))
+            args += ['-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p',
+                     '-b:v', str(bitrate), '-maxrate', str(bitrate), '-bufsize', str(bitrate*2),
+                     '-t', str(plan['duration']), '-movflags', '+faststart', 'render.mp4']
+            run_tool(args, cwd=directory)
+            rendered = folder/'render.mp4'
+            if not rendered.is_file() or not 0 < rendered.stat().st_size <= MAX_BYTES:
+                raise ChorError('Rendered output exceeds 20 MiB or is empty')
+            final = media_info(rendered)
+            if abs(final['duration']-plan['duration']) > 0.25:
+                raise ChorError('Rendered output duration mismatch')
+            # Exclusive link prevents race-time overwrites, on the same filesystem.
+            os.link(rendered, destination)
+        return dict(plan, rendered=True, output=str(destination))
+    except (OSError, ValueError) as exc:
+        raise ChorError('Cannot write new output; check path and local ffmpeg codecs') from exc
+
+
 def selftest():
     from unittest.mock import patch
     from types import SimpleNamespace
@@ -321,6 +487,35 @@ def selftest():
     with patch(__name__+'.local_file', return_value=Path('/tmp/own.mp4')), patch(
             __name__+'.run_tool', return_value=SimpleNamespace(stdout=b'{}')):
         fails(lambda: media_info('own.mp4'))
+    plan = plan_style(base, {'duration': 8})
+    assert abs(sum(s['duration'] for s in plan['segments'])-8) < 0.001
+    assert all(s['start'] >= 0 and s['start']+s['duration'] <= 8.000001 for s in plan['segments'])
+    assert grade_filter({}, {}) == 'eq=brightness=0:saturation=1'
+    own = '1\n00:00:01,000 --> 00:00:02,000\nOWN WORDS\n'
+    retimed = retime_captions(own, [{'start': 3, 'end': 4}], 8)
+    assert '00:00:03,000 --> 00:00:04,000' in retimed and 'OWN WORDS' in retimed
+    fails(lambda: plan_style({}, {'duration': 8}))
+    fails(lambda: plan_style(base, {'duration': float('inf')}))
+    import tempfile
+    with tempfile.TemporaryDirectory() as directory:
+        folder = Path(directory)
+        style_path = folder/'style.json'
+        style_path.write_text(json.dumps(base), encoding='utf-8')
+        destination = folder/'new.mp4'
+        with patch(__name__+'.media_info', return_value=info):
+            dry = apply_style('own.mp4', style_path, destination, dry_run=True)
+            assert dry['rendered'] is False and not destination.exists()
+            fails(lambda: apply_style('own.mp4', style_path, folder/'bad.avi', dry_run=True))
+        def render(args, *, cwd=None):
+            assert args[0] == 'ffmpeg' and '-n' in args
+            (Path(cwd)/'render.mp4').write_bytes(b'mocked media')
+            return SimpleNamespace(stdout=b'', stderr=b'')
+        with patch(__name__+'.media_info', return_value=info), patch(
+                __name__+'.measure_grade', return_value={}), patch(
+                    __name__+'.run_tool', side_effect=render):
+            result = apply_style('own.mp4', style_path, destination)
+            assert result['rendered'] and destination.read_bytes() == b'mocked media'
+            fails(lambda: apply_style('own.mp4', style_path, destination))
     metadata = {'streams': [{'codec_type': 'video', 'width': 320, 'height': 240}],
                 'format': {'duration': '10.0'}}
     with patch(__name__+'.local_file', return_value=Path('/tmp/own.mp4')), patch(
@@ -334,6 +529,25 @@ def selftest():
         metadata['format']['duration'] = 'nan'
         tool.return_value = SimpleNamespace(stdout=json.dumps(metadata).encode())
         fails(lambda: media_info('own.mp4'))
+    fails(lambda: transition_candidates([(1, 0.1), (0.5, 0.2)]))
+    fails(lambda: retime_captions(own, [{'start': 3, 'end': 2}], 8))
+    assert retime_captions('', [], 8) == ''
+    with tempfile.TemporaryDirectory() as directory:
+        folder = Path(directory)
+        style_path = folder/'style.json'
+        style_path.write_text(json.dumps(base), encoding='utf-8')
+        destination = folder/'failed.mp4'
+        with patch(__name__+'.media_info', return_value=info), patch(
+                __name__+'.measure_grade', return_value={}), patch(
+                    __name__+'.run_tool', side_effect=ChorError('render failed')):
+            fails(lambda: apply_style('own.mp4', style_path, destination))
+            assert not destination.exists()
+        bad_info = dict(info, duration=5)
+        with patch(__name__+'.media_info', side_effect=[info, bad_info]), patch(
+                __name__+'.measure_grade', return_value={}), patch(
+                    __name__+'.run_tool', side_effect=render):
+            fails(lambda: apply_style('own.mp4', style_path, destination))
+            assert not destination.exists()
     print('CHOR selftest PASS (offline mocked media tools)')
 
 
@@ -347,16 +561,26 @@ def main():
     report = commands.add_parser('report')
     report.add_argument('video')
     report.add_argument('--captions')
+    apply = commands.add_parser('apply')
+    apply.add_argument('video')
+    apply.add_argument('style')
+    apply.add_argument('output')
+    apply.add_argument('--captions')
+    apply.add_argument('--dry-run', action='store_true')
     args = parser.parse_args()
     if args.test:
         selftest()
         return 0
     if not args.command:
-        parser.error('choose analyze, report or --test')
+        parser.error('choose analyze, report, apply or --test')
     try:
-        result = analyze_video(args.video, args.captions)
-        if args.command == 'report':
-            result = style_report(result)
+        if args.command == 'apply':
+            result = apply_style(args.video, args.style, args.output,
+                                 captions=args.captions, dry_run=args.dry_run)
+        else:
+            result = analyze_video(args.video, args.captions)
+            if args.command == 'report':
+                result = style_report(result)
         print(json.dumps(result, ensure_ascii=False))
         return 0
     except ChorError as exc:
