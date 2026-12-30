@@ -1,13 +1,4 @@
-"""Route explicit local requests to the six Vazir skills.
-Usage: python3 skills/vazir/vazir.py language '{"text":"नमस्ते"}'
-Python API: run(module, **kwargs); self-tests: --test.
-Input: module name and a JSON object of operation arguments. Output: JSON.
-Invalid arguments and skill failures exit nonzero. Offline; OCR needs local
-Pillow, Tesseract and language data. Files are touched only by explicit requests.
-"""
-import argparse
-import json
-import sys
+"""Route explicit local requests to Vazir skills through explicit local commands (CORE v2).
 Usage: python3 skills/vazir/vazir.py language '{"text":"नमस्ते"}'
 Python API: run(module, **kwargs); self-tests: --test.
 Input: module name and a JSON object of operation arguments. Output: JSON.
