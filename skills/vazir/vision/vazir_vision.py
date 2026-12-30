@@ -1,4 +1,4 @@
-"""Vazir Vision v8: offline OCR for a single scanned page or image.
+"""Vazir Vision v9: offline OCR for a single scanned page or image.
 
 
 
@@ -25,15 +25,15 @@ conservative heuristic is not perspective correction or semantic segmentation.
 Boxes are [x, y, width, height] in the cropped/corrected image, with white tilt padding;
 width/height describe that image, not the original camera coordinates.
 Padding that would exceed 16 MP skips tilt correction. Heavy skew, arbitrary
-90-degree rotation without EXIF and perspective distortion are not corrected.
+perspective distortion are not corrected.
 Runtime needs local Pillow, Tesseract 5 and the selected language data.
-Both 0 and 180-degree orientations are tried with the selected OCR languages.
+All 0, 90, 180 and 270-degree orientations are tried with the selected OCR languages.
 A 180-degree candidate wins only with >=2 words, >=6 characters, confidence
 >=50 and a >=10 point character-weighted confidence gain; ties, blank and
 ambiguous text keep the prepared orientation. This heuristic can miss short
 or difficult text. Boxes/layout come from the winning OCR pass, not a remap.
-Two orientation probes precede the final OCR on the selected pixels. Each
-pass has a 30-second timeout (up to 90 seconds total OCR); failure in any pass
+Four orientation probes precede the final OCR on the selected pixels. Each
+pass has a 30-second timeout (up to 150 seconds total OCR); failure in any pass
 is an explicit error. All processing stays in memory.
 No network, credentials or paid API. No input or OCR text is written to disk.
 Blank OCR is successful with a warning. Invalid input or unavailable OCR
@@ -276,7 +276,12 @@ def prepare(path, *, cleanup=True, warnings=None, lang='eng'):
                 gray = clean_photo(gray)
             gray.save(output, format='PNG')
             png = orient_photo(output.getvalue(), gray.size, lang, warnings)
-            return png, gray.size
+            # Real PNG dimensions follow the selected orientation; mocked fixtures retain size.
+            size = gray.size
+            if png.startswith(b'\x89PNG\r\n\x1a\n') and len(png) >= 24:
+                import struct
+                size = struct.unpack('>II', png[16:24])
+            return png, size
     except (OSError, ValueError, SyntaxError, Image.DecompressionBombError) as exc:
         raise VisionError('Cannot decode local image') from exc
 
@@ -393,16 +398,36 @@ def prefer_half_turn(original, turned):
     return words >= 2 and letters >= 6 and after >= 50 and after >= before + 10
 
 
+def rotate_quarter(png, angle):
+    """Exact pixel permutation, no resampling; 90/270 swap dimensions."""
+    from PIL import Image
+    try:
+        with Image.open(io.BytesIO(png)) as image:
+            output = io.BytesIO()
+            operation = {90: Image.Transpose.ROTATE_90,
+                         270: Image.Transpose.ROTATE_270}[angle]
+            image.transpose(operation).save(output, format='PNG')
+            return output.getvalue()
+    except (OSError, ValueError, KeyError) as exc:
+        raise VisionError('Cannot rotate normalized image') from exc
+
+
 def orient_photo(png, size, lang, warnings=None):
-    """Select normalized pixels before the final OCR; keep legacy prepare output."""
+    """Probe all four orientations; require the v8 confidence margin."""
     original = recognize(png, size, lang)
-    rotated = rotate_half_turn(png)
-    turned = recognize(rotated, size, lang)
-    if prefer_half_turn(original, turned):
-        if warnings is not None:
-            warnings.append('Upside-down photo corrected (180 degrees)')
-        return rotated
-    return png
+    best, best_result, best_angle = png, original, 0
+    for angle in (180, 90, 270):
+        candidate = (rotate_half_turn(png) if angle == 180
+                     else rotate_quarter(png, angle))
+        dimensions = size if angle == 180 else size[::-1]
+        result = recognize(candidate, dimensions, lang)
+        if (prefer_half_turn(original, result)
+                and orientation_score(result)[0] > orientation_score(best_result)[0]):
+            best, best_result, best_angle = candidate, result, angle
+    if best_angle and warnings is not None:
+        warnings.append('Upside-down photo corrected (180 degrees)' if best_angle == 180
+                        else f'Sideways photo corrected ({best_angle} degrees)')
+    return best
 
 
 def analyze(path, lang='eng', *, cleanup=True):
@@ -714,30 +739,25 @@ def selftest():
     assert prefer_half_turn(weak, parse_layout(messy_turned, 20, 20))
     assert not prefer_half_turn(normal, parse_layout(
         header + first.replace('95.2', 'nan') + '5\t1\n', 20, 20))
-    with patch(__name__ + '.rotate_half_turn', return_value=b'png180'), patch.object(
-            subprocess, 'run') as run:
-        def response(text):
-            return subprocess.CompletedProcess([], 0, text.encode('utf-8'))
-        warnings = []
-        run.side_effect = [response(weak_tsv), response(messy_turned)]
-        assert orient_photo(b'png', (20, 20), 'hin+urd+eng', warnings) == b'png180'
-        assert warnings == ['Upside-down photo corrected (180 degrees)']
-        assert [c.kwargs['input'] for c in run.call_args_list] == [b'png', b'png180']
-        assert all(c.args[0][4] == 'hin+urd+eng' and c.kwargs['timeout'] == 30
-                   for c in run.call_args_list)
-        for before, after in ((fixture, weak_tsv), (fixture, fixture), (header, header)):
-            run.side_effect = [response(before), response(after)]
+    with patch(__name__ + '.rotate_half_turn', return_value=b'png180'), patch(
+            __name__ + '.rotate_quarter', side_effect=lambda png, angle: str(angle).encode()), patch(
+                __name__ + '.recognize') as ocr:
+        for angle, candidates in ((0, [normal, weak, weak, weak]),
+                                  (180, [weak, normal, weak, weak]),
+                                  (90, [weak, weak, normal, weak]),
+                                  (270, [weak, weak, weak, normal])):
+            ocr.side_effect = candidates
             warnings = []
-            assert orient_photo(b'png', (20, 20), 'eng', warnings) == b'png'
-            assert warnings == []
-        for bad in (response('incomplete'), subprocess.TimeoutExpired('tesseract', 30),
-                    FileNotFoundError(), subprocess.CalledProcessError(1, 'tesseract'),
-                    subprocess.CompletedProcess([], 0, b'\xff')):
-            run.side_effect = [response(fixture), bad]
-            expect_error(lambda: orient_photo(b'png', (20, 20), 'eng'))
-        run.side_effect = [response(fixture)]
-        with patch(__name__ + '.rotate_half_turn', side_effect=VisionError('rotate')):
-            expect_error(lambda: orient_photo(b'png', (20, 20), 'eng'))
+            expected = {0: b'png', 180: b'png180', 90: b'90', 270: b'270'}[angle]
+            assert orient_photo(b'png', (20, 30), 'hin+urd+eng', warnings) == expected
+            assert bool(warnings) == bool(angle)
+            assert ocr.call_args_list[-1].args[1] == (30, 20)
+        for candidates in ([normal] * 4, [blank] * 4):
+            ocr.side_effect = candidates
+            assert orient_photo(b'png', (20, 30), 'eng') == b'png'
+        for bad in (VisionError('incomplete'), VisionError('timeout')):
+            ocr.side_effect = [normal, normal, bad]
+            expect_error(lambda: orient_photo(b'png', (20, 30), 'eng'))
     # The PNG helper must use an exact half-turn, with no resize/interpolation.
     image_api = SimpleNamespace(open=MagicMock(), Transpose=SimpleNamespace(ROTATE_180=3))
     with patch.dict(sys.modules, {'PIL': SimpleNamespace(Image=image_api)}):
@@ -749,7 +769,7 @@ def selftest():
         image.transpose.return_value.save.assert_called_once()
         image_api.open.side_effect = OSError('decode')
         expect_error(lambda: rotate_half_turn(b'bad'))
-    print('Vazir Vision selftest PASS (mocked OCR; 0/180 orientation)')
+    print('Vazir Vision selftest PASS (mocked OCR; four orientations)')
 
 
 
