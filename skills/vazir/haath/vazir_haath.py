@@ -1,4 +1,4 @@
-"""Haath v2: explicit offline file rename, move and copy (stdlib only).
+"""Haath v3: explicit offline file rename, move and copy (stdlib only).
 
 Examples: copy("draft.txt", "backup.txt"); rename("draft.txt", "final.txt");
 move("final.txt", "archive/final.txt"). Run python3 vazir_haath.py --test.
@@ -199,6 +199,81 @@ def unzip(source, destination, max_files=1000, max_bytes=100 * 1024 * 1024):
     return {"destination": str(dst), "files": sum(not d for _, _, d in entries)}
 
 
+def batch(sources, rule, dry_run=True):
+    """Apply one declarative rename/copy/move rule to up to 1000 files.
+
+    Example: batch(files, {"operation": "rename", "prefix": "done_"}) previews;
+    pass dry_run=False to execute. A rule has operation and optional prefix /
+    suffix around each file's stem (extension retained). Copy/move additionally
+    require destination, an existing directory. Rename stays in each source's
+    directory. No globs, code evaluation, recursion or implicit file discovery.
+
+    Preflight every source and destination before any write: invalid rules,
+    missing sources, duplicate sources, collisions and symlinks raise ValueError
+    or OSError without changes. An empty source list returns an empty report.
+    Execution is NOT transactional: stop on first I/O/validation failure and
+    return completed/failed/not_run item statuses and an error. Earlier work is
+    retained; inspect a failed move/rename for both paths after unlink failure.
+    Reports preserve input order. dry_run defaults True and must be a bool.
+    Trusted, non-concurrently-mutated local paths only, like the single helpers.
+    """
+    if not isinstance(sources, (list, tuple)) or len(sources) > 1000:
+        raise ValueError("sources must be a list/tuple of at most 1000 paths")
+    if type(dry_run) is not bool:
+        raise ValueError("dry_run must be a bool")
+    allowed = {"operation", "prefix", "suffix", "destination"}
+    if not isinstance(rule, dict) or set(rule) - allowed:
+        raise ValueError("rule must contain only operation, prefix, suffix, destination")
+    operation = rule.get("operation")
+    if operation not in ("rename", "copy", "move"):
+        raise ValueError("operation must be rename, copy or move")
+    prefix, suffix = rule.get("prefix", ""), rule.get("suffix", "")
+    for value in (prefix, suffix):
+        if not isinstance(value, str) or any(c in value for c in ("/", "\\", ":", "\x00")):
+            raise ValueError("prefix/suffix must be portable basename text")
+    if operation == "rename":
+        if "destination" in rule:
+            raise ValueError("rename does not accept a destination directory")
+        directory = None
+    else:
+        directory = _path(rule.get("destination"))
+        if not directory.is_dir():
+            raise FileNotFoundError("batch destination directory must exist")
+    items, seen_sources, seen_destinations = [], set(), set()
+    for source in sources:
+        src = _path(source)
+        name = prefix + src.stem + suffix + src.suffix
+        dst = (directory if directory is not None else src.parent) / name
+        src, dst = _pair(src, dst)
+        source_key = str(src.resolve()).casefold()
+        destination_key = str(dst.parent.resolve() / dst.name).casefold()
+        if source_key in seen_sources or destination_key in seen_destinations:
+            raise ValueError("duplicate source or colliding batch destinations")
+        seen_sources.add(source_key)
+        seen_destinations.add(destination_key)
+        items.append({"source": str(src), "destination": str(dst), "status": "planned"})
+    report = {"operation": operation, "dry_run": dry_run, "completed": 0, "items": items}
+    if dry_run:
+        return report
+    for index, item in enumerate(items):
+        try:
+            if operation == "rename":
+                rename(item["source"], Path(item["destination"]).name)
+            elif operation == "copy":
+                copy(item["source"], item["destination"])
+            else:
+                move(item["source"], item["destination"])
+        except (OSError, ValueError) as exc:
+            item["status"] = "failed"
+            item["error"] = {"type": type(exc).__name__, "message": str(exc)}
+            for remaining in items[index + 1:]:
+                remaining["status"] = "not_run"
+            break
+        item["status"] = "completed"
+        report["completed"] += 1
+    return report
+
+
 def selftest():
     """Run deterministic offline checks in disposable temporary directories."""
     class HaathTests(unittest.TestCase):
@@ -256,6 +331,90 @@ def selftest():
                 with self.assertRaises(ValueError):
                     unzip(conflict, root / "out")
                 self.assertFalse((root / "out").exists())
+
+        def test_batch_hundred_files_and_preview(self):
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                files = [root / (str(i) + ".txt") for i in range(100)]
+                for i, path in enumerate(files):
+                    path.write_text(str(i))
+                rule = {"operation": "rename", "prefix": "done_", "suffix": "_v3"}
+                preview = batch(files, rule)
+                self.assertEqual(len(preview["items"]), 100)
+                self.assertTrue(all(p.exists() for p in files))
+                self.assertEqual(preview["completed"], 0)
+                report = batch(files, rule, dry_run=False)
+                self.assertEqual(report["completed"], 100)
+                self.assertFalse(any(p.exists() for p in files))
+                renamed = [Path(row["destination"]) for row in report["items"]]
+                self.assertEqual(renamed[9].name, "done_9_v3.txt")
+                self.assertEqual(renamed[9].read_text(), "9")
+                backup = root / "backup"
+                backup.mkdir()
+                copied = batch(renamed, {"operation": "copy", "destination": backup}, False)
+                self.assertEqual(copied["completed"], 100)
+                self.assertEqual(len(list(backup.iterdir())), 100)
+                moved = root / "moved"
+                moved.mkdir()
+                result = batch([backup / renamed[0].name],
+                               {"operation": "move", "destination": moved, "prefix": "copy_"}, False)
+                self.assertEqual(result["completed"], 1)
+                self.assertTrue((moved / ("copy_" + renamed[0].name)).exists())
+
+        def test_batch_preflight_and_empty(self):
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                src = root / " messy name.txt "
+                src.write_text("keep")
+                rule = {"operation": "rename", "prefix": "new_"}
+                self.assertEqual(batch([], rule)["items"], [])
+                for bad_rule in ({}, {"operation": "execute"}, {"operation": "copy"},
+                                 {"operation": "rename", "prefix": "../"},
+                                 {"operation": "rename", "destination": root},
+                                 {"operation": "rename", "unknown": True}):
+                    with self.assertRaises((ValueError, OSError)):
+                        batch([src], bad_rule, False)
+                for bad_sources in (None, "file", [src, root / "missing"], [src, src]):
+                    with self.assertRaises((ValueError, OSError)):
+                        batch(bad_sources, rule, False)
+                with self.assertRaises(ValueError):
+                    batch([src], rule, 1)
+                other = root / "other"
+                other.mkdir()
+                twin = other / src.name
+                twin.write_text("twin")
+                target = root / "target"
+                target.mkdir()
+                with self.assertRaises(ValueError):
+                    batch([src, twin], {"operation": "copy", "destination": target}, False)
+                self.assertEqual(list(target.iterdir()), [])
+                (root / ("new_" + src.name)).write_text("collision")
+                with self.assertRaises(FileExistsError):
+                    batch([src], rule, False)
+                self.assertEqual(src.read_text(), "keep")
+
+        def test_batch_reports_partial_io_failure(self):
+            from unittest import mock
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                files = [root / str(i) for i in range(3)]
+                for path in files:
+                    path.write_text("data")
+                target = root / "copies"
+                target.mkdir()
+                original_copy = copy
+                def flaky(source, destination):
+                    if Path(source).name == "1":
+                        raise OSError("simulated failure")
+                    return original_copy(source, destination)
+                with mock.patch(__name__ + ".copy", side_effect=flaky):
+                    report = batch(files, {"operation": "copy", "destination": target}, False)
+                self.assertEqual(report["completed"], 1)
+                self.assertEqual([r["status"] for r in report["items"]],
+                                 ["completed", "failed", "not_run"])
+                self.assertEqual(report["items"][1]["error"]["type"], "OSError")
+                self.assertEqual([p.name for p in target.iterdir()], ["0"])
+                self.assertTrue(all(p.exists() for p in files))
 
         def test_file_operations(self):
             with tempfile.TemporaryDirectory() as tmp:
