@@ -1574,7 +1574,7 @@ def selftest():
                 raise AssertionError('invalid CLI did not fail')
     for args, expected in ((['expand', 'u plz thx'], 'you please thanks'),
                            (['expand', ''], ''),
-                           (['ngrams', 'title', 'The school library needs books'], 'school library needs books'),
+                           (['title', 'The school library needs books'], 'school library needs books'),
                            (['title', ''], ''),
                            (['shorten', 'Basically, we need this file.'], 'we need this file.'),
                            (['shorten', ''], ''),
@@ -1606,7 +1606,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--test', action='store_true')
     sub = parser.add_subparsers(dest='command')
-    for name in ('analyze', 'romanize', 'transliterate', 'intent', 'sentiment', 'detect-language', 'redact', 'tone-check', 'fix-typos', 'simplify', 'shorten', 'expand', 'word-frequency', 'stem', 'title', 'sentences'):
+    for name in ('analyze', 'romanize', 'transliterate', 'intent', 'sentiment', 'detect-language', 'redact', 'tone-check', 'fix-typos', 'simplify', 'shorten', 'expand', 'word-frequency', 'stem', 'ngrams', 'title', 'sentences'):
         sub.add_parser(name).add_argument('text')
     fill = sub.add_parser('fill-template')
     fill.add_argument('template')
