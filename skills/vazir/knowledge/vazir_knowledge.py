@@ -1709,6 +1709,7 @@ def _v17_selftest():
 
 
 def selftest():
+    _v25_selftest()
     _v24_selftest()
     _v23_selftest()
     _v22_selftest()
@@ -2430,6 +2431,58 @@ def _v24_selftest():
             raise AssertionError('invalid quotes input')
 
 
+
+def related_paragraphs(text=None, query='', limit=5, *, path=None):
+    """v25: rank blank-line-separated paragraphs by token Jaccard overlap.
+
+    related_paragraphs(text, query='water'); CLI related-paragraphs --text ...
+    --query water --limit 3. Returns [{text,score,citation}] best first;
+    zero-overlap paragraphs omitted, ties source ordered. No semantic inference.
+    Empty query/document => []; invalid => ValueError, I/O => OSError.
+    Offline stdlib. Original paragraph text retained; physical line citations.
+    """
+    if type(limit) is not int or limit < 1:
+        raise ValueError('limit must be a positive integer')
+    if not isinstance(query, str):
+        raise ValueError('query must be a string')
+    text, source = _document(text, path=path)
+    wanted = set(tokens(query)) - _STOPWORDS
+    if not wanted:
+        return []
+    rows, block, start = [], [], 1
+    for number, line in enumerate(text.splitlines() + [''], 1):
+        if line.strip():
+            if not block:
+                start = number
+            block.append(line)
+        elif block:
+            paragraph = '\n'.join(block)
+            terms = set(tokens(paragraph)) - _STOPWORDS
+            overlap = terms & wanted
+            if overlap:
+                citation = Passage(source, start, number - 1, paragraph).citation()
+                rows.append({'text':paragraph, 'score':len(overlap) / len(terms | wanted), 'citation':citation})
+            block = []
+    return sorted(rows, key=lambda row: -row['score'])[:limit]
+
+
+def _v25_selftest():
+    rows = related_paragraphs('Water flows.\nWater matters.\n\nCats nap.\n\nWater', 'water', 5)
+    assert rows[0]['text'] == 'Water'
+    assert rows[1]['text'] == 'Water flows.\nWater matters.'
+    assert related_paragraphs('\ufeff Water\r\n\r\nwater', 'WATER', 2)[0]['score'] == 1
+    assert related_paragraphs('unfinished water', 'water')
+    assert related_paragraphs('', 'water') == []
+    assert related_paragraphs('Water', '') == []
+    for kwargs in ({'query':None}, {'query':'x','limit':0}, {'query':'x','limit':True}):
+        try:
+            related_paragraphs('Water', **kwargs)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('invalid related arguments')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--test', action='store_true')
@@ -2549,6 +2602,12 @@ def main():
     ext_source.add_argument('--text')
     ext_source.add_argument('--path')
     ext.add_argument('--limit', type=int, default=5)
+    ext = commands.add_parser('related-paragraphs')
+    ext_source = ext.add_mutually_exclusive_group(required=True)
+    ext_source.add_argument('--text')
+    ext_source.add_argument('--path')
+    ext.add_argument('--query', required=True)
+    ext.add_argument('--limit', type=int, default=5)
     args = parser.parse_args()
     if args.test:
         selftest()
@@ -2594,6 +2653,12 @@ def main():
         except (OSError, ValueError) as error:
             parser.error(str(error))
         print(json.dumps({'quotes': result}, ensure_ascii=True))
+    elif args.command == 'related-paragraphs':
+        try:
+            result = related_paragraphs(args.text, path=args.path, query=args.query, limit=args.limit)
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
+        print(json.dumps({'related_paragraphs': result}, ensure_ascii=True))
     elif args.command == 'entities':
         try:
             result = entities(args.text, args.limit, path=args.path)
