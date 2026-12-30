@@ -272,6 +272,26 @@ class PlannerQueue:
         task = self._active
         return dict(task, depends_on=task["depends_on"][:])
 
+    def reschedule(self, task_id, new_date, today=None):
+        """Move one overdue unfinished task to today or later, atomically.
+
+        Whitespace is trimmed; missing/done/not-overdue IDs and invalid dates
+        raise ValueError without changing handoffs, priorities or dependencies.
+        Return a detached updated task. No automatic execution occurs.
+        """
+        day = date.today() if today is None else _date(today, "today")
+        target = _date(new_date, "new_date")
+        if not isinstance(task_id, str) or not task_id.strip():
+            raise ValueError("task_id must be nonempty text")
+        rows = ([self._active] if self._active is not None else []) + self._pending
+        task = next((t for t in rows if t["id"] == task_id.strip()), None)
+        if task is None or "due_date" not in task or task["due_date"] >= day.isoformat():
+            raise ValueError("task must be unfinished and overdue")
+        if target < day:
+            raise ValueError("new_date must be today or later")
+        task["due_date"] = target.isoformat()
+        return deepcopy(task)
+
     def workload(self, members=None, overload_threshold=2):
         """Return advisory unfinished-task counts without changing assignments.
 
@@ -391,6 +411,24 @@ def selftest():
                     priority(bad)
             with self.assertRaises(ValueError):
                 priority([], "not a date")
+
+        def test_reschedule(self):
+            q = PlannerQueue("G", [{"id": "a", "title": "A", "due_date": "2026-12-28"}])
+            q.assign()
+            before = q.deadline_status("2026-12-30")
+            for key, target in (("missing", "2026-12-31"), ("a", "bad"), ("a", "2026-12-29")):
+                with self.assertRaises(ValueError):
+                    q.reschedule(key, target, "2026-12-30")
+                self.assertEqual(q.deadline_status("2026-12-30"), before)
+            row = q.reschedule(" a ", " 2026-12-31 ", "2026-12-30")
+            row["due_date"] = "bad"
+            self.assertEqual(q.assign()["due_date"], "2026-12-31")
+            self.assertEqual(q.overdue("2026-12-30"), [])
+            with self.assertRaises(ValueError):
+                q.reschedule("a", "2027-01-01", "2026-12-30")
+            q.complete("a")
+            with self.assertRaises(ValueError):
+                q.reschedule("a", "2027-01-01", "2027-01-01")
 
         def test_estimate_normal(self):
             self.assertEqual(estimate("Draft"), 5)
