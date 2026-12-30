@@ -1,7 +1,8 @@
-"""CHOR v1: offline edit-pattern analysis, not copying footage or caption words.
+"""CHOR v2: offline edit-pattern analysis, not copying footage or caption words.
 
 Usage: python3 vazir_chor.py analyze own.mp4 [--captions own.srt]
        python3 vazir_chor.py --test
+Report: python3 vazir_chor.py report own.mp4 [--captions own.srt]
 Python API: pattern({'duration': 10, 'cuts': [2, 5], 'captions': []}).
 Inputs: local MP4/MOV/MKV/WebM, <=20 MiB, video frames <=16 MP, <=600 s;
 optional UTF-8 SRT <=20 MiB. ffmpeg/ffprobe are optional for the stdlib core,
@@ -176,10 +177,100 @@ def analyze_video(path, captions=None):
     except (OSError, UnicodeError) as exc:
         raise ChorError('Cannot read UTF-8 captions') from exc
     result = pattern({'duration': info['duration'], 'cuts': cuts, 'captions': cues})
+    result['transitions'] = measure_transitions(info)
+    result['grade'] = measure_grade(info)
     result['caption_source'] = ('sidecar' if captions else 'subtitle-track') if measured else 'unverified'
     result['warnings'] = ['Scene cuts sampled at 5 fps; verify against the original edit.',
                           'Burned-in captions, font, placement and animation are unverified.']
     return result
+
+
+def transition_candidates(samples):
+    """Separate isolated jumps from sustained low scene-score change, heuristically."""
+    sudden, gradual, run = [], [], []
+    def flush():
+        if len(run) >= 3:
+            gradual.append({'start': run[0][0], 'end': run[-1][0],
+                            'label': 'gradual-change candidate, not a verified dissolve'})
+        run.clear()
+    last = -1.0
+    for time, score in samples:
+        time, score = number(time, 'sample time'), number(score, 'scene score')
+        if time <= last or time > MAX_SECONDS or score > 1:
+            raise ChorError('Invalid scene-score sequence')
+        if run and time-last > 0.3:
+            flush()
+        if score >= 0.30:
+            flush()
+            sudden.append(time)
+        elif score >= 0.02:
+            run.append((time, score))
+        else:
+            flush()
+        last = time
+    flush()
+    return {'status': 'sampled' if samples else 'unverified', 'type': 'unverified',
+            'abrupt_times': sudden, 'gradual_changes': gradual,
+            'note': 'Motion, flashes and fades can share scene scores; candidates need human verification.'}
+
+
+def measure_transitions(info):
+    try:
+        response = run_tool(['ffmpeg', '-nostdin', '-hide_banner', '-protocol_whitelist',
+                             'file,pipe', '-i', info['path'], '-an', '-sn', '-vf',
+                             "fps=5,scale=160:-2,select='gte(scene,0)',metadata=mode=print:key=lavfi.scene_score",
+                             '-t', str(MAX_SECONDS), '-f', 'null', '-'])
+        pairs = re.findall(r'pts_time:([0-9.]+)[\s\S]*?lavfi.scene_score=([0-9.]+)',
+                           response.stderr.decode('utf-8', 'replace'))
+        samples = [(float(t), float(s)) for t, s in pairs if float(t) <= info['duration']]
+        return transition_candidates(samples)
+    except ChorError:
+        return {'status': 'unavailable', 'type': 'unverified', 'abrupt_times': [],
+                'gradual_changes': [], 'note': 'Local transition sampling unavailable.'}
+
+
+def measure_grade(info):
+    """Sample luma/saturation every two seconds; not a recovered grading LUT."""
+    try:
+        measured = run_tool(['ffmpeg', '-nostdin', '-hide_banner', '-protocol_whitelist',
+                             'file,pipe', '-i', info['path'], '-an', '-sn', '-vf',
+                             'fps=1/2,scale=160:-2,signalstats,metadata=mode=print',
+                             '-t', str(MAX_SECONDS), '-f', 'null', '-'])
+        text = measured.stderr.decode('utf-8', 'replace')
+        values = {}
+        for field in ('YAVG', 'SATAVG'):
+            samples = [float(v) for v in re.findall(r'lavfi.signalstats.'+field+r'=([0-9.]+)', text)]
+            samples = [v for v in samples if math.isfinite(v) and 0 <= v <= 255]
+            values[field] = statistics.mean(samples) if samples else None
+        return {'status': 'sampled' if all(v is not None for v in values.values()) else 'unverified',
+                'mean_luma': values['YAVG'], 'mean_saturation': values['SATAVG'],
+                'note': 'Signal statistics, not color science or a recovered creative LUT.'}
+    except ChorError:
+        return {'status': 'unavailable', 'mean_luma': None, 'mean_saturation': None,
+                'note': 'Local signalstats filter unavailable.'}
+
+
+def style_report(analysis):
+    """Break down measured facts separately from unavailable stylistic details."""
+    try:
+        validated = pattern({'duration': analysis['duration'], 'cuts': analysis['cuts'],
+                             'captions': analysis['captions']['timings']})
+        grade = analysis.get('grade', {'status': 'unverified'})
+        return {'schema_version': 1, 'pattern': analysis,
+                'cuts': {'count': len(validated['cuts']), 'times': validated['cuts'],
+                         'shot_lengths': validated['shot_lengths'], 'precision_seconds': 0.2},
+                'pacing': validated['pacing'],
+                'grade': grade,
+                'captions': {'timing_pattern': analysis['captions'],
+                             'source': analysis.get('caption_source', 'observations'),
+                             'typography': 'unverified', 'placement': 'unverified',
+                             'animation': 'unverified'},
+                'transitions': analysis.get('transitions',
+                    {'status': 'unverified', 'type': 'unverified',
+                     'note': 'Scene scores alone cannot distinguish cuts, flashes and dissolves.'}),
+                'warnings': list(analysis.get('warnings', []))}
+    except (KeyError, TypeError) as exc:
+        raise ChorError('Incomplete style analysis') from exc
 
 
 def selftest():
@@ -187,6 +278,15 @@ def selftest():
     from types import SimpleNamespace
     base = pattern({'duration': 10, 'cuts': [5, 2, 2], 'captions': [
         {'start': 1, 'end': 3, 'characters': 12}]})
+    transitions = transition_candidates([(0, 0), (0.2, 0.1), (0.4, 0.1),
+                                         (0.6, 0.1), (0.8, 0.6), (1, 0)])
+    assert transitions['abrupt_times'] == [0.8]
+    assert len(transitions['gradual_changes']) == 1
+    assert transition_candidates([])['status'] == 'unverified'
+    breakdown = style_report(base)
+    assert breakdown['cuts']['count'] == 2
+    assert breakdown['transitions']['type'] == 'unverified'
+    assert breakdown['captions']['typography'] == 'unverified'
     assert base['shot_lengths'] == [2, 3, 5]
     assert base['pacing']['median_seconds'] == 3
     assert base['captions']['count'] == 1 and 'text' not in str(base)
@@ -206,6 +306,7 @@ def selftest():
         fails(lambda: pattern(bad))
     fails(lambda: parse_srt('1\n00:00:01,000 --> 00:00:00,500\nx'))
     fails(lambda: parse_srt('incomplete'))
+    fails(lambda: style_report({}))
     info = {'path': '/tmp/own.mp4', 'width': 100, 'height': 100,
             'duration': 10, 'subtitles': False, 'audio': False}
     with patch(__name__+'.media_info', return_value=info), patch(
@@ -243,14 +344,20 @@ def main():
     analyze = commands.add_parser('analyze')
     analyze.add_argument('video')
     analyze.add_argument('--captions')
+    report = commands.add_parser('report')
+    report.add_argument('video')
+    report.add_argument('--captions')
     args = parser.parse_args()
     if args.test:
         selftest()
         return 0
     if not args.command:
-        parser.error('choose analyze or --test')
+        parser.error('choose analyze, report or --test')
     try:
-        print(json.dumps(analyze_video(args.video, args.captions), ensure_ascii=False))
+        result = analyze_video(args.video, args.captions)
+        if args.command == 'report':
+            result = style_report(result)
+        print(json.dumps(result, ensure_ascii=False))
         return 0
     except ChorError as exc:
         print(json.dumps({'error': str(exc)}), file=sys.stderr)
