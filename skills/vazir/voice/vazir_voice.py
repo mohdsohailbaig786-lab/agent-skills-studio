@@ -14,6 +14,9 @@
 v21 adds [calm] line-local delivery; labels reset at newlines and compose
 with existing characters, emphasis and literal pauses. No demo renders.
 
+v24 adds whole-clip pitch: pitch INPUT.wav OUTPUT.wav --semitones 3.
+Offline resampling changes pitch and duration together, preserving PCM format.
+
 v23 adds dialogue speakers [A:] and [B:] at line starts with distinct pitch.
 Use wav "[A:] Hello\n[B:] Namaste" output.wav; no cloned voices.
 
@@ -2294,7 +2297,111 @@ def _dialogue_selftest():
     print('vazir_voice v23: PASS (dialogue, distinct pitch, scripts, chapters, failures)')
 
 
+
+def _effect_write(path, output, transform):
+    """Bounded PCM transform; preserve channel count, width and sample rate.
+
+    Inputs are local WAVs only. Validation/processing precedes output opening.
+    Same-path writes are rejected. No codecs, subprocesses or network.
+    """
+    if Path(path).resolve() == Path(output).resolve():
+        raise ValueError('input and output must differ')
+    params, raw = read_wav(path)
+    flat = list(_samples(raw, params.sampwidth))
+    frames = [flat[i:i + params.nchannels] for i in range(0, len(flat), params.nchannels)]
+    changed = transform(frames, params.framerate)
+    if len(changed) * params.nchannels * params.sampwidth > 64 * 1024 * 1024:
+        raise ValueError('effect output exceeds 64 MiB')
+    peak = 2 ** (8 * params.sampwidth - 1)
+    data = bytearray()
+    for frame in changed:
+        if len(frame) != params.nchannels:
+            raise ValueError('effect channel mismatch')
+        for value in frame:
+            sample = max(-peak, min(peak - 1, round(value)))
+            data.extend((sample + 128 if params.sampwidth == 1 else sample).to_bytes(
+                params.sampwidth, 'little', signed=params.sampwidth != 1))
+    with wave.open(str(output), 'wb') as target:
+        target.setparams(params)
+        target.writeframes(data)
+    return Path(output)
+
+
+def _interpolate_frame(frames, at):
+    left = min(len(frames) - 1, int(at))
+    right = min(len(frames) - 1, left + 1)
+    return [a + (at - left) * (b - a) for a, b in zip(frames[left], frames[right])]
+
+
+def pitch_shift(path, output, *, semitones=0):
+    """Shift the entire clip by -12..12 semitones using linear resampling.
+
+    This simple offline effect changes duration too (not a formant-preserving
+    studio pitch shifter). Sample rate/PCM format/channels are preserved.
+    CLI: pitch INPUT.wav OUTPUT.wav --semitones 3. Invalid input raises ValueError
+    or OSError before opening output. No optional engines or network.
+    """
+    step = 2 ** (_number(semitones, 'semitones', -12, 12) / 12)
+    def render(frames, rate):
+        count = math.ceil(len(frames) / step)
+        if count * (len(frames[0]) if frames else 1) > 32 * 1024 * 1024:
+            raise ValueError('pitch output too large')
+        return [_interpolate_frame(frames, min(len(frames) - 1, i * step)) for i in range(count)]
+    return _effect_write(path, output, render)
+
+
+def _effect_fixture(root, *, channels=1, width=2, rate=8000):
+    path = root / 'input.wav'
+    peak = 2 ** (8 * width - 1)
+    with wave.open(str(path), 'wb') as target:
+        target.setparams((channels, width, rate, 0, 'NONE', 'not compressed'))
+        values = [round(peak * 0.2 * math.sin(math.tau * 200 * i / rate)) for i in range(800)]
+        target.writeframes(b''.join((x + 128 if width == 1 else x).to_bytes(width, 'little', signed=width != 1)
+                                   for x in values for _ in range(channels)))
+    return path
+
+
+def _pitch_selftest():
+    from unittest.mock import patch
+    with TemporaryDirectory() as directory:
+        root = Path(directory)
+        for channels in (1, 2):
+            for width in (1, 2, 3, 4):
+                source = _effect_fixture(root, channels=channels, width=width)
+                output = root / 'pitch.wav'
+                pitch_shift(source, output, semitones=0)
+                assert read_wav(output) == read_wav(source)
+                pitch_shift(source, output, semitones=12)
+                assert read_wav(output)[0].nframes == 400
+                pitch_shift(source, output, semitones=-12)
+                assert read_wav(output)[0].nframes == 1600
+        for bad in (True, '2', None, float('nan'), float('inf'), -13, 13):
+            try:
+                pitch_shift(source, root / 'never.wav', semitones=bad)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError('invalid pitch')
+            assert not (root / 'never.wav').exists()
+        try:
+            pitch_shift(source, source)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('same-path write')
+        (root / 'bad.wav').write_bytes(b'RIFF')
+        try:
+            pitch_shift(root / 'bad.wav', root / 'never.wav')
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('incomplete WAV')
+    print('vazir_voice v24: PASS (pitch, all PCM widths, stereo, identity, malformed/failure)')
+
+
+
 def selftest():
+    _pitch_selftest()
     _dialogue_selftest()
     _serious_selftest()
     _calm_selftest()
@@ -2509,6 +2616,10 @@ def main():
     mode = wav.add_mutually_exclusive_group()
     mode.add_argument('--voice', choices=('auto', 'hi', 'ur', 'en'), default='auto')
     mode.add_argument('--tones', action='store_true')
+    pitch = commands.add_parser('pitch')
+    pitch.add_argument('path')
+    pitch.add_argument('output')
+    pitch.add_argument('--semitones', type=float, default=0)
     for name in ('suno', 'analyze', 'trim', 'normalize'):
         command = commands.add_parser(name)
         command.add_argument('path')
@@ -2532,6 +2643,8 @@ def main():
         elif args.command in ('suno', 'analyze'):
             print(json.dumps(suno(args.path, silence_threshold=args.silence_threshold,
                                   min_silence=args.min_silence), allow_nan=False))
+        elif args.command == 'pitch':
+            pitch_shift(args.path, args.output, semitones=args.semitones)
         elif args.command in ('trim', 'normalize'):
             edit_wav(args.path, args.output, start=args.start, end=args.end,
                      normalize=args.command == 'normalize', target_peak=args.target_peak)
