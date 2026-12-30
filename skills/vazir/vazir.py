@@ -1,4 +1,4 @@
-"""Route explicit local requests to Vazir skills through explicit local commands (CORE v4).
+"""Route explicit local requests to Vazir skills through explicit local commands (CORE v5).
 Usage: python3 skills/vazir/vazir.py language '{"text":"नमस्ते"}'
 Python API: run(module, **kwargs); self-tests: --test.
 Input: module name and a JSON object of operation arguments. Output: JSON.
@@ -17,22 +17,17 @@ from pathlib import Path
 from unittest.mock import patch
 
 
-if __package__:
-    from .language import vazir_language as language
-    from .planner import vazir_planner as planner
-    from .memory import vazir_memory as memory
-    from .knowledge import vazir_knowledge as knowledge
-    from .voice import vazir_voice as voice
-    from .vision import vazir_vision as vision
-else:
-    from language import vazir_language as language
-    from planner import vazir_planner as planner
-    from memory import vazir_memory as memory
-    from knowledge import vazir_knowledge as knowledge
-    from voice import vazir_voice as voice
-    from vision import vazir_vision as vision
+# Lazy proxies preserve Python attributes without loading engines at import.
+class _Skill:
+    def __init__(self, name):
+        self.name = name
+
+    def __getattr__(self, attribute):
+        return getattr(load_module(self.name), attribute)
 
 
+language, planner, memory, knowledge, voice, vision = (
+    _Skill(name) for name in ('language', 'planner', 'memory', 'knowledge', 'voice', 'vision'))
 
 
 def memory_action(path, action, category, **fields):
@@ -59,9 +54,10 @@ def speak(text, path=None):
 
 
 
-ROUTES = dict(language=language.analyze, planner=planner.plan,
+ROUTES = dict(language=lambda **kw: language.analyze(**kw),
+              planner=lambda **kw: planner.plan(**kw),
               memory=memory_action, knowledge=search, voice=speak,
-              vision=vision.analyze)
+              vision=lambda **kw: vision.analyze(**kw))
 
 
 
@@ -223,6 +219,11 @@ def run(module, **kwargs):
         result = _execute(module, **kwargs)
         ok = True
         return result
+    except Exception as exc:
+        kind = next((typ for typ in (TypeError, ValueError, KeyError, OSError)
+                     if isinstance(exc, typ)), RuntimeError)
+        name = module if isinstance(module, str) and module in ROUTES else 'unknown'
+        raise kind('Module ' + name + ' nahi chal saka. Input aur local setup check karein.') from None
     finally:
         log_command(module, kwargs.get('command'), ok)
 
@@ -245,6 +246,27 @@ def logging_selftest():
             assert run('language', text='log path is a directory')
         with patch.dict(os.environ, {'VAZIR_CORE_LOG_LINES': 'messy'}):
             assert _log_limit() == 200
+
+
+
+def errors_selftest():
+    for error in (ValueError('secret'), TypeError('secret'), OSError('secret'),
+                  RuntimeError('secret'), ImportError('secret')):
+        with patch.dict(ROUTES, language=lambda **kw: (_ for _ in ()).throw(error)):
+            try:
+                run('language', text='hello')
+            except Exception as exc:
+                assert 'nahi chal saka' in str(exc) and 'secret' not in str(exc)
+            else:
+                raise AssertionError('failure hidden')
+    with patch(__name__ + '.load_module', side_effect=ImportError('missing')):
+        try:
+            run('kaan', path='missing.wav')
+        except RuntimeError as exc:
+            assert 'kaan' in str(exc)
+        else:
+            raise AssertionError('broken import accepted')
+    assert run('language', text='still works')
 
 
 def _selftest():
@@ -279,6 +301,7 @@ def _selftest():
 def selftest():
     with tempfile.TemporaryDirectory() as tmp:
         with patch.dict(os.environ, {'VAZIR_CORE_LOG': str(Path(tmp) / 'test.log')}, clear=True):
+            errors_selftest()
             logging_selftest()
             config_selftest()
             _selftest()
@@ -301,7 +324,7 @@ def main():
         if not isinstance(payload, dict):
             raise ValueError('request must be a JSON object')
         print(json.dumps(run(args.module, **payload), ensure_ascii=False))
-    except (ValueError, TypeError, KeyError, OSError, vision.VisionError) as exc:
+    except Exception as exc:
         parser.error(str(exc))
 
 
