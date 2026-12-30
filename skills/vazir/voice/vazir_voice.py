@@ -14,6 +14,8 @@
 v21 adds [calm] line-local delivery; labels reset at newlines and compose
 with existing characters, emphasis and literal pauses. No demo renders.
 
+v27 adds jitter INPUT.wav OUTPUT.wav: tiny deterministic timing/gain variation.
+
 v26 adds [x2] to repeat the rest of its line/section twice, including literal
 pauses; switching delivery or a newline ends the repeat section.
 
@@ -2484,7 +2486,52 @@ def _repeat_selftest():
     print('vazir_voice v26: PASS (repeat, literal pauses, bounds, mocked engines and failures)')
 
 
+def natural_jitter(path, output, *, amount=0.15):
+    """Deterministic tiny time/amplitude variations, no random noise added.
+
+    CLI: jitter INPUT.wav OUTPUT.wav --amount 0.15 (0..0.5 sample displacement).
+    Duration and channel alignment are unchanged. This is a subtle DSP effect,
+    not guaranteed humanization or a replacement for a good speech engine.
+    PCM-only; validation before output; no network or optional packages.
+    """
+    amount = _number(amount, 'jitter amount', 0, 0.5)
+    def render(frames, rate):
+        result = []
+        for i in range(len(frames)):
+            at = max(0, min(len(frames) - 1, i + amount * math.sin(math.tau * 5.3 * i / rate)))
+            gain = 1 + amount * 0.02 * math.sin(math.tau * 3.7 * i / rate)
+            result.append([gain * x for x in _interpolate_frame(frames, at)])
+        return result
+    return _effect_write(path, output, render)
+
+
+def _jitter_selftest():
+    with TemporaryDirectory() as directory:
+        root = Path(directory)
+        source = _effect_fixture(root, channels=2)
+        output, again = root / 'jitter.wav', root / 'again.wav'
+        natural_jitter(source, output, amount=0)
+        assert read_wav(source) == read_wav(output)
+        natural_jitter(source, output)
+        natural_jitter(source, again)
+        assert output.read_bytes() == again.read_bytes()
+        assert read_wav(output)[0] == read_wav(source)[0]
+        assert read_wav(output)[1] != read_wav(source)[1]
+        samples = list(_samples(read_wav(output)[1], 2))
+        assert samples[::2] == samples[1::2]
+        for bad in (-1, 1, True, float('nan'), '0.1'):
+            try:
+                natural_jitter(source, root / 'never.wav', amount=bad)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError('invalid jitter')
+            assert not (root / 'never.wav').exists()
+    print('vazir_voice v27: PASS (deterministic jitter, identity, stereo, bounds/failures)')
+
+
 def selftest():
+    _jitter_selftest()
     _repeat_selftest()
     _ramp_selftest()
     _pitch_selftest()
@@ -2707,6 +2754,10 @@ def main():
     ramp.add_argument('output')
     ramp.add_argument('--start-speed', type=float, default=0.75)
     ramp.add_argument('--end-speed', type=float, default=1.25)
+    effect_jitter = commands.add_parser('jitter')
+    effect_jitter.add_argument('path')
+    effect_jitter.add_argument('output')
+    effect_jitter.add_argument('--amount', type=float, default=0.15)
     pitch = commands.add_parser('pitch')
     pitch.add_argument('path')
     pitch.add_argument('output')
@@ -2736,6 +2787,8 @@ def main():
                                   min_silence=args.min_silence), allow_nan=False))
         elif args.command == 'ramp':
             speed_ramp(args.path, args.output, start=args.start_speed, end=args.end_speed)
+        elif args.command == 'jitter':
+            natural_jitter(args.path, args.output, amount=args.amount)
         elif args.command == 'pitch':
             pitch_shift(args.path, args.output, semitones=args.semitones)
         elif args.command in ('trim', 'normalize'):
