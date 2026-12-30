@@ -316,6 +316,26 @@ class PlannerQueue:
         self._graph = rows
         return deepcopy(task)
 
+    def agenda(self, today=None):
+        """Return today's detached unfinished list, without assigning anything.
+
+        Include overdue, due-today and undated tasks; exclude future deadlines.
+        Order by due date (undated last), then existing queue order. Each row
+        includes blocked_by unfinished prerequisites; blocked work is not ready.
+        Invalid today raises ValueError. Completed tasks are never included.
+        """
+        day = (date.today() if today is None else _date(today, "today")).isoformat()
+        rows = ([self._active] if self._active is not None else []) + self._pending
+        result = []
+        for task in rows:
+            if task.get("due_date", day) <= day:
+                row = deepcopy(task)
+                row["blocked_by"] = [d for d in task["depends_on"] if d not in self._done]
+                result.append(row)
+        return sorted(result, key=lambda t: ("due_date" not in t, t.get("due_date", "")))
+
+    daily_agenda = agenda
+
     def workload(self, members=None, overload_threshold=2):
         """Return advisory unfinished-task counts without changing assignments.
 
@@ -467,6 +487,23 @@ def selftest():
             self.assertEqual(q.complete("a")["id"], "b")
             with self.assertRaises(ValueError):
                 q.dependencies("a", "b")
+
+        def test_daily_agenda(self):
+            q = PlannerQueue("G", [{"id": "a", "title": "A", "due_date": "2026-12-29"},
+                {"id": "b", "title": "B", "due_date": "2026-12-30", "depends_on": ["a"]},
+                {"id": "c", "title": "C", "due_date": "2026-12-31"},
+                {"id": "d", "title": "D"}])
+            before = q.progress()
+            rows = q.daily_agenda(" 2026-12-30 ")
+            self.assertEqual([r["id"] for r in rows], ["a", "b", "d"])
+            self.assertEqual(rows[1]["blocked_by"], ["a"])
+            rows[1]["depends_on"].clear()
+            self.assertEqual(q.progress(), before)
+            q.assign(); q.complete("a")
+            self.assertEqual(q.agenda("2026-12-30")[0]["blocked_by"], [])
+            self.assertEqual(PlannerQueue("unfinished").agenda("2026-12-30"), [])
+            with self.assertRaises(ValueError):
+                q.agenda("bad")
 
         def test_estimate_normal(self):
             self.assertEqual(estimate("Draft"), 5)
