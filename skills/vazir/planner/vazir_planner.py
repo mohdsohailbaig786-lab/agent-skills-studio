@@ -10,7 +10,10 @@ For a live in-memory handoff, use queue = PlannerQueue("Draft; Review"),
 then task = queue.assign() and task = queue.complete(task["id"]) after success.
 Both methods return a task record or None; queue.questions holds clarifications.
 Invalid completion raises ValueError without advancing. Do not call complete
-for failed work. The caller executes tasks; the queue runs no background worker.
+for failed work. Default mein caller tasks chalata hai. v19 mein queue.run(worker) se
+ThreadPoolExecutor chalta hai; PlannerQueue(goal, tasks, max_workers=2)
+parallel opt-in hai. status() har task ki halat deta hai. write_calendar(path)
+locked file write deta hai; callbacks shared writes ke liye queue.lock lein.
 Structured tasks may include due_date (YYYY-MM-DD). Call
 queue.deadline_status(today="2026-12-29") for overdue unfinished tasks and
 next_up (active task or next prerequisite-ready task). With no date supplied,
@@ -38,6 +41,10 @@ raises ValueError. No network or third-party packages. Run vazir_planner.py --te
 """
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
+from threading import RLock
+from functools import wraps
+from pathlib import Path
 import heapq
 import re
 import unittest
@@ -275,10 +282,29 @@ def plan(goal, tasks=None):
     return {"goal": goal, "tasks": ordered, "questions": []}
 
 
-class PlannerQueue:
-    """Assign one task at a time; completion immediately returns the next task."""
 
-    def __init__(self, goal, tasks=None):
+_FILE_LOCK = RLock()
+
+
+def _locked(method):
+    """Queue ki mushtarka halat ko dobara lag sakne wale lock se bachao."""
+    @wraps(method)
+    def guarded(self, *args, **kwargs):
+        with self.lock:
+            return method(self, *args, **kwargs)
+    return guarded
+
+
+class PlannerQueue:
+    """v19: pehle aik task; max_workers se mehdood parallel kaam chalao."""
+
+    def __init__(self, goal, tasks=None, max_workers=1):
+        if type(max_workers) is not int or max_workers < 1:
+            raise ValueError("max_workers must be a positive integer")
+        self.max_workers = max_workers
+        self.lock = RLock()
+        self._running = False
+        self._failed = {}
         result = plan(goal, tasks)
         self.questions = result["questions"]
         self._graph = {t["id"]: deepcopy(t) for t in result["tasks"]}
@@ -293,20 +319,96 @@ class PlannerQueue:
         self._done = set()
         self._archive = []
         self._notes = {}
-        self._active = None
+        self._active = {}
 
-    def assign(self):
-        """Return the active task or assign the highest-priority ready task."""
-        if self._active is None:
+    @_locked
+    def _claim(self):
+        """Khaali jagah ho to sirf mukammal dependencies wala task uthao."""
+        if len(self._active) < self.max_workers:
             for index, task in enumerate(self._pending):
                 if self._done.issuperset(task["depends_on"]):
-                    self._active = self._pending.pop(index)
-                    break
-        if self._active is None:
-            return None
-        task = self._active
-        return dict(task, depends_on=task["depends_on"][:])
+                    self._active[task["id"]] = self._pending.pop(index)
+                    return deepcopy(task)
+        return None
 
+    @_locked
+    def assign(self):
+        """Manual task do; default mein pehle wala handoff barqarar rakho."""
+        if self._running:
+            raise RuntimeError("run owns task assignment")
+        task = self._claim()
+        if task is None and self._active:
+            task = next(iter(self._active.values()))
+        return deepcopy(task)
+
+    @_locked
+    def status(self, task_id=None):
+        """Har task ki detached halat do; na-kaam prerequisite aage nahin kholta."""
+        states = {}
+        for key, task in self._graph.items():
+            states[key] = ("completed" if key in self._done else
+                           "failed" if key in self._failed else
+                           "running" if key in self._active else
+                           "pending" if self._done.issuperset(task["depends_on"]) else
+                           "blocked")
+        return states if task_id is None else states[self._note_key(task_id)]
+
+    @_locked
+    def write_calendar(self, path):
+        """Calendar ko queue aur mushtarka file lock ke andar likho."""
+        with _FILE_LOCK:
+            return Path(path).write_bytes(self.calendar_export().encode("utf-8"))
+
+    def run(self, worker):
+        """worker(task) chalao; default serial, max_workers=2 se parallel.
+
+        Callback ko detached task milta hai; usay queue.complete nahin karna.
+        Sirf kamyab tasks dependencies kholte hain. Nakaami errors mein aati
+        hai, baqi azad kaam jari rehta hai. Results task ID se milte hain.
+        Callback ke mushtarka state/file writes ke liye with queue.lock lagao;
+        callbacks ka poora kaam lock mein na rakho warna parallelism rukegi.
+        Pool har run ke baad band hota hai; manual active work pe run mana hai.
+        """
+        if not callable(worker):
+            raise ValueError("worker must be callable")
+        with self.lock:
+            if self._running or self._active:
+                raise RuntimeError("queue already has active work")
+            self._running = True
+        results, errors, futures = {}, {}, {}
+        try:
+            with ThreadPoolExecutor(max_workers=self.max_workers) as pool:
+                while True:
+                    with self.lock:
+                        while len(futures) < self.max_workers:
+                            task = self._claim()
+                            if task is None:
+                                break
+                            futures[pool.submit(worker, task)] = task["id"]
+                    if not futures:
+                        break
+                    finished, _ = wait(futures, return_when=FIRST_COMPLETED)
+                    for future in finished:
+                        key = futures.pop(future)
+                        try:
+                            result = future.result()
+                        except Exception as exc:
+                            with self.lock:
+                                errors[key] = str(exc)
+                                self._failed[key] = self._active.pop(key)
+                        else:
+                            with self.lock:
+                                results[key] = result
+                                self._finish(key)
+        finally:
+            with self.lock:
+                # Agar coordinator ruk jaye to adhoore tasks dobara pending hon.
+                self._pending[0:0] = list(self._active.values())
+                self._active.clear()
+                self._running = False
+        return {"results": results, "errors": errors, "status": self.status()}
+
+    @_locked
     def reschedule(self, task_id, new_date, today=None):
         """Move one overdue unfinished task to today or later, atomically.
 
@@ -318,7 +420,7 @@ class PlannerQueue:
         target = _date(new_date, "new_date")
         if not isinstance(task_id, str) or not task_id.strip():
             raise ValueError("task_id must be nonempty text")
-        rows = ([self._active] if self._active is not None else []) + self._pending
+        rows = list(self._active.values()) + self._pending + list(self._failed.values())
         task = next((t for t in rows if t["id"] == task_id.strip()), None)
         if task is None or "due_date" not in task or task["due_date"] >= day.isoformat():
             raise ValueError("task must be unfinished and overdue")
@@ -327,6 +429,7 @@ class PlannerQueue:
         task["due_date"] = target.isoformat()
         return deepcopy(task)
 
+    @_locked
     def dependencies(self, task_id, after_id):
         """Add A-before-B: dependencies("B", "A"). Return B detached.
 
@@ -339,7 +442,7 @@ class PlannerQueue:
         rows = deepcopy(self._graph)
         if task_id not in rows or after_id not in rows:
             raise ValueError("unknown dependency ID")
-        if task_id in self._done or (self._active is not None and self._active["id"] == task_id):
+        if task_id in self._done or (task_id in self._active or task_id in self._failed):
             raise ValueError("target must be pending")
         deps = rows[task_id]["depends_on"]
         if after_id not in deps:
@@ -350,6 +453,7 @@ class PlannerQueue:
         self._graph = rows
         return deepcopy(task)
 
+    @_locked
     def agenda(self, today=None):
         """Return today's detached unfinished list, without assigning anything.
 
@@ -359,7 +463,7 @@ class PlannerQueue:
         Invalid today raises ValueError. Completed tasks are never included.
         """
         day = (date.today() if today is None else _date(today, "today")).isoformat()
-        rows = ([self._active] if self._active is not None else []) + self._pending
+        rows = list(self._active.values()) + self._pending + list(self._failed.values())
         result = []
         for task in rows:
             if task.get("due_date", day) <= day:
@@ -370,6 +474,7 @@ class PlannerQueue:
 
     daily_agenda = agenda
 
+    @_locked
     def weekly_view(self, start=None):
         """Return seven calendar days starting at start (default local today).
 
@@ -384,7 +489,7 @@ class PlannerQueue:
         except OverflowError as exc:
             raise ValueError("week extends beyond supported dates") from exc
         result = {"days": days, "overdue": [], "undated": []}
-        rows = ([self._active] if self._active is not None else []) + self._pending
+        rows = list(self._active.values()) + self._pending + list(self._failed.values())
         for task in rows:
             due = task.get("due_date")
             if due is None:
@@ -395,6 +500,7 @@ class PlannerQueue:
                 days[due].append(deepcopy(task))
         return result
 
+    @_locked
     def time_blocks(self, today=None):
         """Group today's ready agenda into morning/afternoon/evening blocks.
 
@@ -412,6 +518,7 @@ class PlannerQueue:
             result[labels[min(2, i // width)]].append(task)
         return result
 
+    @_locked
     def done_archive(self):
         """Return completed task snapshots in completion order, detached.
 
@@ -421,6 +528,7 @@ class PlannerQueue:
         """
         return deepcopy(self._archive)
 
+    @_locked
     def add_note(self, task_id, text):
         """Append a trimmed nonempty note to an unfinished task; return notes.
 
@@ -436,15 +544,18 @@ class PlannerQueue:
         self._notes.setdefault(key, []).append(text.strip())
         return self.notes(key)
 
+    @_locked
     def _note_key(self, task_id):
         if not isinstance(task_id, str) or task_id.strip() not in self._graph:
             raise ValueError("unknown task ID")
         return task_id.strip()
 
+    @_locked
     def notes(self, task_id):
         """Return detached note text for any known task, even after completion."""
         return self._notes.get(self._note_key(task_id), [])[:]
 
+    @_locked
     def calendar_export(self):
         """Return RFC 5545 .ics text for unfinished tasks with due dates.
 
@@ -473,7 +584,7 @@ class PlannerQueue:
 
         lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Vazir//Planner//EN",
                  "CALSCALE:GREGORIAN"]
-        rows = ([self._active] if self._active is not None else []) + self._pending
+        rows = list(self._active.values()) + self._pending + list(self._failed.values())
         for task in rows:
             if "due_date" not in task:
                 continue
@@ -496,6 +607,7 @@ class PlannerQueue:
 
     export_calendar = calendar_export
 
+    @_locked
     def workload(self, members=None, overload_threshold=2):
         """Return advisory unfinished-task counts without changing assignments.
 
@@ -521,7 +633,7 @@ class PlannerQueue:
         for member in self._members.values():
             counts.setdefault(member, 0)
         unassigned = 0
-        unfinished = ([self._active] if self._active is not None else []) + self._pending
+        unfinished = list(self._active.values()) + self._pending + list(self._failed.values())
         for task in unfinished:
             member = self._members.get(task["id"])
             if member is None:
@@ -541,6 +653,7 @@ class PlannerQueue:
                           if preferred else None,
         }
 
+    @_locked
     def progress(self):
         """Return a detached, task-count snapshot without assigning work.
 
@@ -548,20 +661,21 @@ class PlannerQueue:
         reports zero percent, not completed work. Percent is rounded to 2 dp.
         """
         finished = len(self._done)
-        remaining = len(self._pending) + int(self._active is not None)
+        remaining = len(self._pending) + len(self._active) + len(self._failed)
         total = finished + remaining
         return {"finished": finished, "remaining": remaining, "total": total,
                 "percent": round(100 * finished / total, 2) if total else 0.0}
 
+    @_locked
     def deadline_status(self, today=None):
         """Inspect overdue work and next up without changing the queue."""
         day = (date.today() if today is None else _date(today, "today")).isoformat()
-        unfinished = ([self._active] if self._active is not None else []) + self._pending
+        unfinished = list(self._active.values()) + self._pending + list(self._failed.values())
         overdue = sorted(
             (task for task in unfinished if "due_date" in task and task["due_date"] < day),
             key=lambda task: task["due_date"],
         )
-        next_task = self._active or next(
+        next_task = next(iter(self._active.values()), None) or next(
             (task for task in self._pending if self._done.issuperset(task["depends_on"])), None
         )
 
@@ -574,6 +688,7 @@ class PlannerQueue:
             "next_up": copy(next_task) if next_task is not None else None,
         }
 
+    @_locked
     def overdue(self, today=None):
         """Report late unfinished tasks and advisory, dependency-safe next steps."""
         day = date.today() if today is None else _date(today, "today")
@@ -586,22 +701,186 @@ class PlannerQueue:
                         member=self._members.get(task["id"]), suggestion=suggestion)
         return rows
 
-    def complete(self, task_id):
-        """Mark the active task successful and immediately assign the next one."""
-        if self._active is None or task_id != self._active["id"]:
+    @_locked
+    def _finish(self, task_id):
+        """Active task ko archive karo; naya kaam khud assign na karo."""
+        if task_id not in self._active:
             raise ValueError("completion must name the active task")
-        archived = deepcopy(self._active)
-        if self._notes.get(archived["id"]):
-            archived["notes"] = self.notes(archived["id"])
+        archived = deepcopy(self._active[task_id])
+        if self._notes.get(task_id):
+            archived["notes"] = self.notes(task_id)
         self._archive.append(archived)
-        self._done.add(self._active["id"])
-        self._active = None
+        self._done.add(task_id)
+        del self._active[task_id]
+
+    @_locked
+    def complete(self, task_id):
+        """Manual kamyabi darj karo aur pehle jaisa agla task do."""
+        if self._running:
+            raise RuntimeError("run owns task completion")
+        self._finish(task_id)
         return self.assign()
 
 
 def selftest():
     """Run the offline planner tests and fail if any assertion fails."""
     class PlannerTests(unittest.TestCase):
+        def test_parallel_independent_and_bounded(self):
+            """Do azad tasks waqai saath chalein aur worker had na torein."""
+            from threading import Barrier
+            gate = Barrier(2, timeout=10)
+            q = PlannerQueue("G", [{"id": str(i), "title": "Task"} for i in range(4)],
+                             max_workers=2)
+            active, peak = [0], [0]
+
+            def worker(task):
+                with q.lock:
+                    active[0] += 1
+                    peak[0] = max(peak[0], active[0])
+                    self.assertEqual(q.status(task["id"]), "running")
+                    self.assertLessEqual(sum(s == "running" for s in q.status().values()), 2)
+                gate.wait()
+                with q.lock:
+                    active[0] -= 1
+                return task["id"]
+
+            report = q.run(worker)
+            self.assertEqual(report["errors"], {})
+            self.assertEqual(peak[0], 2)
+            self.assertEqual(set(report["results"]), {"0", "1", "2", "3"})
+            self.assertEqual(set(q.status().values()), {"completed"})
+            self.assertEqual(q.progress()["percent"], 100.0)
+            self.assertEqual(len(q.done_archive()), 4)
+
+        def test_parallel_dependencies_and_snapshots(self):
+            """Prerequisites mukammal hon tabhi dependent task chale."""
+            from threading import Barrier
+            gate = Barrier(2, timeout=10)
+            q = PlannerQueue("G", [
+                {"id": "a", "title": "A", "due_date": "2026-12-30"},
+                {"id": "b", "title": "B", "due_date": "2026-12-30"},
+                {"id": "c", "title": "C", "depends_on": ["a", "b"]}], max_workers=2)
+
+            def worker(task):
+                if task["id"] in ("a", "b"):
+                    gate.wait()
+                    self.assertGreaterEqual(q.progress()["remaining"], 2)
+                    self.assertGreaterEqual(len(q.agenda("2026-12-30")), 2)
+                    self.assertGreaterEqual(q.calendar_export().count("BEGIN:VEVENT"), 1)
+                    self.assertEqual(q.status("c"), "blocked")
+                else:
+                    self.assertEqual(q.status("a"), "completed")
+                    self.assertEqual(q.status("b"), "completed")
+                task["depends_on"].append("detached")
+                return True
+
+            report = q.run(worker)
+            self.assertEqual(report["errors"], {})
+            self.assertEqual(len(report["results"]), 3)
+            self.assertEqual(q.done_archive()[-1]["id"], "c")
+            self.assertEqual(q.done_archive()[-1]["depends_on"], ["a", "b"])
+
+        def test_parallel_default_serial(self):
+            """Bina opt-in pehle wala aik-task rawayya barqarar rahe."""
+            tasks = [{"id": str(i), "title": "Task"} for i in range(3)]
+            q = PlannerQueue("G", tasks)
+            self.assertEqual(q.assign()["id"], "0")
+            self.assertEqual(q.assign()["id"], "0")
+            self.assertEqual(q.complete("0")["id"], "1")
+            q.complete("1")
+            self.assertIsNone(q.complete("2"))
+            q = PlannerQueue("G", tasks)
+            seen = []
+
+            def worker(task):
+                self.assertEqual(sum(s == "running" for s in q.status().values()), 1)
+                seen.append(task["id"])
+                return task["id"]
+
+            self.assertEqual(q.run(worker)["errors"], {})
+            self.assertEqual(seen, ["0", "1", "2"])
+
+        def test_parallel_failure_keeps_dependents_blocked(self):
+            """Nakaam task ke bachay na chalein, azad task chalta rahe."""
+            q = PlannerQueue("G", [
+                {"id": "a", "title": "Fail"},
+                {"id": "b", "title": "Blocked", "depends_on": ["a"]},
+                {"id": "c", "title": "Independent"}], max_workers=2)
+
+            def worker(task):
+                if task["id"] == "a":
+                    raise ValueError("expected failure")
+                self.assertEqual(task["id"], "c")
+                return 7
+
+            report = q.run(worker)
+            self.assertEqual(report["errors"], {"a": "expected failure"})
+            self.assertEqual(report["results"], {"c": 7})
+            self.assertEqual(q.status(), {"a": "failed", "b": "blocked", "c": "completed"})
+            self.assertEqual(q.progress()["remaining"], 2)
+            self.assertEqual(q.run(worker)["results"], {})
+            with self.assertRaises(ValueError):
+                q.complete("a")
+
+        def test_parallel_manual_and_validation(self):
+            """Manual parallel slots, validation aur run ownership ko janchna."""
+            for bad in (0, -1, True, 1.5, "2", None):
+                with self.subTest(bad=bad), self.assertRaises(ValueError):
+                    PlannerQueue("A; B", max_workers=bad)
+            q = PlannerQueue("G", [{"id": "step-1", "title": "A"},
+                                   {"id": "step-2", "title": "B"}], max_workers=2)
+            self.assertEqual(q.assign()["id"], "step-1")
+            self.assertEqual(q.assign()["id"], "step-2")
+            self.assertEqual(q.progress()["remaining"], 2)
+            with self.assertRaises(RuntimeError):
+                q.run(lambda t: None)
+            self.assertEqual(q.complete("step-2")["id"], "step-1")
+            self.assertIsNone(q.complete("step-1"))
+            q = PlannerQueue("A; B", max_workers=2)
+
+            def worker(task):
+                with self.assertRaises(RuntimeError):
+                    q.assign()
+                with self.assertRaises(RuntimeError):
+                    q.complete(task["id"])
+                with self.assertRaises(RuntimeError):
+                    q.run(lambda t: None)
+                with self.assertRaises(ValueError):
+                    q.dependencies(task["id"], task["id"])
+
+            self.assertEqual(q.run(worker)["errors"], {})
+            with self.assertRaises(ValueError):
+                q.run(None)
+            self.assertEqual(PlannerQueue("Undivided").run(worker)["status"], {})
+
+        def test_parallel_shared_notes_and_file_writes(self):
+            """Mushtarka notes aur calendar file par lock se writes mehfooz hon."""
+            from tempfile import TemporaryDirectory
+            from threading import Barrier
+            gate = Barrier(2, timeout=10)
+            q = PlannerQueue("G", [
+                {"id": "a", "title": "A", "due_date": "2026-12-30"},
+                {"id": "b", "title": "B", "due_date": "2026-12-30"},
+                {"id": "c", "title": "C", "depends_on": ["a", "b"]}], max_workers=2)
+            with TemporaryDirectory() as folder:
+                path = Path(folder) / "shared.ics"
+
+                def worker(task):
+                    if task["id"] != "c":
+                        gate.wait()
+                        for i in range(10):
+                            q.add_note("c", task["id"] + str(i))
+                            q.write_calendar(path)
+                    return True
+
+                self.assertEqual(q.run(worker)["errors"], {})
+                data = path.read_bytes()
+                self.assertTrue(data.startswith(b"BEGIN:VCALENDAR\r\n"))
+                self.assertTrue(data.endswith(b"END:VCALENDAR\r\n"))
+                self.assertEqual(data.count(b"BEGIN:VEVENT"), data.count(b"END:VEVENT"))
+            self.assertEqual(len(q.notes("c")), 20)
+            self.assertEqual(len(q.done_archive()[-1]["notes"]), 20)
+
         def test_priority_ranking(self):
             tasks = [{"id": " a ", "title": "Tiny", "due_date": " 2026-12-30 "},
                      {"id": "b", "title": "Large", "description": "x" * 241,
