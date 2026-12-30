@@ -1,4 +1,4 @@
-"""Vazir Vision v11: offline OCR for a single scanned page or image.
+"""Vazir Vision v12: offline OCR for a single scanned page or image.
 
 
 
@@ -169,8 +169,13 @@ def clean_photo(gray):
         gray = gray.point(lut)
     if pale is not None:
         gray = gray.point(pale)
-    return ImageOps.autocontrast(gray, cutoff=0.5).filter(
-        ImageFilter.UnsharpMask(radius=1.5, percent=120, threshold=3))
+    return sharpen_photo(ImageOps.autocontrast(gray, cutoff=0.5))
+
+
+def sharpen_photo(gray):
+    """Mild unsharp masking; cannot restore lost focus or create text detail."""
+    from PIL import ImageFilter
+    return gray.filter(ImageFilter.UnsharpMask(radius=1.0, percent=80, threshold=3))
 
 
 def tilt_angle(points):
@@ -614,6 +619,7 @@ def selftest():
         gray.point.assert_called_once_with(lut)
         ops.autocontrast.assert_called_once_with(gray.point.return_value, cutoff=0.5)
         ops.autocontrast.return_value.filter.assert_called_once_with('sharpen')
+        filters.UnsharpMask.assert_called_with(radius=1.0, percent=80, threshold=3)
         gray.reset_mock()
         ops.autocontrast.reset_mock()
         gray.histogram.return_value = histogram((0, 50), (255, 50))
