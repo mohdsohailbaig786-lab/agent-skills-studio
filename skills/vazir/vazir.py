@@ -1,4 +1,4 @@
-"""Route explicit local requests to Vazir skills through explicit local commands (CORE v5).
+"""Route explicit local requests to Vazir skills through explicit local commands (CORE v6).
 Usage: python3 skills/vazir/vazir.py language '{"text":"नमस्ते"}'
 Python API: run(module, **kwargs); self-tests: --test.
 Input: module name and a JSON object of operation arguments. Output: JSON.
@@ -269,6 +269,61 @@ def errors_selftest():
     assert run('language', text='still works')
 
 
+
+def health():
+    """Probe installed callables without running commands or external engines.
+
+    loaded records state before probing; loadable reflects this check.
+    Disabled modules are reported, never dispatched. Health is not an engine
+    accuracy, credential, network or optional-runtime readiness guarantee.
+    """
+    names = ('language', 'planner', 'memory', 'knowledge', 'voice', 'vision') + tuple(COMMANDS)
+    try:
+        enabled = config()
+        config_ok = True
+    except ValueError:
+        enabled, config_ok = {}, False
+    modules = {}
+    legacy = {'language': 'analyze', 'planner': 'plan', 'memory': 'Memory',
+              'knowledge': 'build_index', 'voice': 'tokenize', 'vision': 'analyze'}
+    prefix = (__package__ + '.') if __package__ else ''
+    for name in names:
+        loaded = prefix + name + '.vazir_' + name in sys.modules
+        row = {'loaded': loaded, 'enabled': enabled.get(name, False),
+               'loadable': False, 'ok': False, 'error': None}
+        try:
+            target = load_module(name)
+            functions = set(COMMANDS[name].values()) if name in COMMANDS else {legacy[name]}
+            if not all(callable(getattr(target, function, None)) for function in functions):
+                raise ValueError('incomplete module')
+            row.update(loadable=True, ok=True)
+        except Exception:
+            row['error'] = 'Module load nahi hua ya command adhura hai.'
+        modules[name] = row
+    return {'ok': config_ok and all(row['ok'] for row in modules.values()),
+            'config_ok': config_ok, 'modules': modules}
+
+
+ROUTES['health'] = health
+
+
+def health_selftest():
+    class Fake:
+        def __getattr__(self, key):
+            return lambda **kw: None
+    def loader(name):
+        if name == 'kaan':
+            raise ImportError('private setup')
+        return Fake()
+    with patch(__name__ + '.load_module', side_effect=loader):
+        result = run('health')
+        assert not result['ok'] and not result['modules']['kaan']['loadable']
+        assert result['modules']['language']['ok']
+        assert 'private' not in json.dumps(result)
+    with patch.dict(os.environ, {'VAZIR_CORE_LANGUAGE_ENABLED': 'messy'}):
+        assert not health()['config_ok']
+
+
 def _selftest():
     router_selftest()
     assert run('language', text='  नमस्ते ، موسم!  ')
@@ -301,6 +356,7 @@ def _selftest():
 def selftest():
     with tempfile.TemporaryDirectory() as tmp:
         with patch.dict(os.environ, {'VAZIR_CORE_LOG': str(Path(tmp) / 'test.log')}, clear=True):
+            health_selftest()
             errors_selftest()
             logging_selftest()
             config_selftest()
