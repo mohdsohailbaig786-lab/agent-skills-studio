@@ -12,7 +12,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-VERSION = 7
+VERSION = 8
 KEYS = {"youtube": "YOUTUBE_ACCESS_TOKEN", "telegram": "TELEGRAM_BOT_TOKEN",
         "tiktok": "TIKTOK_ACCESS_TOKEN", "meta": "META_ACCESS_TOKEN",
         "x": "X_ACCESS_TOKEN", "email": "GMAIL_ACCESS_TOKEN", "github": "GITHUB_TOKEN"}
@@ -360,6 +360,56 @@ def feature_test_7():
     assert not X(enabled=True, online=True, env={}).post("hello", True)["ok"]
 
 
+
+def multi_post(text, targets, approved=False):
+    """One explicit owner-approved post across selected accounts, concurrently.
+    targets: {label: (adapter, options)}; partial failures retained, never auto-retried.
+    Disabled adapters report skipped/failure, never fabricate a successful post.
+    YouTube options need video_file; TikTok needs a verified-domain video_url;
+    Instagram needs image_url+account_id; Telegram needs chat_id; X needs no options.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+    if not approved:
+        return result(error="owner approval required")
+    if not isinstance(text, str) or not text.strip() or not isinstance(targets, dict) or not 1 <= len(targets) <= 8:
+        return result(error="invalid text or targets")
+    for label, target in targets.items():
+        if not isinstance(label, str) or not label or not isinstance(target, tuple) or len(target) != 2 or not isinstance(target[1], dict):
+            return result(error="invalid target plan")
+        if not isinstance(target[0], (YouTube, Telegram, TikTok, Meta, X)) or any(k in target[1] for k in ("text", "approved", "title")):
+            return result(error="unsupported target or reserved option")
+    def send(item):
+        label, (adapter, options) = item
+        try:
+            if isinstance(adapter, YouTube):
+                answer = adapter.upload(title=text, approved=True, **options)
+            elif isinstance(adapter, Telegram):
+                answer = adapter.send(text=text, approved=True, **options)
+            else:
+                answer = adapter.post(text=text, approved=True, **options)
+            return label, answer
+        except Exception:
+            return label, result(error="target failed; inspect before retry")
+    with ThreadPoolExecutor(max_workers=min(8, len(targets))) as pool:
+        answers = dict(pool.map(send, targets.items()))
+    return result(all(a["ok"] for a in answers.values()), data=answers)
+
+
+def feature_test_8():
+    import io
+    def mock(req, timeout):
+        return io.BytesIO(b'{"ok":true,"data":{"id":"p"}}')
+    telegram = Telegram(online=True, env={"TELEGRAM_BOT_TOKEN": "fixture"}, transport=mock)
+    x = X(online=True, enabled=True, free_access=True, env={"X_ACCESS_TOKEN": "fixture"}, transport=mock)
+    answer = multi_post("hello", {"telegram": (telegram, {"chat_id": 1}), "x": (x, {})}, True)
+    assert answer["ok"] and len(answer["data"]) == 2
+    answer = multi_post("hello", {"telegram": (telegram, {"chat_id": 1}), "x": (X(env={}), {})}, True)
+    assert not answer["ok"] and answer["data"]["telegram"]["ok"]
+    assert not multi_post("hello", {}, True)["ok"]
+    assert not multi_post("hello", {"t": (telegram, {})})["ok"]
+    assert not multi_post("hello", {"t": (telegram, {"approved": True})}, True)["ok"]
+
+
 def selftest():
     import io
     import unittest
@@ -392,6 +442,7 @@ def selftest():
     feature_test_5()
     feature_test_6()
     feature_test_7()
+    feature_test_8()
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(Tests)
     return unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful()
 
