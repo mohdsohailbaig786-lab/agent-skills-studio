@@ -47,6 +47,13 @@ value), oldest first, undated legacy records last. Archives/history/metadata are
 not diary entries; use backup for a complete restorable snapshot.
 Example: m.export_diary("diary.txt", "tasks"). Returns path string. Plaintext;
 exclusive mode-0600 publication and failures match backup; never overwrites a file.
+V23: on_this_day(day=None, category=None) recalls detached recent-shaped live
+memories saved on the same UTC month/day in strictly earlier years. day is an ISO
+YYYY-MM-DD date, defaulting to today in UTC. Example: m.on_this_day("2028-02-29").
+February 29 matches only February 29; unknown legacy dates, same-year/future
+records and archives are excluded. Newest-first ordering and expiry/pin rules
+match recent; invalid dates/categories raise ValueError, read errors propagate.
+No history is added and no timezone or calendar-day substitutions are guessed.
 V13: categories() lists all {category, count} live buckets, including empty ones,
 sorted by count descending then category name. Archives are excluded; normal
 expiry/pin rules and atomic cleanup apply. Returns detached data, adds no history.
@@ -853,6 +860,21 @@ class Memory:
         raw = ('\n'.join(lines) + '\n').encode('utf-8')
         return self._snapshot_file(destination, raw)
 
+    def on_this_day(self, day=None, category=None):
+        """Return live memories with the same month/day from earlier UTC years."""
+        target = self._utc_day(time.time()) if day is None else self._day(day)
+        if target is None:
+            raise ValueError('Current UTC date is out of range')
+        hits = self.recent(MAX_RECORDS, category)
+        result = []
+        for hit in hits:
+            saved = (self._utc_day(hit['saved_at'])
+                     if hit['saved_at'] is not None else None)
+            if (saved is not None and saved.year < target.year
+                    and (saved.month, saved.day) == (target.month, target.day)):
+                result.append(hit)
+        return result
+
     def recent(self, limit=5, category=None):
         """Return at most limit live records, newest save first; legacy time None."""
         if type(limit) is not int or limit < 0:
@@ -1334,6 +1356,45 @@ def selftest():
             self.path.write_text('{', encoding='utf-8')
             with self.assertRaises(ValueError):
                 m.export_diary(self.path.with_name('broken.txt'))
+
+        def test_v23_on_this_day(self):
+            from datetime import datetime, timezone
+            def stamp(value):
+                return datetime.fromisoformat(value).replace(tzinfo=timezone.utc).timestamp()
+            m = self.memory
+            self.assertEqual(m.on_this_day('2028-02-29'), [])
+            for day, cat, key in [('2020-02-29', 'tasks', 'old'),
+                                  ('2024-02-29', 'tasks', 'new'),
+                                  ('2024-03-01', 'tasks', 'other-day'),
+                                  ('2020-02-29', 'preferences', 'preference')]:
+                with patch.object(time, 'time', return_value=stamp(day)):
+                    m.save(cat, key, [key])
+            before = self.path.read_bytes()
+            self.assertEqual([h['key'] for h in m.on_this_day('2024-02-29', 'tasks')], ['old'])
+            self.assertEqual([h['key'] for h in m.on_this_day('2028-02-29', 'tasks')], ['new', 'old'])
+            self.assertEqual(m.on_this_day('2025-02-28'), [])
+            with patch.object(time, 'time', return_value=stamp('2028-02-29')):
+                self.assertEqual(m.on_this_day(), m.on_this_day('2028-02-29'))
+            hits = m.on_this_day('2028-02-29', 'tasks')
+            hits[0]['value'].append('changed')
+            self.assertEqual(m.recall('tasks', 'new'), ['new'])
+            self.assertEqual(self.path.read_bytes(), before)
+            for day in ('2025-02-29', 'tomorrow', '20280229', True, 123):
+                with self.assertRaises(ValueError):
+                    m.on_this_day(day)
+                self.assertEqual(self.path.read_bytes(), before)
+            with self.assertRaises(ValueError):
+                m.on_this_day('2028-02-29', 'bad')
+            m.archive('tasks', 'new')
+            self.assertEqual([h['key'] for h in m.on_this_day('2028-02-29', 'tasks')], ['old'])
+            data = json.loads(m.export_json())
+            data['_saved']['tasks'].pop('old')
+            m.import_json(json.dumps(data))
+            self.assertEqual(m.on_this_day('2028-02-29', 'tasks'), [])
+            self.path.write_text('{', encoding='utf-8')
+            with self.assertRaises(ValueError):
+                m.on_this_day('2028-02-29')
+            self.assertEqual(self.path.read_text(), '{')
 
         def test_v13_categories_empty_order_counts_and_detachment(self):
             m = self.memory
