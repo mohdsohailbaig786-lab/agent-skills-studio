@@ -82,6 +82,22 @@ def load_module(name):
     return importlib.import_module(prefix + name + '.vazir_' + name)
 
 
+def _legacy_modules():
+    """Keep real module exports for existing CLI/API introspection.
+
+    A failed sibling import is isolated behind a retrying proxy instead of
+    preventing the entire router from importing.
+    """
+    for name in ('language', 'planner', 'memory', 'knowledge', 'voice', 'vision'):
+        try:
+            globals()[name] = load_module(name)
+        except Exception:
+            globals()[name] = _Skill(name)
+
+
+_legacy_modules()
+
+
 def command_route(name, command=None, **kwargs):
     command = command or {'kaan': 'transcribe', 'chor': 'analyze',
                           'talash': 'fetch'}.get(name)
