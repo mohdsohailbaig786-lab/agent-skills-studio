@@ -1,27 +1,45 @@
 # Agent Skills Studio
 
-## Featured project: Vazir
+## Vazir — AI agent ka maha-mantri
 
-**Vazir** is the Studio’s offline Python toolkit for AI agents, with one command-line entry point for six specialist modules. Each request selects a module explicitly; Vazir returns results and does not execute the planner’s task list.
+**Vazir** AI agent ka maha-mantri hai: studio ke **18 modules/hisson** ka ek nizaam — neeche 16 code modules ke saath docs aur community files ke do hisse shamil hain. Har hissa apni zimmedari sambhalta hai; planner ka plan ya dimaag ka mashwara apne aap kaam execute karne ki ijazat nahin hai.
 
-| Module | What it does |
+### Modules aur zimmedariyan
+
+| Module / hissa | Ek line mein kaam |
 | --- | --- |
-| Parwaaz · Planner | Turns goals into ordered tasks and flags questions that need clarification. |
-| Kohinoor · Memory | Saves, recalls, and forgets records in a local JSON store. |
-| Shaheen · Language | Analyzes mixed-script Hindi, Urdu, and Hinglish text; romanization is not translation. |
-| Toofan · Knowledge | Ranks passages from local documents and cites source lines. |
-| Bijli · Voice | Produces phoneme tokens and WAV output; eSpeak NG is optional for offline speech. |
-| Sitara · Vision | Extracts text, layout, and confidence with local OCR. |
+| language | Hindi, Urdu aur Hinglish matn ka tajziya aur zubaan ki pehchan; romanization tarjuma nahin. |
+| knowledge | Local documents se mutaliqa maloomat aur source-line hawale nikalta hai. |
+| memory | Local JSON mein yaadein save, recall aur forget karta hai. |
+| planner | Maqsad ko tarteeb-war tasks aur wazahat ke sawalon mein badalta hai. |
+| vision | Local tasveeron se OCR matn, layout aur confidence nikalta hai. |
+| voice | Matn se local awaaz ya audio cues banane ke tools deta hai. |
+| talash | Talash aur research report ko jama aur munazzam karta hai. |
+| kaan | Local audio sunne, transcript aur voice se jorne ke tools deta hai. |
+| haath | File kaamon ke declarative rules, preflight aur dry run sambhalta hai. |
+| chor | Caller ki apni video clips ka tajziya aur measured edit style lagane ke tools deta hai. |
+| dimaag | Offline mashware se munasib skill chunta hai; khud execute nahin karta. |
+| connecter | Ikhtiyari bahari services aur owner GitHub deploy/Actions status se rabta deta hai. |
+| core | Modules ki routing, loading aur configuration health ka markazi nizaam hai. |
+| plugin | Plugins ko manage karne, shamil karne aur hatane ka hissa hai. |
+| cli | Terminal se Vazir chalane aur command history sambhalne ka interface hai. |
+| api | Vazir ki sahulaton ko programmatic interface se istemal karne ka hissa hai. |
+| docs | [Install](docs/INSTALL.md), [Usage](docs/USAGE.md) aur [Examples](docs/EXAMPLES.md) tayyari aur istemal samjhate hain. |
+| community files | [Team](TEAM.md), [Roadmap](ROADMAP.md), [Contributing](CONTRIBUTING.md) aur [Skill format](SKILL_FORMAT.md) mil kar kaam aur quality ke usool batate hain. |
 
-Try it from the repository root:
+Dimaag, cli, plugin, api aur core update par kaam abhi jaari hai; in ke version numbers yahan nahin diye gaye. Har module ka asal supported interface us ki guide ya source docstring mein dekhein.
+
+### Quick start
+
+Pehle [docs/INSTALL.md](docs/INSTALL.md) ke mutabiq tayyari karein, phir repository root se yeh ek command chalayein:
 
 ```sh
 python3 skills/vazir/vazir.py planner '{"goal":"Draft; Review; Publish"}'
-python3 skills/vazir/vazir.py --test
 ```
 
-See the [Vazir guide](skills/vazir/README.md) for routes and prerequisites, or open the [Python entry point](skills/vazir/vazir.py).
+**Bunyadi nizaam aur selftests: sab kuch offline, Python stdlib-only; internet aur API keys optional hain.** Is ka matlab har optional engine ka stdlib ka hissa hona nahin: asli photo OCR ke liye Pillow/Tesseract, speech ke liye local Piper/eSpeak, transcription ke liye Vosk/model aur CHOR video kaam ke liye ffmpeg/ffprobe lag sakte hain. Pehli clone aur optional tools/models hasil karne ko internet chahiye; online connecter features ko un ki service ka rabta aur zaroorat par credentials chahiye. Local bunyadi quick start ko paid API ya key nahin chahiye.
 
+Memory local JSON hai, encrypted vault nahin; private data Git mein na rakhein. Mazeed routes aur hudood ke liye [Vazir guide](skills/vazir/README.md) aur [entry point](skills/vazir/vazir.py) dekhein.
 
 Free, deep, useful skill combos for AI agents. Our customers are AI agents, our shop owner is Sohail, and our boss and final reviewer is Boba.
 
