@@ -1,4 +1,4 @@
-"""Vazir Vision v16: offline OCR for a single scanned page or image.
+"""Vazir Vision v17: offline OCR for a single scanned page or image.
 
 
 
@@ -14,9 +14,9 @@ focus guarantee: blank pages also warn; tiny (<3x3) images are not scored.
 Optional --binarize applies a global Otsu threshold after normal cleanup;
 use it only when needed, since faint ink can disappear. --no-cleanup skips
 normal tonal cleanup but does not cancel an explicit --binarize request.
-Python helper fit_image(pillow_image) returns PNG bytes and (width,height),
-shrinking to <=20 MiB/16 MP. It accepts a caller-owned decoded image; analyze
-still rejects oversized local files rather than decoding them unboundedly.
+Python helper fit_image(pillow_image) fits caller-owned pixels to 20 MiB/16 MP.
+analyze retains strict input bounds. Result.document is an OCR-layout heuristic,
+not a semantic classifier; sparse pages can be unknown or photo-like.
 Tests: python3 vazir_vision.py --test (standard library only).
 Input: local PNG, JPEG or single-frame TIFF; max 20 MiB and 16 MP.
 Output: JSON with dimensions, text, lines, word boxes and confidence, plus
@@ -538,6 +538,20 @@ def binarize_photo(gray):
         [0 if value <= threshold else 255 for value in range(256)])
 
 
+def document_kind(result):
+    """OCR-layout heuristic, not a semantic classifier; unknown on sparse text."""
+    lines = result['lines']
+    score, words, letters = orientation_score(result)
+    if len(lines) >= 3 and words >= 6 and letters >= 24 and score >= 55:
+        kind = 'document'
+    else:
+        kind = 'unknown' if words < 2 else 'photo'
+    return {'kind': kind, 'method': 'ocr-layout-heuristic',
+            'line_count': len(lines), 'word_count': words,
+            'confidence': round(score, 2),
+            'note': 'Photos with text can resemble documents; sparse documents may be unknown.'}
+
+
 def handwriting_warning(result):
     """Advisory only: low-confidence multiword OCR may be handwriting/noise."""
     score, words, letters = orientation_score(result)
@@ -557,6 +571,7 @@ def analyze(path, lang='eng', *, cleanup=True, binarize=False):
     png, size = prepare(path, cleanup=cleanup, warnings=warnings, lang=lang,
                         **({'binarize': True} if binarize else {}))
     result = recognize(png, size, lang)
+    result['document'] = document_kind(result)
     advice = handwriting_warning(result)
     if advice:
         warnings.append(advice)
@@ -894,6 +909,10 @@ def selftest():
     weak_tsv = fixture.replace('95.2', '20').replace('\t80\t', '\t15\t').replace('\t70\t', '\t10\t')
     weak = parse_layout(weak_tsv, 20, 20)
     blank = parse_layout(header, 20, 20)
+    assert document_kind(normal)['kind'] == 'photo'
+    assert document_kind(blank)['kind'] == 'unknown'
+    page = dict(normal, lines=normal['lines'] * 3)
+    assert document_kind(page)['kind'] == 'document'
     assert handwriting_warning(weak) is not None
     assert handwriting_warning(normal) is None
     assert handwriting_warning(blank) is None
