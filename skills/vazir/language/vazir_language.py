@@ -8,6 +8,8 @@ V19 stem(word)/CLI stem WORD returns a light Urdu/Hindi/Roman suffix stem. It is
 
 V20 ngrams(text, n=2)/CLI ngrams TEXT counts contiguous phrases within sentences. Returns a phrase/count dict; empty -> {}. n must be an int in 1..5; bad types/ranges raise TypeError/ValueError. Offline lexical heuristic.
 
+V21 readability(text)/CLI readability TEXT returns heuristic ease (0..100), label and word/sentence statistics. Unknown/empty input has score 0 and label unknown. Not a validated school grade or cross-language ranking. Non-str raises TypeError; offline only.
+
 Examples:
   python3 vazir_language.py analyze "Kal موسم kaisa hai?"
   python3 vazir_language.py search "mausam" "आज का मौसम" "آج کا موسم"
@@ -174,6 +176,40 @@ def ngrams(text, n=2):
         counts.update(' '.join(words[i:i + n])
                       for i in range(len(words) - n + 1))
     return dict(counts)
+
+
+def readability(text):
+    """Estimate surface ease from sentence length and letters per word.
+
+    readability('Aaj din acha hai.') yields an easy label. Returns score,
+    label (easy/medium/difficult/unknown), words, sentences, average_word_length
+    and average_sentence_length. Score = clamp(100 - 1.5*words_per_sentence
+    - 5*max(0, letters_per_word-4), 0, 100), rounded to two decimals.
+    Labels: easy >=70; medium >=40; otherwise difficult. Unicode marks are
+    not extra letters. Numbers alone excluded. Not Flesch, a school grade,
+    comprehension testing, or a calibrated comparison between scripts.
+    Empty/no-letter text -> unknown with zero statistics. TypeError on
+    non-string input. Deterministic/offline; no legacy outputs change.
+    """
+    if not isinstance(text, str):
+        raise TypeError('text must be a string')
+    rows = [[w for w in tokens(s)
+             if any(ud.category(c).startswith('L') for c in w)]
+            for s in sentences(text)]
+    rows = [row for row in rows if row]
+    words = [word for row in rows for word in row]
+    if not words:
+        return {'score': 0.0, 'label': 'unknown', 'words': 0, 'sentences': 0,
+                'average_word_length': 0.0, 'average_sentence_length': 0.0}
+    wl = sum(sum(ud.category(c).startswith('L') for c in w)
+             for w in words) / len(words)
+    sl = len(words) / len(rows)
+    score = round(max(0.0, min(100.0, 100 - 1.5 * sl - 5 * max(0, wl - 4))), 2)
+    return {'score': score,
+            'label': 'easy' if score >= 70 else 'medium' if score >= 40 else 'difficult',
+            'words': len(words), 'sentences': len(rows),
+            'average_word_length': round(wl, 2),
+            'average_sentence_length': round(sl, 2)}
 
 
 def title(text):
@@ -952,6 +988,36 @@ def search(query, documents):
 
 
 def selftest():
+    assert readability('Aaj din acha hai.')['label'] == 'easy'
+    assert readability('  Aaj\t din!\n Kal din?')['sentences'] == 2
+    assert readability('سلام دنیا۔')['words'] == 2
+    assert readability('adhura')['sentences'] == 1
+    assert readability('') == readability('۱۲۳ !!!')
+    assert readability('')['label'] == 'unknown'
+    assert readability('cat. dog.')['score'] > readability('cat dog')['score']
+    assert readability(' '.join(['internationalization'] * 100))['score'] == 0.0
+    assert 0 <= readability('چھوٹی بات')['score'] <= 100
+    for bad in (None, 1, True, b'text', [], {}):
+        try:
+            readability(bad)
+        except TypeError:
+            pass
+        else:
+            raise AssertionError('v21 invalid input accepted')
+    import contextlib
+    import io
+    output = io.StringIO()
+    with contextlib.redirect_stdout(output):
+        main(['readability', ''])
+    assert json.loads(output.getvalue()) == readability('')
+    with contextlib.redirect_stderr(io.StringIO()):
+        try:
+            main(['readability'])
+        except SystemExit as exc:
+            assert exc.code != 0
+        else:
+            raise AssertionError('missing CLI input accepted')
+
     assert ngrams('aaj kal aaj kal') == {'aaj kal': 2, 'kal aaj': 1}
     assert ngrams('  Aaj\t kal!\n Aaj kal') == {'aaj kal': 2}
     assert ngrams('سلام دنیا۔ سلام دنیا') == {'سلام دنیا': 2}
@@ -1599,14 +1665,14 @@ def selftest():
             main(args)
         assert json.loads(output.getvalue()) == expected
     assert analyze('achha')['sentiment'] == 'positive'
-    print('Vazir language v20 selftests PASS')
+    print('Vazir language v21 selftests PASS')
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--test', action='store_true')
     sub = parser.add_subparsers(dest='command')
-    for name in ('analyze', 'romanize', 'transliterate', 'intent', 'sentiment', 'detect-language', 'redact', 'tone-check', 'fix-typos', 'simplify', 'shorten', 'expand', 'word-frequency', 'stem', 'ngrams', 'title', 'sentences'):
+    for name in ('analyze', 'romanize', 'transliterate', 'intent', 'sentiment', 'detect-language', 'redact', 'tone-check', 'fix-typos', 'simplify', 'shorten', 'expand', 'word-frequency', 'stem', 'ngrams', 'title', 'sentences', 'readability'):
         sub.add_parser(name).add_argument('text')
     fill = sub.add_parser('fill-template')
     fill.add_argument('template')
@@ -1643,6 +1709,8 @@ def main(argv=None):
         result = stem(args.text)
     elif args.command == 'ngrams':
         result = ngrams(args.text)
+    elif args.command == 'readability':
+        result = readability(args.text)
     elif args.command == 'title':
         result = title(args.text)
     elif args.command == 'expand':
