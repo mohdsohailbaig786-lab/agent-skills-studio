@@ -7,6 +7,10 @@ V14: between(start, end, category=None) returns detached recent-shaped live reco
 whose saved UTC calendar date is within inclusive ISO YYYY-MM-DD bounds.
 Legacy unknown timestamps are excluded; reversed/invalid bounds raise ValueError.
 Example: m.between("2026-01-01", "2026-12-31", "tasks").
+V15: edit(category, key, value) updates an existing live value atomically, preserving
+its tags, importance, pins, links and expiry. saved_at is retained; history records
+the edit. Missing keys raise KeyError; invalid/oversized JSON raises ValueError.
+Unlike save, edit never deduplicates or creates a key. Example: m.edit("tasks", "a", 2).
 V13: categories() lists all {category, count} live buckets, including empty ones,
 sorted by count descending then category name. Archives are excluded; normal
 expiry/pin rules and atomic cleanup apply. Returns detached data, adds no history.
@@ -678,6 +682,20 @@ class Memory:
                 and (day := self._utc_day(hit['saved_at'])) is not None
                 and start <= day <= end]
 
+    def edit(self, category, key, value):
+        """Replace an existing value only, retaining all metadata and links."""
+        self._category(category)
+        _validate_key(key)
+        raw = _encode(value)
+        if len(raw) > MAX_RECORD_BYTES:
+            raise ValueError('Record exceeds byte limit')
+        value = _decode(raw)
+        data = self._read()
+        if key not in data[category]:
+            raise KeyError(key)
+        data[category][key] = value
+        self._write(data)
+
     def recent(self, limit=5, category=None):
         """Return at most limit live records, newest save first; legacy time None."""
         if type(limit) is not int or limit < 0:
@@ -935,6 +953,30 @@ def selftest():
                 m.between('1970-01-01', '1970-01-02')
             self.assertEqual(self.path.read_text(), '{')
             self.path.write_bytes(before)
+
+        def test_v15_edit(self):
+            m = self.memory
+            m.save('tasks', 'a', [1], tags=['Work'], importance=4)
+            m.pin('tasks', 'a')
+            m.save('tasks', 'b', 2)
+            m.link('tasks', 'a', 'tasks', 'b')
+            stamp = m.recent()[0]['saved_at']
+            m.edit('tasks', 'a', {'new': [2]})
+            self.assertEqual(m.recall('tasks', 'a'), {'new': [2]})
+            self.assertEqual(m.stats()['tags'], {'work': 1})
+            self.assertEqual(m.related('tasks', 'a'), {'preferences': {}, 'conversations': {}, 'tasks': {'b': 2}})
+            self.assertEqual(m.history('tasks', 'a')[-1]['action'], 'updated')
+            before = self.path.read_bytes()
+            for value in (set(), float('nan'), 'x' * MAX_RECORD_BYTES):
+                with self.assertRaises(ValueError):
+                    m.edit('tasks', 'a', value)
+                self.assertEqual(self.path.read_bytes(), before)
+            with self.assertRaises(KeyError):
+                m.edit('tasks', 'missing', 1)
+            with patch.object(os, 'replace', side_effect=OSError('disk')):
+                with self.assertRaises(OSError):
+                    m.edit('tasks', 'a', 9)
+            self.assertEqual(self.path.read_bytes(), before)
 
         def test_v13_categories_empty_order_counts_and_detachment(self):
             m = self.memory
