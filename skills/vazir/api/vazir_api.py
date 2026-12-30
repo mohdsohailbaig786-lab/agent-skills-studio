@@ -1,5 +1,9 @@
-"""Vazir API v1: local stdlib HTTP health server.
+"""Vazir API v2: local stdlib HTTP health server.
 Use: PORT=8000 python3 skills/vazir/api/vazir_api.py; GET /health -> ok.
+POST /call application/json: {"module":"language","command":"analyze",
+"args":{"text":"kaise ho?"}} -> exact function JSON result. args may also be a list.
+Only public functions defined in installed Vazir components are callable, not tests/main.
+Commands can write files or need optional runtimes; trusted local callers only.
 Python: serve(port=None, host="127.0.0.1", server_factory=None).
 Inputs: PORT (0..65535); outputs: HTTP text. Invalid ports raise ValueError.
 No external network/dependencies. Local socket only when serve() is called.
@@ -7,10 +11,105 @@ No external network/dependencies. Local socket only when serve() is called.
 Unauthenticated local tool; do not expose to an untrusted network.
 """
 import io
+import importlib
+import inspect
+import json
+from pathlib import Path
 import os
 import sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from unittest.mock import Mock, patch
+
+ROUTED = ('language', 'planner', 'memory', 'knowledge', 'voice', 'vision')
+EXCLUDED = {'main', 'selftest', 'serve', 'request', 'load_module', 'call_skill'}
+
+
+def module_names():
+    root = Path(__file__).resolve().parents[1]
+    return sorted(p.name for p in root.iterdir()
+                  if p.is_dir() and p.name != 'api'
+                  and (p / ('vazir_' + p.name + '.py')).is_file())
+
+
+def load_module(name):
+    if not isinstance(name, str) or name not in module_names():
+        raise ValueError('anjaan module')
+    root = str(Path(__file__).resolve().parents[3])
+    added = root not in sys.path
+    if added:
+        sys.path.insert(0, root)
+    try:
+        if name in ROUTED:
+            return getattr(importlib.import_module('skills.vazir.vazir'), name)
+        return importlib.import_module('skills.vazir.' + name + '.vazir_' + name)
+    finally:
+        if added:
+            sys.path.remove(root)
+
+
+def commands(module):
+    return {name: fn for name, fn in vars(module).items()
+            if not name.startswith('_') and name not in EXCLUDED
+            and inspect.isfunction(fn) and fn.__module__ == module.__name__}
+
+
+def call_skill(payload):
+    if not isinstance(payload, dict) or set(payload) != {'module', 'command', 'args'}:
+        raise ValueError('module, command aur args zaroori hain')
+    name, command, args = (payload[k] for k in ('module', 'command', 'args'))
+    if not isinstance(command, str) or not isinstance(args, (dict, list)):
+        raise ValueError('command naam aur args object ya list chahiye')
+    fn = commands(load_module(name)).get(command)
+    if fn is None:
+        raise ValueError('is module ka command nahi mila')
+    if isinstance(args, dict):
+        inspect.signature(fn).bind(**args)
+        return fn(**args)
+    inspect.signature(fn).bind(*args)
+    return fn(*args)
+
+
+def encode_json(value):
+    return json.dumps(value, ensure_ascii=False, allow_nan=False).encode('utf-8')
+
+
+def _reject_constant(value):
+    raise ValueError('nonfinite JSON')
+
+
+def _call_tests():
+    payload = {'module': 'language', 'command': 'analyze', 'args': {'text': '  kaise ho? موسم  '}}
+    assert call_skill(payload) == load_module('language').analyze(payload['args']['text'])
+    assert call_skill(dict(payload, args=[''])) == load_module('language').analyze('')
+    for invalid in (None, [], {}, dict(payload, module='os'),
+                    dict(payload, command='selftest'), dict(payload, command='plan'),
+                    dict(payload, args='bad'), dict(payload, args={}),
+                    dict(payload, module='../language')):
+        try:
+            call_skill(invalid)
+        except (ValueError, TypeError):
+            pass
+        else:
+            raise AssertionError(invalid)
+    body = encode_json(payload)
+    headers = b'Content-Type: application/json\r\nContent-Length: ' + str(len(body)).encode() + b'\r\n'
+    response = request('POST', '/call', body, headers)
+    assert b'200 OK' in response
+    assert json.loads(response.split(b'\r\n\r\n', 1)[1]) == call_skill(payload)
+    assert b'404' in request('POST', '/missing')
+    assert b'411' in request('POST', '/call')
+    for raw, hdr, status in (
+        (b'{', b'Content-Length: 1\r\nContent-Type: application/json\r\n', b'400'),
+        (b'', b'Content-Length: -1\r\n', b'400'),
+        (b'', b'Content-Length: 65537\r\n', b'413'),
+        (b'', b'Content-Length: 0\r\n', b'415'),
+        (b'', b'Content-Length: 10\r\nContent-Type: application/json\r\n', b'400')):
+        assert status in request('POST', '/call', raw, hdr)
+    with patch(__name__ + '.call_skill', side_effect=RuntimeError('private detail')):
+        response = request('POST', '/call', body, headers)
+        assert b'500' in response and b'private detail' not in response
+    for name in ('talash', 'dimaag', 'connecter', 'cli', 'plugin'):
+        assert load_module(name).__name__.endswith('.vazir_' + name)
 
 
 def port_number(value):
@@ -35,6 +134,40 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+
+    def do_POST(self):
+        if self.path != '/call':
+            self.reply(404, b'not found')
+            return
+        try:
+            if self.headers.get('Transfer-Encoding') is not None:
+                self.reply(400, b'unsupported transfer encoding')
+                return
+            lengths = self.headers.get_all('Content-Length', [])
+            if not lengths:
+                self.reply(411, b'content length required')
+                return
+            if len(lengths) != 1 or not lengths[0].isascii() or not lengths[0].isdigit():
+                raise ValueError('invalid length')
+            length = int(lengths[0])
+            if length > 65536:
+                self.reply(413, b'body too large')
+                return
+            if self.headers.get_content_type() != 'application/json':
+                self.reply(415, b'application/json required')
+                return
+            raw = self.rfile.read(length)
+            if len(raw) != length:
+                raise ValueError('incomplete body')
+            payload = json.loads(raw.decode('utf-8'), parse_constant=_reject_constant)
+            body = encode_json(call_skill(payload))
+        except (ValueError, TypeError, KeyError, UnicodeError):
+            self.reply(400, b'invalid request or command arguments')
+            return
+        except Exception:
+            self.reply(500, b'local command failed; check local runtime')
+            return
+        self.reply(200, body, 'application/json; charset=utf-8')
 
     def do_GET(self):
         if self.path == "/health":
@@ -69,7 +202,8 @@ def selftest():
     assert request().endswith(b"\r\nok")
     assert b"200 OK" in request()
     assert b"404" in request(path="/missing")
-    assert b"501" in request(method="POST")
+    assert b"404" in request(method="POST")
+    _call_tests()
     for value in ("oops", "", -1, 65536, None, True, 1.5):
         try:
             port_number(value)
@@ -101,7 +235,7 @@ def selftest():
         else:
             raise AssertionError("bad port accepted")
         factory.assert_not_called()
-    print("vazir api v1 selftest PASS")
+    print("vazir api v2 selftest PASS")
 
 
 if __name__ == "__main__":
