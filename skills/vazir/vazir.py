@@ -1,9 +1,35 @@
-"""Route explicit local requests to Vazir skills through explicit local commands (CORE v8).
+"""Vazir CORE v9: explicit compatible routes, offline stdlib orchestration.
 Usage: python3 skills/vazir/vazir.py language '{"text":"नमस्ते"}'
-Python API: run(module, **kwargs); self-tests: --test.
-Input: module name and a JSON object of operation arguments. Output: JSON.
-Invalid arguments and skill failures exit nonzero. Offline; OCR needs local
-Pillow, Tesseract and language data. Files are touched only by explicit requests.
+       python3 skills/vazir/vazir.py haath '{"command":"copy","source":"a.txt","destination":"b.txt"}'
+       python3 skills/vazir/vazir.py version  # one-line versions/router status
+       python3 skills/vazir/vazir.py health   # loaded/loadable, not engine readiness
+       python3 skills/vazir/vazir.py stats    # process-local completion counts
+       python3 skills/vazir/vazir.py --test
+Python API: run(module, **kwargs); existing six routes and attributes preserved.
+Inputs: module plus JSON object; new module command names are in COMMANDS.
+Outputs: JSON, except version's single text line. Errors: Roman Urdu, nonzero CLI
+exit; Python retains TypeError/ValueError/KeyError/OSError categories, otherwise
+RuntimeError. A broken optional module is omitted, not imported as a command.
+Core adds no third-party dependencies or internet calls. Explicit components
+retain their own opt-in networking/local-runtime requirements: Talash fetches,
+Dimaag defaults off, Connecter defaults offline; OCR/audio/media need local tools.
+No automatic retries. Connector options are explicit booleans; approved defaults
+remain unchanged. Example: connecter {"command":"github-repos"} stays offline.
+Connector commands: platform-method with hyphens; options holds constructor flags.
+Multi-post targets: {label:{platform,options,fields}}; requires approved=true.
+Dimaag reply keeps one process-local instance/context, configured on first reply;
+clear-context erases it. Plugin operations execute TRUSTED local code, not a sandbox.
+CLI run takes argv:[text,...] and captures code/output/error. API serve starts a
+blocking local server only when explicitly requested; tests never bind sockets.
+Env: VAZIR_CORE_DISABLED=name,name; VAZIR_CORE_<NAME>_ENABLED=on/off.
+VAZIR_CORE_LOG selects JSONL metadata file (default ~/.vazir/core.log);
+VAZIR_CORE_LOG_LINES caps retention (default 200, max 10000). Best effort,
+single-writer; args, results, credentials and exception text are never logged.
+Commands may write their explicit outputs and the metadata log. Imports neither
+create files nor invoke commands, hooks, plugin code, external engines or servers.
+Hooks: register_hook('before'/'after', callback), unregister_hook(stage, callback).
+Callbacks get module/command/ok only; failures are isolated, recursion suppressed.
+Stats reset on process restart; they are not durable cross-process totals.
 """
 import argparse
 import functools
@@ -18,7 +44,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 
-# Lazy proxies preserve Python attributes without loading engines at import.
+# Failed-import proxies isolate broken legacy components.
 class _Skill:
     def __init__(self, name):
         self.name = name
@@ -99,12 +125,16 @@ def _legacy_modules():
 _legacy_modules()
 
 
-def command_route(name, command=None, **kwargs):
+def command_route(_module, command=None, **kwargs):
+    name = _module
     command = command or {'kaan': 'transcribe', 'chor': 'analyze',
-                          'talash': 'fetch'}.get(name)
+                          'talash': 'fetch', 'dimaag': 'reply', 'connecter': 'status',
+                          'cli': 'help', 'plugin': 'list', 'api': 'skills'}.get(name)
     if command not in COMMANDS[name]:
         raise ValueError('Ghalat command: ' + str(command))
     target = load_module(name)
+    if name in LATE_COMMANDS:
+        return _late_dispatch(name, command, target, kwargs)
     if name == 'chor' and command == 'report':
         return target.style_report(target.analyze_video(**kwargs))
     return getattr(target, COMMANDS[name][command])(**kwargs)
@@ -117,6 +147,8 @@ for _name in COMMANDS:
 def router_selftest():
     from types import SimpleNamespace
     for name, commands in COMMANDS.items():
+        if name in LATE_COMMANDS:
+            continue
         for command, function in commands.items():
             fake = SimpleNamespace(**{function: lambda **kw: kw})
             if name == 'chor' and command == 'report':
@@ -179,6 +211,8 @@ def config_selftest():
 def _execute(module, **kwargs):
     if module not in ROUTES:
         raise ValueError('unknown module')
+    if module in ('health', 'stats', 'version'):
+        return ROUTES[module](**kwargs)
     if not config()[module]:
         raise ValueError('Yeh module band hai: ' + module)
     return ROUTES[module](**kwargs)
@@ -464,6 +498,213 @@ def stats_selftest():
         assert 'unknown' not in stats()['modules']
 
 
+
+# CORE v9 discovers only installed, complete public adapters, never guesses code.
+_CONNECTOR_CLASSES = {'youtube': 'YouTube', 'telegram': 'Telegram',
+                      'tiktok': 'TikTok', 'meta': 'Meta', 'x': 'X',
+                      'gmail': 'Gmail', 'github': 'GitHub'}
+_CONNECTOR_METHODS = {
+    'youtube': ('stats', 'latest_videos', 'comments', 'upload'),
+    'telegram': ('send', 'read'), 'tiktok': ('post', 'status'),
+    'meta': ('facebook', 'instagram', 'post'), 'x': ('post',),
+    'gmail': ('read', 'send', 'reply'),
+    'github': ('repos', 'deploy_status', 'actions_stats'),
+}
+LATE_COMMANDS = {
+    'dimaag': {'decide': 'decide_skill', 'reply': 'Dimaag', 'clear-context': 'Dimaag'},
+    'connecter': dict({'status': 'Connector', 'multi-post': 'multi_post'}, **{
+        platform + '-' + method.replace('_', '-'): _CONNECTOR_CLASSES[platform]
+        for platform, methods in _CONNECTOR_METHODS.items() for method in methods}),
+    'cli': {'help': 'help_list', 'run': 'main'},
+    'plugin': {'install': 'install_plugin', 'list': 'list_plugins',
+               'uninstall': 'uninstall_plugin', 'run': 'run_plugin'},
+    'api': {'skills': 'list_skills', 'docs': 'docs', 'call': 'call_skill', 'serve': 'serve'},
+}
+_LATE_STATUS = {}
+_BRAIN = None
+
+
+def _register_late_modules():
+    for name, commands in LATE_COMMANDS.items():
+        ROUTES.pop(name, None)
+        COMMANDS.pop(name, None)
+        try:
+            target = load_module(name)
+            if not all(callable(getattr(target, fn, None)) for fn in commands.values()):
+                raise ValueError('incomplete')
+            if name == 'dimaag' and not all(callable(getattr(target.Dimaag, m, None))
+                                            for m in ('reply', 'clear_context')):
+                raise ValueError('incomplete')
+            if name == 'connecter':
+                for platform, methods in _CONNECTOR_METHODS.items():
+                    cls = getattr(target, _CONNECTOR_CLASSES[platform])
+                    if not all(callable(getattr(cls, method, None)) for method in methods + ('test_connection',)):
+                        raise ValueError('incomplete')
+            COMMANDS[name] = dict(commands)
+            ROUTES[name] = functools.partial(command_route, name)
+            _LATE_STATUS[name] = 'ready'
+        except Exception:
+            _LATE_STATUS[name] = 'missing-or-incomplete'
+
+
+def _adapter(target, platform, options=None):
+    if platform not in _CONNECTOR_CLASSES:
+        raise ValueError('Platform ghalat hai.')
+    options = {} if options is None else options
+    allowed = {'online', 'enabled', 'free_access', 'standard_tier', 'app_approved'}
+    if not isinstance(options, dict) or set(options) - allowed or any(type(v) is not bool for v in options.values()):
+        raise ValueError('Adapter options sirf wazeh boolean flags hon.')
+    return getattr(target, _CONNECTOR_CLASSES[platform])(**options)
+
+
+def _late_dispatch(name, command, target, kwargs):
+    global _BRAIN
+    if name == 'dimaag':
+        if command == 'decide':
+            return target.decide_skill(**kwargs)
+        if _BRAIN is None:
+            _BRAIN = target.Dimaag()
+        if command == 'clear-context':
+            if kwargs:
+                raise TypeError('clear-context ke arguments nahi hain')
+            _BRAIN.clear_context()
+            return {'cleared': True}
+        return _BRAIN.reply(**kwargs)
+    if name == 'connecter':
+        kwargs = dict(kwargs)
+        if 'approved' in kwargs and type(kwargs['approved']) is not bool:
+            raise ValueError('approved boolean hona chahiye')
+        if command == 'multi-post':
+            targets = kwargs.pop('targets')
+            if not isinstance(targets, dict) or not 1 <= len(targets) <= 8:
+                raise ValueError('Targets ghalat hain.')
+            plan = {}
+            for label, row in targets.items():
+                if not isinstance(row, dict) or set(row) - {'platform', 'options', 'fields'}:
+                    raise ValueError('Target adhura hai.')
+                fields = row.get('fields', {})
+                if not isinstance(fields, dict):
+                    raise ValueError('Target fields object hon.')
+                plan[label] = (_adapter(target, row['platform'], row.get('options')), fields)
+            return target.multi_post(targets=plan, **kwargs)
+        options = kwargs.pop('options', None)
+        if command == 'status':
+            platform = kwargs.pop('platform', 'github')
+            if kwargs:
+                raise TypeError('Status arguments ghalat hain.')
+            return _adapter(target, platform, options).test_connection()
+        platform, method = command.split('-', 1)
+        return getattr(_adapter(target, platform, options), method.replace('-', '_'))(**kwargs)
+    if name == 'cli' and command == 'run':
+        from contextlib import redirect_stdout, redirect_stderr
+        from io import StringIO
+        argv = kwargs.pop('argv', None)
+        if kwargs or not isinstance(argv, list) or not all(isinstance(v, str) for v in argv):
+            raise ValueError('CLI argv text ki list ho.')
+        out, err = StringIO(), StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            try:
+                status = target.main(argv)
+            except SystemExit as exc:
+                status = exc.code
+        return {'code': status or 0, 'output': out.getvalue(), 'error': err.getvalue()}
+    return getattr(target, LATE_COMMANDS[name][command])(**kwargs)
+
+
+def version():
+    try:
+        enabled, state = config(), 'ok'
+    except ValueError:
+        enabled, state = {}, 'invalid'
+    routes = ','.join(name + ':' + ('on' if enabled.get(name) else 'off') for name in sorted(ROUTES))
+    late = ','.join(name + ':' + state for name, state in sorted(_LATE_STATUS.items()))
+    return 'Vazir CORE v2-v9 | config=' + state + ' | router=' + routes + ' | modules=' + late
+
+
+ROUTES['version'] = version
+_register_late_modules()
+
+
+def late_selftest():
+    from types import SimpleNamespace
+    assert all(_LATE_STATUS.get(name) in ('ready', 'missing-or-incomplete') for name in LATE_COMMANDS)
+    # Every ready plain function and class adapter is dispatched under mocks.
+    for name in tuple(LATE_COMMANDS):
+        if name not in ROUTES:
+            continue
+        for command, function in LATE_COMMANDS[name].items():
+            fake = SimpleNamespace(**{function: lambda **kw: kw})
+            if name == 'dimaag' and command != 'decide':
+                brain = SimpleNamespace(reply=lambda **kw: kw, clear_context=lambda: None)
+                with patch(__name__ + '._BRAIN', brain), patch(__name__ + '.load_module', return_value=fake):
+                    if command == 'reply':
+                        assert run(name, command=command, question='hello') == {'question': 'hello'}
+                    else:
+                        assert run(name, command=command) == {'cleared': True}
+            elif name == 'connecter' and command == 'multi-post':
+                fake.multi_post = lambda **kw: {'labels': sorted(kw['targets'])}
+                with patch(__name__ + '._adapter', return_value=object()), patch(__name__ + '.load_module', return_value=fake):
+                    assert run(name, command=command, text='hello', approved=False,
+                               targets={'one': {'platform': 'telegram'}}) == {'labels': ['one']}
+            elif name == 'connecter':
+                method = 'test_connection' if command == 'status' else command.split('-', 1)[1].replace('-', '_')
+                adapter = SimpleNamespace(**{method: lambda **kw: kw})
+                with patch(__name__ + '._adapter', return_value=adapter), patch(__name__ + '.load_module', return_value=fake):
+                    assert run(name, command=command) == {}
+            elif name == 'cli' and command == 'run':
+                fake.main = lambda argv: 0
+                with patch(__name__ + '.load_module', return_value=fake):
+                    assert run(name, command=command, argv=['--help'])['code'] == 0
+            else:
+                with patch(__name__ + '.load_module', return_value=fake):
+                    assert run(name, command=command, marker='messy') == {'marker': 'messy'}
+        try:
+            run(name, command='not-a-command')
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('unknown late command accepted')
+    with patch.dict(ROUTES), patch.dict(COMMANDS), patch.dict(_LATE_STATUS):
+        with patch(__name__ + '.load_module', side_effect=ImportError('missing')):
+            _register_late_modules()
+        assert all(name not in ROUTES and _LATE_STATUS[name] == 'missing-or-incomplete' for name in LATE_COMMANDS)
+        assert run('language', text='missing optional modules are isolated')
+    assert len(run('version').splitlines()) == 1
+    assert 'CORE v2-v9' in run('version')
+    if 'connecter' in ROUTES:
+        assert not run('connecter', command='github-repos')['ok']  # offline by default
+        try:
+            run('connecter', command='github-repos', options={'online': 'false'})
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('ambiguous online flag accepted')
+    if 'plugin' in ROUTES:
+        with tempfile.TemporaryDirectory() as tmp:
+            assert run('plugin', command='list', directory=tmp) == []
+    if 'dimaag' in ROUTES:
+        assert isinstance(run('dimaag', command='decide', question='remember this'), dict)
+        with patch(__name__ + '._BRAIN', None):
+            assert isinstance(run('dimaag', question='hello'), dict)
+            assert run('dimaag', command='clear-context')['cleared']
+    if 'api' in ROUTES:
+        assert run('api', command='call', payload={'module': 'language', 'command': 'analyze',
+                                                 'args': {'text': 'kaise ho'}})
+    if 'cli' in ROUTES:
+        with patch.dict(os.environ, {'VAZIR_CLI_HISTORY_LIMIT': '0'}):
+            assert run('cli', command='run', argv=['language', 'analyze', 'kaise', 'ho'])['code'] == 0
+    if 'plugin' in ROUTES:
+        with tempfile.TemporaryDirectory() as tmp:
+            source, directory = Path(tmp) / 'test_plugin.py', Path(tmp) / 'installed'
+            source.write_text("NAME='core-test'\nDESCRIPTION='Offline test'\ndef run(text):\n    return text.strip()\n", encoding='utf-8')
+            run('plugin', command='install', source=str(source), directory=str(directory))
+            assert run('plugin', command='run', name='core-test', text=' hello ', directory=str(directory)) == 'hello'
+            run('plugin', command='uninstall', reference='core-test', directory=str(directory))
+            assert run('plugin', command='list', directory=str(directory)) == []
+    assert health()['ok']
+    assert callable(vars(language).get('analyze'))  # legacy API introspection
+
+
 def _selftest():
     router_selftest()
     assert run('language', text='  नमस्ते ، موسم!  ')
@@ -496,6 +737,8 @@ def _selftest():
 def selftest():
     with tempfile.TemporaryDirectory() as tmp:
         with patch.dict(os.environ, {'VAZIR_CORE_LOG': str(Path(tmp) / 'test.log')}, clear=True):
+            core_cli_selftest()
+            late_selftest()
             stats_selftest()
             hooks_selftest()
             health_selftest()
@@ -503,6 +746,23 @@ def selftest():
             logging_selftest()
             config_selftest()
             _selftest()
+
+
+
+def core_cli_selftest():
+    from contextlib import redirect_stdout, redirect_stderr
+    from io import StringIO
+    with patch.object(sys, 'argv', ['vazir.py', 'version']), redirect_stdout(StringIO()) as out:
+        main()
+    assert len(out.getvalue().splitlines()) == 1 and out.getvalue().startswith('Vazir CORE v2-v9')
+    for argv in (['language'], ['language', '{'], ['language', '[]'], ['language', '{}']):
+        with patch.object(sys, 'argv', ['vazir.py'] + argv), redirect_stderr(StringIO()) as err:
+            try:
+                main()
+            except SystemExit as exc:
+                assert exc.code == 2 and 'Traceback' not in err.getvalue()
+            else:
+                raise AssertionError('incomplete CLI request accepted')
 
 
 def main():
@@ -516,12 +776,18 @@ def main():
         print('Vazir integration selftests PASS')
         return
     try:
-        if args.module is None or args.request is None:
-            raise ValueError('module and JSON request are required')
-        payload = json.loads(args.request)
+        if args.module is None:
+            raise ValueError('Module aur JSON request dein.')
+        if args.request is None and args.module in ('health', 'stats', 'version'):
+            payload = {}
+        elif args.request is None:
+            raise ValueError('Module aur JSON request dein.')
+        else:
+            payload = json.loads(args.request)
         if not isinstance(payload, dict):
             raise ValueError('request must be a JSON object')
-        print(json.dumps(run(args.module, **payload), ensure_ascii=False))
+        result = run(args.module, **payload)
+        print(result if args.module == 'version' else json.dumps(result, ensure_ascii=False))
     except Exception as exc:
         parser.error(str(exc))
 
