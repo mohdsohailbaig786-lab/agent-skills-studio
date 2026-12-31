@@ -1,12 +1,16 @@
-"""DHUN v2: chhoti polyphonic dhun ko offline PCM16 WAV mein banayein.
+"""DHUN v3: chhoti polyphonic dhun ko offline PCM16 WAV mein banayein.
 
 Misal: python vazir_dhun.py "sa re ga ma pa dha ni sa5" nayi.wav --tempo 120
 A-G (C4 pehle se), octave 3..6, sa/re/ga/ma/pa/dha/ni aur '-' waqfa.
 C# aur Bb bhi chalein; C4+E4+G4 aik chord, A4@0.5 aadha volume.
 Chord ke har sur par @volume lag sakta hai; 0 khamosh aur 1 poora.
-Har note ya chord aik beat; sa=C, re=D, ga=E, ma=F, pa=G, dha=A, ni=B.
+Saada note ya chord aik beat; sa=C, re=D, ga=E, ma=F, pa=G, dha=A, ni=B.
 Yeh fixed C-major mapping hai, raag ya asli saaz/speech engine nahin.
-1..64 notes, tempo 30..300 BPM, kul 120 second tak. 22050 Hz mono,
+Lambai :whole/:half/:quarter/:eighth se 4/2/1/0.5 beats dein.
+Sections API: melody_wav("A x2", path, sections={"A": "C:half D"}).
+Stereo API: stereo=True, left=1.0, right=0.5; dono volume 0..1.
+CLI: --section "A=C:half D" --stereo --left 1 --right 0.5.
+1..64 khule notes, tempo 30..300 BPM, kul 120 second tak. 22050 Hz mono,
 little-endian signed PCM16; sine ke dono siron par 5ms fade hai.
 Nayi file hi likhti hai; ghalat input par ValueError, mojooda file par
 FileExistsError; I/O kharabi par adhoori nayi file reh sakti hai.
@@ -74,27 +78,99 @@ def event(note):
     return tuple(voices)
 
 
-def plan(notes, tempo=120):
-    """Pehle tamam input jaanchein aur notes ke sample boundaries banayein."""
+DURATIONS = {'whole': 4, 'half': 2, 'quarter': 1, 'eighth': 0.5}
+
+
+def expand_sections(notes, sections=None):
+    """A x2 jaisi tartib kholein; sections mein A ka suron wala matn dein.
+
+    Misal: plan('A x2', sections={'A': 'C:half D:eighth'}).
+    Section ke andar doosra section nahin; khulne par bhi 1..64 sur hain.
+    """
+    def tokens(value):
+        """Matn ya fehrist se sur lein aur had jaanchein."""
+        if isinstance(value, str):
+            value = value.replace(',', ' ').split()
+        if not isinstance(value, (list, tuple)) or not 1 <= len(value) <= 64:
+            raise ValueError('1..64 notes chahiye')
+        if any(not isinstance(n, str) for n in value):
+            raise ValueError('note matn hona chahiye')
+        return list(value)
+
+    notes = tokens(notes)
+    if sections is None:
+        return notes
+    if not isinstance(sections, dict) or not 1 <= len(sections) <= 64:
+        raise ValueError('sections ki 1..64 entries chahiye')
+    for name, body in sections.items():
+        if not isinstance(name, str) or not re.fullmatch(r'[A-Za-z][A-Za-z0-9_]*', name):
+            raise ValueError('section ka saada naam chahiye')
+        for token in tokens(body):
+            timed_event(token)
+    result = []
+    i = 0
+    while i < len(notes):
+        token = notes[i]
+        group = tokens(sections[token]) if token in sections else [token]
+        repeat = 1
+        if i + 1 < len(notes) and re.fullmatch(r'x[0-9]+', notes[i + 1]):
+            if token not in sections:
+                raise ValueError('repeat sirf section ke baad chahiye')
+            repeat = int(notes[i + 1][1:])
+            if not 1 <= repeat <= 64:
+                raise ValueError('repeat 1..64 chahiye')
+            i += 1
+        if len(result) + len(group) * repeat > 64:
+            raise ValueError('khulne par 1..64 notes chahiye')
+        result.extend(group * repeat)
+        i += 1
+    return result
+
+
+def timed_event(note):
+    """C:whole, D:half, E:quarter ya -:eighth parhein; saada sur aik beat hai.
+
+    Whole chaar, half do, quarter aik aur eighth aadha beat hai.
+    Chord ki lambai aakhir mein dein: C@0.5+E+G:half.
+    """
+    if not isinstance(note, str):
+        raise ValueError('note matn hona chahiye')
+    fields = note.split(':')
+    if len(fields) > 2 or (len(fields) == 2 and fields[1] not in DURATIONS):
+        raise ValueError('lambai whole, half, quarter ya eighth chahiye')
+    return event(fields[0]), DURATIONS[fields[1]] if len(fields) == 2 else 1
+
+
+def plan(notes, tempo=120, sections=None):
+    """Sur, repeat aur lambai jaanch kar jama beats se sample sarhadein banayein."""
     if type(tempo) not in (int, float) or not math.isfinite(tempo) or not 30 <= tempo <= 300:
         raise ValueError('tempo 30..300 finite BPM chahiye')
-    if isinstance(notes, str):
-        notes = notes.replace(',', ' ').split()
-    if not isinstance(notes, (list, tuple)) or not 1 <= len(notes) <= 64:
-        raise ValueError('1..64 notes chahiye')
-    hz = [event(n) for n in notes]
-    if len(hz) * 60 / tempo > 120:
+    events = [timed_event(n) for n in expand_sections(notes, sections)]
+    beats = sum(length for _, length in events)
+    if beats * 60 / tempo > 120:
         raise ValueError('dhun 120 second se bari hai')
-    bounds = [math.floor(i * RATE * 60 / tempo + 0.5) for i in range(len(hz) + 1)]
-    return [(f, bounds[i + 1] - bounds[i]) for i, f in enumerate(hz)]
+    result = []
+    elapsed = 0
+    previous = 0
+    for hz, length in events:
+        elapsed += length
+        boundary = math.floor(elapsed * RATE * 60 / tempo + 0.5)
+        result.append((hz, boundary - previous))
+        previous = boundary
+    return result
 
 
-def melody_wav(notes, output, tempo=120):
+def melody_wav(notes, output, tempo=120, *, sections=None, stereo=False, left=1.0, right=1.0):
     """Sine dhun nayi WAV mein likhein; purani file kabhi na mitayein."""
-    events = plan(notes, tempo)
+    if type(stereo) is not bool:
+        raise ValueError('stereo bool chahiye')
+    for volume in (left, right):
+        if type(volume) not in (int, float) or not math.isfinite(volume) or not 0 <= volume <= 1:
+            raise ValueError('left aur right volume 0..1 finite chahiye')
+    events = plan(notes, tempo, sections)
     with open(output, 'xb') as stream:
         with wave.open(stream, 'wb') as wav:
-            wav.setnchannels(1)
+            wav.setnchannels(2 if stereo else 1)
             wav.setsampwidth(2)
             wav.setframerate(RATE)
             for hz, count in events:
@@ -108,7 +184,11 @@ def melody_wav(notes, output, tempo=120):
                     else:
                         signal = math.sin(2 * math.pi * hz * i / RATE)
                     value = round(12000 * gain * signal)
-                    samples.extend(struct.pack('<h', value))
+                    if stereo:
+                        samples.extend(struct.pack('<hh', round(12000 * gain * signal * left),
+                                                   round(12000 * gain * signal * right)))
+                    else:
+                        samples.extend(struct.pack('<h', value))
                 wav.writeframesraw(samples)
     return {'frames': sum(n for _, n in events), 'sample_rate': RATE, 'notes': len(events)}
 
@@ -127,15 +207,27 @@ def main():
     parser.add_argument('output', nargs='?')
     parser.add_argument('--tempo', type=float, default=120)
     parser.add_argument('--test', action='store_true')
+    parser.add_argument('--section', action='append', default=[])
+    parser.add_argument('--stereo', action='store_true')
+    parser.add_argument('--left', type=float, default=1.0)
+    parser.add_argument('--right', type=float, default=1.0)
     args = parser.parse_args()
     if args.test:
         selftest()
-        print('PASS: DHUN v2 selftests')
+        print('PASS: DHUN v3 selftests')
     elif args.notes is None or args.output is None:
         parser.error('notes aur nayi WAV ka path chahiye')
     else:
         try:
-            print(melody_wav(args.notes, args.output, args.tempo))
+            sections = {}
+            for item in args.section:
+                name, separator, body = item.partition('=')
+                if not separator or name in sections:
+                    raise ValueError('har section aik martaba NAME=notes dein')
+                sections[name] = body
+            print(melody_wav(args.notes, args.output, args.tempo,
+                             sections=sections if args.section else None,
+                             stereo=args.stereo, left=args.left, right=args.right))
         except (ValueError, TypeError, OSError, wave.Error) as exc:
             parser.exit(2, 'ghalati: ' + str(exc) + '\n')
 
