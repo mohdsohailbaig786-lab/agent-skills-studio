@@ -1,75 +1,170 @@
-# Parwaaz batches
-
-## Batch 1 — Math, logic and tools
-
-- [units_convert.py](units_convert.py) — convert(1, "km", "m") returns 1000. Unknown units or dimensions raise ValueError.
-- [business_days.py](business_days.py) — count_days("2026-12-28", "2027-01-02") returns weekdays in the half-open ISO date range. Invalid dates or reverse ranges raise ValueError.
-- [stats_basics.py](stats_basics.py) — summarize([1, 2, 2]) returns a dict of mean, median and all modes. Empty input returns None for mean and median and [] for modes. Non-finite values raise ValueError.
-- [seeded_pick.py](seeded_pick.py) — pick(["a", "b"], 5) returns one item reproducibly for a fixed ordered sequence and integer seed. Empty input returns None; invalid seed raises ValueError.
-- [interval_merge.py](interval_merge.py) — merge([(1, 3), (2, 4)]) returns sorted merged closed intervals. Reversed endpoints and incomplete pairs raise ValueError.
-- [topological_order.py](topological_order.py) — order({"build": ["test"], "test": []}) returns prerequisites first. Missing nodes and cycles raise ValueError.
+mohdsohailbaig786-lab
+agent-skills-studio
+Type / to search
+Repository navigation
+Code
+Issues
+Pull requests
+Agents
+Actions
+Projects
+Wiki
+Security and quality
+Insights
+Settings
+Files
+main
+t
+T
+.github
+assets
+docs
+examples
+skills
+bijli
+kohinoor
+parwaaz
+.gitkeep
+BATCHES.md
+balanced_brackets.py
+business_days.py
+cartesian_rows.py
+coin_change.py
+contingency_counts.py
+edit_distance.py
+fifo_queue.py
+finite_differences.py
+first_unique_index.py
+grid_paths.py
+histogram_bins.py
+increasing_subsequence.py
+integer_partitions.py
+interval_merge.py
+inversion_count.py
+isotonic_fit.py
+josephus_order.py
+largest_remainder.py
+linear_convolution.py
+longest_unique_window.py
+majority_vote.py
+matrix_multiply.py
+matrix_transpose.py
+max_subarray.py
+minimal_rotation.py
+missing_ranges.py
+next_warmer.py
+nth_combination.py
+odd_occurrences.py
+palindrome_radii.py
+pareto_frontier.py
+permutation_cycles.py
+piecewise_linear.py
+polynomial_derivative.py
+polynomial_eval.py
+prefix_totals.py
+relation_properties.py
+round_robin.py
+run_length.py
+seeded_pick.py
+spiral_order.py
+stable_matching.py
+stats_basics.py
+topological_order.py
+turning_points.py
+units_convert.py
+weighted_score.py
+z_prefix_lengths.py
+shaheen
+sitara
+toofan
+vazir
+INDEX.md
+CHANGELOG.md
+CONTRIBUTING.md
+LICENSE
+Breadcrumbs
+agent-skills-studio/skills/parwaaz
+/BATCHES.md
+Latest commit
+mohdsohailbaig786-lab
+Index Parwaaz Open Source Collection
+194410d
+ · 
+History
+History
+File metadata and controls
+Preview
+Code
+Blame
+115 lines (78 loc) · 16.5 KB
+Raw
+Download raw file
+Parwaaz batches
+Batch 1 — Math, logic and tools
+units_convert.py — convert(1, "km", "m") returns 1000. Unknown units or dimensions raise ValueError.
+business_days.py — count_days("2026-12-28", "2027-01-02") returns weekdays in the half-open ISO date range. Invalid dates or reverse ranges raise ValueError.
+stats_basics.py — summarize([1, 2, 2]) returns a dict of mean, median and all modes. Empty input returns None for mean and median and [] for modes. Non-finite values raise ValueError.
+seeded_pick.py — pick(["a", "b"], 5) returns one item reproducibly for a fixed ordered sequence and integer seed. Empty input returns None; invalid seed raises ValueError.
+interval_merge.py — merge([(1, 3), (2, 4)]) returns sorted merged closed intervals. Reversed endpoints and incomplete pairs raise ValueError.
+topological_order.py — order({"build": ["test"], "test": []}) returns prerequisites first. Missing nodes and cycles raise ValueError.
 
 All modules are offline and include three self-test cases. CI results are recorded in GitHub Actions.
 
-## Batch 2 — Offline allocation and logic
+Batch 2 — Offline allocation and logic
+largest_remainder.py — Allocate integer seats proportionally; stable input-order ties.
+weighted_score.py — Compute exact rational weighted scores, not statistical summaries.
+pareto_frontier.py — Return nondominated row indices, minimizing every objective; retain equal rows.
+cartesian_rows.py — Expand option axes into ordered combinations; cap output at 10000 rows.
+round_robin.py — Create a single round-robin tournament; odd counts receive one bye each.
+balanced_brackets.py — Validate nested (), [] and {} while ignoring other characters (not code syntax).
 
-- [largest_remainder.py](largest_remainder.py) — Allocate integer seats proportionally; stable input-order ties.
-- [weighted_score.py](weighted_score.py) — Compute exact rational weighted scores, not statistical summaries.
-- [pareto_frontier.py](pareto_frontier.py) — Return nondominated row indices, minimizing every objective; retain equal rows.
-- [cartesian_rows.py](cartesian_rows.py) — Expand option axes into ordered combinations; cap output at 10000 rows.
-- [round_robin.py](round_robin.py) — Create a single round-robin tournament; odd counts receive one bye each.
-- [balanced_brackets.py](balanced_brackets.py) — Validate nested (), [] and {} while ignoring other characters (not code syntax).
-
-Each module uses only the Python standard library, has no network or import-time side effects, and accepts a JSON object CLI argument. Run `python3 skills/parwaaz/<name>.py --test`. Each selftest has normal, messy/edge, and adhura/invalid cases (18 total). Invalid or missing inputs fail closed; see each usage docstring.
+Each module uses only the Python standard library, has no network or import-time side effects, and accepts a JSON object CLI argument. Run python3 skills/parwaaz/<name>.py --test. Each selftest has normal, messy/edge, and adhura/invalid cases (18 total). Invalid or missing inputs fail closed; see each usage docstring.
 
 Scope review: compared Studio member inventories and Signal Desk SKILLS.md, SKILLS-2.md, local_calculator.py, signal_combo_skills.py and two_d_game_math.py. These implement exact seat apportionment, rational scoring, nondominated options, bounded option combinations, tournament pairings and delimiter nesting rather than existing arithmetic, game geometry, stats summaries, conversions, calendars or dependencies. No Signal Desk code copied.
 
 Limits: largest_remainder accepts integer nonnegative weights; weighted_score accepts integers/rational strings (no floats); Pareto minimizes every objective and uses quadratic comparisons; cartesian_rows caps output at 10000 rows; round_robin supports 2–100 unique trimmed names without home/away balancing; balanced_brackets is not a source-code parser and does not interpret quotes/comments.
 
-Verified test evidence (2026-12-28): [skill-selftests.yml run #83](https://github.com/mohdsohailbaig786-lab/agent-skills-studio/actions/runs/52261214140) completed with Status Success: all six new modules PASS (18 selftest cases), with all existing Python skills also PASS. [Tested batch commit 833fe4e](https://github.com/mohdsohailbaig786-lab/agent-skills-studio/commit/833fe4ef516077cb792168fdf578eb1830df6d42) contains the six modules and this Batch 2 index. This evidence update changes documentation only.
+Verified test evidence (2026-12-28): skill-selftests.yml run #83 completed with Status Success: all six new modules PASS (18 selftest cases), with all existing Python skills also PASS. Tested batch commit 833fe4e contains the six modules and this Batch 2 index. This evidence update changes documentation only.
 
-## Batch 3 — Offline discrete analysis and tabulation
+Batch 3 — Offline discrete analysis and tabulation
+run_length.py — Count adjacent equal string runs, preserving whitespace and order; not file/image compression.
+coin_change.py — Minimum-count exact change using unlimited integer denominations; null when unreachable, deterministic ties.
+histogram_bins.py — Count measurements into explicit bins, with separate underflow/overflow; final right edge included.
+piecewise_linear.py — Exact rational interpolation between sorted tabulated knots; no extrapolation.
+relation_properties.py — Check reflexive, symmetric, antisymmetric and transitive relations over an explicit universe.
+contingency_counts.py — Cross-tabulate categorical pairs with sorted labels, row/column totals and grand total.
 
-- [run_length.py](run_length.py) — Count adjacent equal string runs, preserving whitespace and order; not file/image compression.
-- [coin_change.py](coin_change.py) — Minimum-count exact change using unlimited integer denominations; null when unreachable, deterministic ties.
-- [histogram_bins.py](histogram_bins.py) — Count measurements into explicit bins, with separate underflow/overflow; final right edge included.
-- [piecewise_linear.py](piecewise_linear.py) — Exact rational interpolation between sorted tabulated knots; no extrapolation.
-- [relation_properties.py](relation_properties.py) — Check reflexive, symmetric, antisymmetric and transitive relations over an explicit universe.
-- [contingency_counts.py](contingency_counts.py) — Cross-tabulate categorical pairs with sorted labels, row/column totals and grand total.
-
-Each module has a purpose/usage/input/output/failure/network docstring, side-effect-free imports, a selftest() function and a guarded --test entry point. Run python3 skills/parwaaz/<name>.py --test. Each has three named normal, messy/edge and adhura/invalid test groups (18 groups total). CLI accepts one JSON object and prints JSON, or exits 2 for invalid/missing fields. Standard-library-only, offline, no keys or network/files.
+Each module has a purpose/usage/input/output/failure/network docstring, side-effect-free imports, a selftest() function and a guarded --test entry point. Run python3 skills/parwaaz/.py --test. Each has three named normal, messy/edge and adhura/invalid test groups (18 groups total). CLI accepts one JSON object and prints JSON, or exits 2 for invalid/missing fields. Standard-library-only, offline, no keys or network/files.
 
 Scope review: compared this file's Batch 1–2 inventory and Signal Desk SKILLS.md, SKILLS-2.md, local_calculator.py, signal_combo_skills.py and two_d_game_math.py. New operations are adjacent run grouping, dynamic-programming change planning, explicit-bin counting, tabulated rational interpolation, relation axioms and categorical cross-tabs—not existing arithmetic expressions, summary statistics, unit/date conversion, interval merging, dependency order, allocation/scoring, Pareto comparisons, products, tournament scheduling or bracket checks. No Signal Desk code copied.
 
 Limits: run_length allows 10000 strings; coin_change allows 50 input coins and amount 0..10000; histogram allows 10000 finite values and 2..1001 strictly increasing edges; interpolation accepts 2..1000 unique-x knots, integers or short rational strings, not floats; relation checks allow 50 nodes/2500 pairs and quadratic pair comparisons; contingency allows 10000 rows/100 labels per axis. Whitespace remains literal in categorical/string inputs. These are bounded utilities, not inference or optimization solvers beyond the stated change problem.
 
-Verified evidence (2026-12-28): [skill-selftests.yml run #135](https://github.com/mohdsohailbaig786-lab/agent-skills-studio/actions/runs/52264504252) completed with Status Success; its summary explicitly lists all six Batch 3 modules PASS, and every other Python skill in that run PASS. [Tested commit 1dce91f](https://github.com/mohdsohailbaig786-lab/agent-skills-studio/commit/1dce91febcb2023eedc11601aa38af4b8937f9df) includes all six modules. This Batch 3 index is a documentation-only follow-up; its own workflow will be verified separately after commit.
+Verified evidence (2026-12-28): skill-selftests.yml run #135 completed with Status Success; its summary explicitly lists all six Batch 3 modules PASS, and every other Python skill in that run PASS. Tested commit 1dce91f includes all six modules. This Batch 3 index is a documentation-only follow-up; its own workflow will be verified separately after commit.
 
-## Batch 4 — Offline ordered and discrete models
-
-- [inversion_count.py](inversion_count.py) — Count out-of-order index pairs (strict greater-than; equal values are not inversions).
-- [grid_paths.py](grid_paths.py) — Count right/down lattice paths avoiding blocked cells.
-- [integer_partitions.py](integer_partitions.py) — Count unordered positive-integer partitions, not coin-change minimums.
-- [finite_differences.py](finite_differences.py) — Build successive forward-difference rows for a finite integer sequence; no extrapolation.
-- [isotonic_fit.py](isotonic_fit.py) — Fit a nondecreasing sequence by exact unweighted least squares using pooled adjacent violators.
-- [stable_matching.py](stable_matching.py) — Find proposer-optimal stable one-to-one matching with complete strict preference lists (Gale-Shapley).
+Batch 4 — Offline ordered and discrete models
+inversion_count.py — Count out-of-order index pairs (strict greater-than; equal values are not inversions).
+grid_paths.py — Count right/down lattice paths avoiding blocked cells.
+integer_partitions.py — Count unordered positive-integer partitions, not coin-change minimums.
+finite_differences.py — Build successive forward-difference rows for a finite integer sequence; no extrapolation.
+isotonic_fit.py — Fit a nondecreasing sequence by exact unweighted least squares using pooled adjacent violators.
+stable_matching.py — Find proposer-optimal stable one-to-one matching with complete strict preference lists (Gale-Shapley).
 
 Every module is standard-library-only and offline, with side-effect-free imports, a usage docstring (purpose, CLI example, inputs, outputs, failure and network behavior), a callable solve(data), selftest(), and a guarded --test entry point. Example: python3 skills/parwaaz/grid_paths.py --test. CLI takes one JSON object and prints JSON; invalid or missing required fields exit 2. Every selftest has named normal, messy/edge and adhura groups, plus malformed-input checks (18 primary groups across six modules). No credentials, file writes or network calls.
 
-Scope review (2026-12-28): compared this file's Batch 1–3 inventory with [Signal Desk SKILLS.md](https://github.com/shkshair-create/signal-desk-agent/blob/main/SKILLS.md) and [SKILLS-2.md](https://github.com/shkshair-create/signal-desk-agent/blob/main/SKILLS-2.md). No code copied. Inversion counts measure ordering violations, not summary statistics or sorting output. Grid paths count blocked-lattice routes, not dependency ordering or calendars. Integer partitions count unordered decompositions, unlike coin_change's minimum coin count with supplied denominations. Finite differences return a difference table, not interpolation or arithmetic-expression evaluation. Isotonic fitting pools violations under a monotonic constraint, not weighted scoring or Pareto selection. Stable matching uses two-sided strict preferences, not round-robin tournament fixtures. Signal Desk's provider/watchdog, reporting, reminders, drafting, research, calendar/timezone and bounded arithmetic utilities do not implement these six operations.
+Scope review (2026-12-28): compared this file's Batch 1–3 inventory with Signal Desk SKILLS.md and SKILLS-2.md. No code copied. Inversion counts measure ordering violations, not summary statistics or sorting output. Grid paths count blocked-lattice routes, not dependency ordering or calendars. Integer partitions count unordered decompositions, unlike coin_change's minimum coin count with supplied denominations. Finite differences return a difference table, not interpolation or arithmetic-expression evaluation. Isotonic fitting pools violations under a monotonic constraint, not weighted scoring or Pareto selection. Stable matching uses two-sided strict preferences, not round-robin tournament fixtures. Signal Desk's provider/watchdog, reporting, reminders, drafting, research, calendar/timezone and bounded arithmetic utilities do not implement these six operations.
 
 Limits: inversion_count uses quadratic comparisons for at most 1000 values; grid_paths supports 1..100 rows/columns and at most 10000 blocked coordinates (zero-based, duplicates ignored), right/down movement only; integer_partitions accepts n=0..500; finite_differences accepts 1..100 values and makes no predictions; isotonic_fit accepts 1..1000 values and returns exact rational strings for an unweighted nondecreasing fit; stable_matching requires equally sized complete strict preference matrices of size 1..50, IDs 0..n-1, and is proposer-optimal (not fairness-optimal). Integer value lists reject booleans, floats and magnitudes above 10**9. CLI argument length is capped at 200000 characters. No statistical confidence, generic solver or cryptographic functionality is claimed.
 
-Verified code evidence (2026-12-28): [skill-selftests.yml run #178](https://github.com/mohdsohailbaig786-lab/agent-skills-studio/actions/runs/52273241120) completed with Status Success at [commit 6be88f7](https://github.com/mohdsohailbaig786-lab/agent-skills-studio/commit/6be88f7970e8a60c95838b247d576c38df6396f1). Its summary explicitly lists all six Batch 4 modules PASS and every other Python skill PASS. This index-only follow-up does not change tested code; its own push workflow is checked separately before handoff.
+Verified code evidence (2026-12-28): skill-selftests.yml run #178 completed with Status Success at commit 6be88f7. Its summary explicitly lists all six Batch 4 modules PASS and every other Python skill PASS. This index-only follow-up does not change tested code; its own push workflow is checked separately before handoff.
 
-## Batch 5 — Offline sequences and queue models
-
-- [max_subarray.py](max_subarray.py) — Find the maximum-sum nonempty contiguous integer slice; ties use earliest start then earliest end.
-- [edit_distance.py](edit_distance.py) — Compute unit-cost Levenshtein distance between two literal strings (Unicode code points, not graphemes).
-- [permutation_cycles.py](permutation_cycles.py) — Decompose an explicit zero-based permutation into canonical disjoint cycles, including fixed points.
-- [spiral_order.py](spiral_order.py) — Traverse a rectangular integer matrix clockwise from its top-left corner without mutating input.
-- [josephus_order.py](josephus_order.py) — Return circular counting-out elimination order for labels 0..n-1; count starts at label zero.
-- [fifo_queue.py](fifo_queue.py) — Simulate a single-server first-in-first-out queue; equal arrivals retain input order. Return per-job start, finish and wait.
+Batch 5 — Offline sequences and queue models
+max_subarray.py — Find the maximum-sum nonempty contiguous integer slice; ties use earliest start then earliest end.
+edit_distance.py — Compute unit-cost Levenshtein distance between two literal strings (Unicode code points, not graphemes).
+permutation_cycles.py — Decompose an explicit zero-based permutation into canonical disjoint cycles, including fixed points.
+spiral_order.py — Traverse a rectangular integer matrix clockwise from its top-left corner without mutating input.
+josephus_order.py — Return circular counting-out elimination order for labels 0..n-1; count starts at label zero.
+fifo_queue.py — Simulate a single-server first-in-first-out queue; equal arrivals retain input order. Return per-job start, finish and wait.
 
 All six are original standard-library-only offline modules with side-effect-free imports, solve(data), usage/input/output/failure/network docstrings and selftest() via --test. Each has three named groups: normal, messy/edge and adhura/invalid (18 groups), including absent-field and malformed-input checks. CLI takes one JSON object, emits JSON, exits 2 on invalid input; no network, keys or file writes.
 
@@ -77,39 +172,100 @@ Scope review: compared Batch 1–4 above and Signal Desk SKILLS.md, SKILLS-2.md,
 
 Limits: max_subarray uses 1..10000 integers and earliest-start/earliest-end ties; edit_distance compares literal Unicode code points up to 500 per string, no normalization; permutation_cycles includes fixed points and allows 10000 entries; spiral_order allows 1000 rectangular rows/10000 integer cells; josephus_order supports n 0..2000 and step 1..1000000 with quadratic list deletion; fifo_queue supports 10000 nonnegative integer arrival/duration pairs, stable equal-arrival ties and input-order output. These are bounded deterministic utilities, not game-physics or general scheduling optimizers.
 
-Verified evidence (2026-12-28): [skill-selftests.yml run #226](https://github.com/mohdsohailbaig786-lab/agent-skills-studio/actions/runs/52284548490) completed with Status Success for [commit a35667c](https://github.com/mohdsohailbaig786-lab/agent-skills-studio/commit/a35667c). Its summary explicitly lists all six Batch 5 Python modules PASS. This documentation-only preservation/evidence update does not change tested Python code; its own push workflow is checked before handoff.
+Verified evidence (2026-12-28): skill-selftests.yml run #226 completed with Status Success for commit a35667c. Its summary explicitly lists all six Batch 5 Python modules PASS. This documentation-only preservation/evidence update does not change tested Python code; its own push workflow is checked before handoff.
 
-## Batch 7 — Offline integer sequence analysis
+Batch 7 — Offline integer sequence analysis
+majority_vote.py — Find the integer occurring more than half the time, or null.
+prefix_totals.py — Return a leading zero followed by cumulative signed totals.
+turning_points.py — Return indices of strict local peaks or valleys; endpoints and ties are excluded.
+missing_ranges.py — Return inclusive missing integer ranges between the smallest and largest observed values.
+next_warmer.py — Return the distance to the next strictly larger value at each position, or zero.
+odd_occurrences.py — Return sorted distinct integers whose counts are odd.
 
-- [majority_vote.py](majority_vote.py) — Find the integer occurring more than half the time, or null.
-- [prefix_totals.py](prefix_totals.py) — Return a leading zero followed by cumulative signed totals.
-- [turning_points.py](turning_points.py) — Return indices of strict local peaks or valleys; endpoints and ties are excluded.
-- [missing_ranges.py](missing_ranges.py) — Return inclusive missing integer ranges between the smallest and largest observed values.
-- [next_warmer.py](next_warmer.py) — Return the distance to the next strictly larger value at each position, or zero.
-- [odd_occurrences.py](odd_occurrences.py) — Return sorted distinct integers whose counts are odd.
+All six modules use only the standard library and accept a JSON object with values (up to 10,000 integers, excluding booleans). Run python3 skills/parwaaz/<module>.py --test for the normal, messy, and missing-input cases. Invalid CLI input exits 2. No network or file writes. See the repository Actions tab for CI results.
 
-All six modules use only the standard library and accept a JSON object with `values` (up to 10,000 integers, excluding booleans). Run `python3 skills/parwaaz/<module>.py --test` for the normal, messy, and missing-input cases. Invalid CLI input exits 2. No network or file writes. See the repository Actions tab for CI results.
+Batch 6 — Offline sequence and text analysis
+increasing_subsequence.py — Existing Batch 6 skill.
+z_prefix_lengths.py — Return the length of the matching prefix at each offset; offset zero is zero.
+minimal_rotation.py — Return the lexicographically smallest cyclic rotation.
+longest_unique_window.py — Return the earliest longest substring with no repeated code points.
+palindrome_radii.py — Return odd palindrome radii including the center, one per index.
+first_unique_index.py — Return the first nonrepeating code point index, or null.
 
-## Batch 6 — Offline sequence and text analysis
+The five new modules take a JSON object with text (up to 4096 Unicode code points), run offline with the standard library, and support --test with normal, messy and missing-input cases. Invalid input exits 2.
 
-- `increasing_subsequence.py` — Existing Batch 6 skill.
-- `z_prefix_lengths.py` — Return the length of the matching prefix at each offset; offset zero is zero.
-- `minimal_rotation.py` — Return the lexicographically smallest cyclic rotation.
-- `longest_unique_window.py` — Return the earliest longest substring with no repeated code points.
-- `palindrome_radii.py` — Return odd palindrome radii including the center, one per index.
-- `first_unique_index.py` — Return the first nonrepeating code point index, or null.
+Open Source Collection
 
-The five new modules take a JSON object with `text` (up to 4096 Unicode code points), run offline with the standard library, and support `--test` with normal, messy and missing-input cases. Invalid input exits 2.
+Six offline integer math skills adapted from more-itertools recipes, MIT license, upstream commit a49d0c5db3087f8788b0c0c9cf11769e1240850d. Each module preserves the MIT notice and includes deterministic normal, messy, and missing-input selftests.
 
-## Open Source Collection
+polynomial_eval.py — Evaluate descending integer coefficients at an integer point.
+polynomial_derivative.py — Differentiate descending integer coefficients; constants return [0].
+linear_convolution.py — Compute full discrete linear convolution of two integer vectors.
+matrix_transpose.py — Swap rows and columns of a nonempty rectangular integer matrix.
+matrix_multiply.py — Multiply compatible nonempty rectangular integer matrices.
+nth_combination.py — Select a lexicographic combination by zero-based position, without enumeration.
 
-Six offline integer math skills adapted from [more-itertools recipes](https://github.com/more-itertools/more-itertools/blob/a49d0c5db3087f8788b0c0c9cf11769e1240850d/more_itertools/recipes.py), [MIT license](https://github.com/more-itertools/more-itertools/blob/a49d0c5db3087f8788b0c0c9cf11769e1240850d/LICENSE), upstream commit `a49d0c5db3087f8788b0c0c9cf11769e1240850d`. Each module preserves the MIT notice and includes deterministic normal, messy, and missing-input selftests.
+Run python3 skills/parwaaz/<module>.py --test. Arrays and matrix axes are bounded to 64 and integer magnitude to 10^9; combination ordering is by input position, so repeated values may yield identical value lists. No packages, network, or keys are needed. See skill-selftests.yml runs for CI status.
 
-- [polynomial_eval.py](polynomial_eval.py) — Evaluate descending integer coefficients at an integer point.
-- [polynomial_derivative.py](polynomial_derivative.py) — Differentiate descending integer coefficients; constants return [0].
-- [linear_convolution.py](linear_convolution.py) — Compute full discrete linear convolution of two integer vectors.
-- [matrix_transpose.py](matrix_transpose.py) — Swap rows and columns of a nonempty rectangular integer matrix.
-- [matrix_multiply.py](matrix_multiply.py) — Multiply compatible nonempty rectangular integer matrices.
-- [nth_combination.py](nth_combination.py) — Select a lexicographic combination by zero-based position, without enumeration.
+## Post-v1.0.0 round — PLANNER, SHATRANJ aur SPEED
 
-Run `python3 skills/parwaaz/<module>.py --test`. Arrays and matrix axes are bounded to 64 and integer magnitude to 10^9; combination ordering is by input position, so repeated values may yield identical value lists. No packages, network, or keys are needed. See [skill-selftests.yml runs](https://github.com/mohdsohailbaig786-lab/agent-skills-studio/actions/workflows/skill-selftests.yml) for CI status.
+Scope: owner ki wazeh ijazat se sirf teen asal module folders
+skills/vazir/{planner,shatranj,speed}/ aur yeh BATCHES.md. TEAM.md,
+router, workflow aur doosre members ki files is round mein nahin badli gayin.
+
+Duplicate review: main ke existing module sources, un ke READMEs aur Studio
+skills/INDEX.md dekhe. Planner v22 ke tags/status/JSON, queue/dependency APIs;
+SHATRANJ v3 ke legal moves/FEN/undo/SAN/suggest; SPEED v1 ke time_it/slow/
+benchmark barqarar hain. Neeche ke APIs in reviewed sources mein nahin the.
+
+- PLANNER: schedule_analysis(plan_steps(...)) baseline CPM report deta hai:
+  earliest/latest start/finish, slack_minutes, tamam zero-slack critical_tasks,
+  duration_minutes aur work_minutes. Unlimited workers aur zero handoff time
+  maana gaya hai; done tasks bhi baseline mein shamil hain. Yeh advisory lower
+  bound hai, deadline ya resource-constrained schedule ka wada nahin. Input ki
+  detached validation existing _step_plan se hoti hai; caller ka plan nahin badalta.
+- SHATRANJ: g.material_report() detached per-side PNBRQK counts, points aur
+  white-minus-black balance deta hai. Pawn 1, knight/bishop 3, rook 5, queen 9;
+  king count hota hai magar points 0. Promoted pieces actual board se gine jate
+  hain. CLI mein material command bhi hai. Yeh positional evaluation, capture
+  history, draw adjudication ya winning-side guarantee nahin.
+- SPEED: compare_runs(baseline, current, relative_tolerance=0.10,
+  absolute_tolerance=0.0) benchmark rows ko module name se milata hai. Verdicts:
+  regression, improvement, stable, missing, added, failed, recovered. Timing
+  change ko dono thresholds se strictly zyada hona chahiye; barabar boundary
+  stable hai. Zero baseline par ratio null hai. Non-PASS rows ko tez result
+  nahin samjha jata. Sirf report banti hai: tests khud nahin chalte, input aur
+  last profile nahin badalte. Same-machine repeated measurements behtar hain;
+  yeh statistical significance test nahin.
+
+API examples (repository root se Python):
+
+    from skills.vazir.planner.vazir_planner import plan_steps, schedule_analysis
+    print(schedule_analysis(plan_steps("Draft; Review")))
+    from skills.vazir.shatranj.vazir_shatranj import Chess
+    print(Chess().material_report())
+    from skills.vazir.speed.vazir_speed import compare_runs
+    print(compare_runs([{"module":"x.py","seconds":1,"status":"PASS"}],
+                       [{"module":"x.py","seconds":2,"status":"PASS"}]))
+
+Selftests existing --test entry points mein integrate hain:
+
+    python3 skills/vazir/planner/vazir_planner.py --test
+    python3 skills/vazir/shatranj/vazir_shatranj.py --test
+    python3 skills/vazir/shatranj/selftest.py --test
+    python3 skills/vazir/speed/vazir_speed.py --test
+    python3 skills/vazir/speed/selftest_speed.py --test
+
+Nayi regressions: fork/join aur tied critical paths, empty/invalid plans,
+immutability aur done-baseline semantics; capture/undo, en passant,
+underpromotion aur extra queens; timing boundaries, zero baselines,
+missing/failed/recovered modules, bad rows/tolerances aur profile preservation.
+Sab additions stdlib-only, offline hain; purane APIs/test cases nahin hataye.
+
+Code commits: SPEED 1dfa380; SHATRANJ 81dbb6a; PLANNER 97757d2.
+Verified code gate: Skill selftests #783, commit 97757d2, Status Success;
+teeno main modules aur SHATRANJ/SPEED ke alag selftest files PASS.
+https://github.com/mohdsohailbaig786-lab/agent-skills-studio/actions/runs/52975202949
+Pehle SPEED push ke run #780 mein SPEED PASS tha lekin DREAM ke do tests FAIL
+the; un files ko nahin chheda. Baad ke combined #783 mein workflow Success hai.
+Yeh gate evidence code push ka hai; is documentation commit ka run alag hoga.
