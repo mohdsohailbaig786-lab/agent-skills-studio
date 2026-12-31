@@ -239,3 +239,99 @@ PASS in that run; no failing skill rows shown. Tests executed in GitHub Actions,
 not locally. Evidence: https://github.com/mohdsohailbaig786-lab/agent-skills-studio/actions/runs/52966421489
 This documentation-only follow-up must also be checked at its own push before
 claiming the round complete; it does not change the tested Python source.
+
+
+## Next-level round — chronology, rank drift and burst sessions (2026-12-31)
+
+Scope: only skills/toofan changes in this round. Core KHABAR/TALASH/WATCH APIs,
+router, shared catalog, workflows and other members' files remain unchanged.
+These explicit offline companions complement the existing source-balance,
+rank-fusion and recreation-audit companions; they do not replace them.
+
+### Duplicate review
+
+Read all three current core implementations and README guides, the existing
+three companion sources, this BATCHES file and Toofan inventory; checked studio
+SKILLS.md, skills/INDEX.md and current member-folder inventories. Core KHABAR
+already parses, caches, merges, filters and selects headlines; TALASH already
+fetches, ranks, highlights and retains search history; WATCH polls, filters
+history and exports CSV. None is reimplemented. Related generic record_diff,
+interval_coalesce/interval_merge and freshness_check tools are not rebranded:
+these new contracts audit publication adjacency, compare same-query top-k ranks,
+and sessionize timestamped file events by consecutive gaps, respectively.
+No matching specialized feature appeared in the reviewed inventories/sources;
+this is a scoped repository review, not a claim of worldwide novelty.
+
+### New companions and limits
+
+- khabar_chronology.py: aware ISO/RFC publication datelines against an explicit
+  observed_at; reports one-based missing, invalid and future positions,
+  newest-first adjacent order breaks and publication span. Missing/invalid
+  dates break adjacency, equal dates are allowed; future means strictly after
+  observation. Unlike freshness_check this audits an edition's ordering and
+  uncertainty, not per-source age thresholds. It never reorders headlines or
+  claims that publication date proves freshness/truth.
+- talash_rank_drift.py: before/after top-k URL ranks for exactly the same explicit
+  query and provider; entrants, exits, positive-climbed rank deltas and Jaccard
+  overlap. Both-empty overlap is null. Failed snapshots, duplicate exact URLs,
+  malformed URLs and mismatched identity are rejected. Different URL spellings
+  stay distinct; caller must supply comparable saved searches. Unlike rank
+  fusion it compares time snapshots, not provider votes. Not quality scoring.
+- watch_burst_sessions.py: stable UTC event ordering within each exact root;
+  consecutive gaps <= gap_seconds form sessions, with start/end/duration,
+  event-type counts and distinct-path counts. Chaining may exceed the gap in
+  total duration. Equal-time events and duplicate supplied events count as-is.
+  Empty records make no sessions; missing legacy timestamps are validated then
+  skipped/counted. Unlike recreation audit no delete/add pairing is attempted;
+  unlike interval merging this starts with point events, not supplied intervals.
+  No live debounce, hooks, filesystem access, moves or state mutation.
+
+All three use Python stdlib only, side-effect-free imports, JSON stdin/stdout,
+selftest() and --test. Invalid envelope input exits 2; unparseable individual
+KHABAR publication dates are reported as unknown instead of invented. Inputs
+are held in memory: trusted-size saved data only. Headline/results limits are
+10,000; WATCH caps 10,000 records and 100,000 events including legacy events.
+URLs and paths in input/output may be private: never commit actual account data.
+
+### Commands and input examples
+
+Run each selftest (no network, synthetic fixtures):
+
+```sh
+python3 skills/toofan/khabar_chronology.py --test
+python3 skills/toofan/talash_rank_drift.py --test
+python3 skills/toofan/watch_burst_sessions.py --test
+```
+
+For normal CLI usage omit --test and pipe a saved JSON envelope to stdin:
+
+```json
+{"observed_at":"2026-12-31T12:00:00Z","headlines":[{"published":"Thu, 31 Dec 2026 11:00:00 +0000"}]}
+```
+
+The KHABAR envelope adds observed_at to the saved read/read_many headline list.
+For TALASH wrap each SearchClient result with the caller's query/provider:
+
+```json
+{"k":2,"before":{"query":"water","provider":"wikipedia","results":[{"url":"https://example.test/a"}]},"after":{"query":"water","provider":"wikipedia","results":[{"url":"https://example.test/b"}]}}
+```
+
+For WATCH wrap Watcher.history() in history (default gap_seconds is 5):
+
+```json
+{"gap_seconds":5,"history":[{"path":"/demo","timestamp":"2026-12-31T12:00:00Z","events":[{"type":"change","path":"/demo/a"}]}]}
+```
+
+Tests cover normal/empty/error inputs plus ISO/RFC offsets, future/equal dates,
+unknown adjacency, top-k truncation, movement/overlap, failed or incomparable
+snapshots, inclusive/zero gaps, chaining, out-of-order input, root isolation and
+legacy timestamps. Existing Skill selftests workflow automatically discovers
+these Python files and invokes each with --test; no workflow edits needed.
+
+### Gate record
+
+Code commits: 1111e74 (KHABAR), 3e9e86e (TALASH), 0cd6b79 (WATCH).
+Post-push gate for the complete three-file source is Skill selftests #795:
+https://github.com/mohdsohailbaig786-lab/agent-skills-studio/actions/runs/52982665682
+Final status and individual results must be verified in Actions, including the
+push of this documentation; local Python execution is not claimed.
