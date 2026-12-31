@@ -147,6 +147,66 @@ class WatchTests(unittest.TestCase):
             self.assertEqual(len(MODULE.check()), 2)
             self.assertEqual(MODULE.check(), [])
 
+    def test_pattern_filter(self):
+        """Sirf chune hue glob ki nested files dekho; baqi badlav chhor do."""
+        nested = self.root / "sub"
+        nested.mkdir()
+        py = nested / "a.py"
+        txt = self.root / "a.txt"
+        py.write_text("one")
+        txt.write_text("one")
+        self.assertEqual(self.w.watch(self.root, patterns="*.py")["files"], 1)
+        txt.write_text("ignored longer")
+        self.assertEqual(self.w.check(), [])
+        py.write_text("changed longer")
+        self.assertEqual(Watcher(self.state).check()[0]["modified"], [str(py)])
+        py.unlink()
+        self.assertEqual(self.w.check()[0]["deleted"], [str(py)])
+        py.write_text("again")
+        self.assertEqual(self.w.check()[0]["added"], [str(py)])
+        for invalid in ([], [1], [""], 3):
+            with self.assertRaises(ValueError):
+                self.w.watch(self.root, patterns=invalid)
+
+    def test_event_types(self):
+        """Ek check mein add, change aur delete alag pehchano."""
+        changed = self.root / "changed"
+        removed = self.root / "removed"
+        changed.write_text("a")
+        removed.write_text("a")
+        self.w.watch(self.root)
+        added = self.root / "added"
+        added.write_text("a")
+        changed.write_text("longer")
+        removed.unlink()
+        event = self.w.check()[0]
+        self.assertEqual(event["events"], [
+            {"type": "add", "path": str(added)},
+            {"type": "change", "path": str(changed)},
+            {"type": "delete", "path": str(removed)}])
+        self.assertEqual(self.w.check(), [])
+
+    def test_history(self):
+        """History restart par bache, copy ho aur khaali check kuch na jore."""
+        self.assertEqual(self.w.history(), [])
+        self.w.watch(self.root)
+        file = self.root / "a"
+        file.write_text("a")
+        first = self.w.check()
+        file.unlink()
+        second = self.w.check()
+        self.assertEqual(Watcher(self.state).history(), first + second)
+        self.assertEqual(self.w.history(1), second)
+        self.assertEqual(self.w.history(0), [])
+        self.w.history()[0]["added"].clear()
+        self.assertEqual(self.w.history()[0], first[0])
+        self.assertEqual(self.w.check(), [])
+        self.assertEqual(len(self.w.history()), 2)
+        with self.assertRaises(ValueError):
+            self.w.history(-1)
+        with patch.dict(os.environ, {"VAZIR_WATCH_FILE": str(self.state)}):
+            self.assertEqual(MODULE.history(), first + second)
+
     def test_cli(self):
         """CLI se register aur check JSON sahi nikle."""
         command = [sys.executable, str(Path(__file__).with_name("vazir_watch.py")),
