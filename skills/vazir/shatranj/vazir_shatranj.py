@@ -364,6 +364,21 @@ class Chess:
                                 moves.append(s+' '+d+(' '+promo if promo else ''))
         return moves
 
+    def checking_moves(self):
+        """List legal checks and mate-in-one moves, without changing this game.
+
+        Deterministic coordinate order from legal_moves(); promotions remain
+        distinct. One ply only, not a best-move search or forced-mate proof.
+        Each row contains move and mate (whether the opponent has no reply).
+        """
+        result = []
+        for move in self.legal_moves():
+            probe = copy.deepcopy(self)
+            probe.move(move)
+            if probe.in_check():
+                result.append({'move': move, 'mate': not bool(probe.legal_moves())})
+        return result
+
     def threat_report(self, side=None):
         """List attacked pieces of side (default turn), with geometric defense.
 
@@ -638,7 +653,34 @@ def _pawn_structure_selftest():
     print('SHATRANJ pawn_structure selftest PASS')
 
 
+def _checking_moves_selftest():
+    g = Chess()
+    before = copy.deepcopy(g.__dict__)
+    assert g.checking_moves() == [] and g.__dict__ == before
+    for move in ('f2 f3', 'e7 e5', 'g2 g4'):
+        g.move(move)
+    before = copy.deepcopy(g.__dict__)
+    report = g.checking_moves()
+    assert {'move': 'd8 h4', 'mate': True} in report
+    for row in report:
+        probe = copy.deepcopy(g)
+        probe.move(row['move'])
+        assert probe.in_check() and row['mate'] == (probe.status() == 'checkmate')
+    report.clear()
+    assert g.__dict__ == before and g.checking_moves()
+    g.move('d8 h4')
+    assert g.checking_moves() == []
+    g = Chess.from_fen('7k/P7/8/8/8/8/8/7K w - - 0 1')
+    moves = {r['move'] for r in g.checking_moves()}
+    assert 'a7 a8 q' in moves and 'a7 a8 r' in moves
+    assert 'a7 a8 b' not in moves and 'a7 a8 n' not in moves
+    g = Chess.from_fen('7k/5Q2/6K1/8/8/8/8/8 b - - 0 1')
+    assert g.status() == 'stalemate' and g.checking_moves() == []
+    print('SHATRANJ checking_moves selftest PASS')
+
+
 def selftest():
+    _checking_moves_selftest()
     _pawn_structure_selftest()
     _threat_report_selftest()
     _mobility_report_selftest()
