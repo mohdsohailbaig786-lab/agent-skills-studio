@@ -1,14 +1,16 @@
-"""WATCH v1: local file/folder ki polling se nigrani karo.
+"""WATCH v2: local file/folder ki polling se nigrani karo.
 
 watch(path, on_change=["program", "arg"]) se baseline aur command save hoti hai.
 check() har root ke liye added/deleted/modified aur command ka natija deta hai.
 Koi background thread nahin: caller check() ko apne waqfay par bulaye.
 VAZIR_WATCH_FILE ya Watcher(state_file) se JSON ki jagah chuno.
 Sirf apni bharosemand argv command do; shell kabhi istemal nahin hota.
-Yeh single-writer v1 hai; mtime_ns + size se jaanch hai, content hash nahin.
+Yeh single-writer module hai; mtime_ns + size se jaanch hai, content hash nahin.
 """
 
 import argparse
+import copy
+import fnmatch
 import json
 import os
 from pathlib import Path
@@ -42,6 +44,10 @@ class Watcher:
                     or not isinstance(item.get("snapshot"), dict)):
                 raise ValueError("WATCH entry ka format ghalat hai")
             self._command(item.get("on_change"))
+        if not isinstance(data.get("history", []), list):
+            raise ValueError("WATCH history ka format ghalat hai")
+        for item in data["watches"].values():
+            self._patterns(item.get("patterns"))
         return data
 
     def _save(self, data):
@@ -69,7 +75,19 @@ class Watcher:
             raise ValueError("on_change ko non-empty argv list hona chahiye")
         return command
 
-    def _snapshot(self, root):
+    @staticmethod
+    def _patterns(patterns):
+        """Glob ya glob ki list lo; None se tamam files chuno."""
+        if patterns is None:
+            return None
+        if isinstance(patterns, str):
+            patterns = [patterns]
+        if (not isinstance(patterns, list) or not patterns
+                or any(not isinstance(p, str) or not p or "\0" in p for p in patterns)):
+            raise ValueError("patterns ko non-empty glob ya list hona chahiye")
+        return list(patterns)
+
+    def _snapshot(self, root, patterns=None):
         """os.scandir se files parho; symlink aur apni state ko chhor do."""
         result = {}
 
@@ -83,7 +101,11 @@ class Watcher:
             try:
                 info = os.stat(path, follow_symlinks=False)
                 if stat.S_ISREG(info.st_mode):
-                    result[path] = [info.st_mtime_ns, info.st_size]
+                    relative = os.path.relpath(path, root).replace(os.sep, "/")
+                    if (patterns is None or any(
+                            fnmatch.fnmatchcase(os.path.basename(path), p)
+                            or fnmatch.fnmatchcase(relative, p) for p in patterns)):
+                        result[path] = [info.st_mtime_ns, info.st_size]
                 elif stat.S_ISDIR(info.st_mode):
                     with os.scandir(path) as entries:
                         for entry in entries:
@@ -93,8 +115,9 @@ class Watcher:
         visit(root)
         return result
 
-    def watch(self, path, on_change=None):
+    def watch(self, path, on_change=None, patterns=None):
         """File ya folder register karo; dobara call baseline ko reset karta hai."""
+        patterns = self._patterns(patterns)
         command = self._command(on_change)
         root = os.path.abspath(os.path.expanduser(os.fspath(path)))
         if root == str(self.state_file):
@@ -104,7 +127,8 @@ class Watcher:
         if not (os.path.isfile(root) or os.path.isdir(root)):
             raise ValueError("Sirf file ya folder qabool hai")
         data = self._load()
-        data["watches"][root] = {"snapshot": self._snapshot(root), "on_change": command}
+        data["watches"][root] = {"snapshot": self._snapshot(root, patterns), "on_change": command,
+                                  "patterns": patterns}
         self._save(data)
         return {"path": root, "files": len(data["watches"][root]["snapshot"]),
                 "on_change": command}
@@ -130,15 +154,19 @@ class Watcher:
         changes = []
         for root, item in sorted(data["watches"].items()):
             before = item["snapshot"]
-            after = self._snapshot(root)
+            after = self._snapshot(root, item.get("patterns"))
             added = sorted(set(after) - set(before))
             deleted = sorted(set(before) - set(after))
             modified = sorted(p for p in set(before) & set(after) if before[p] != after[p])
             if added or deleted or modified:
                 changes.append({"path": root, "added": added, "deleted": deleted,
-                                "modified": modified, "command": None})
+                                "modified": modified, "command": None,
+                                "events": [{"type": kind, "path": p}
+                                           for kind, paths in (("add", added), ("change", modified),
+                                                               ("delete", deleted)) for p in paths]})
             item["snapshot"] = after
         if changes:
+            data.setdefault("history", []).extend(copy.deepcopy(changes))
             self._save(data)
         for change in changes:
             command = data["watches"][change["path"]].get("on_change")
@@ -154,17 +182,32 @@ class Watcher:
                 change["command"] = {"returncode": completed.returncode}
             except (OSError, subprocess.TimeoutExpired) as error:
                 change["command"] = {"error": type(error).__name__}
+        if changes:
+            data["history"][-len(changes):] = copy.deepcopy(changes)
+            self._save(data)
         return changes
 
+    def history(self, limit=None):
+        """Pichle root events purane se naye do; limit aakhri natije chunta hai."""
+        if limit is not None and (type(limit) is not int or limit < 0):
+            raise ValueError("limit ghair manfi integer hona chahiye")
+        events = self._load().get("history", [])
+        return copy.deepcopy(events if limit is None else events[-limit:] if limit else [])
 
-def watch(path, on_change=None):
+
+def watch(path, on_change=None, patterns=None):
     """Default JSON mein file ya folder ka baseline save karo."""
-    return Watcher().watch(path, on_change)
+    return Watcher().watch(path, on_change, patterns)
 
 
 def check():
     """Default JSON ki watch list ka badlav batao aur commands chalao."""
     return Watcher().check()
+
+
+def history(limit=None):
+    """Default JSON ke pichle events dikhao; koi command na chalao."""
+    return Watcher().history(limit)
 
 
 def on_change(path, command):
@@ -174,11 +217,13 @@ def on_change(path, command):
 
 def main():
     """CLI se register/check karo ya offline selftests chalao."""
-    parser = argparse.ArgumentParser(description="Vazir WATCH v1")
+    parser = argparse.ArgumentParser(description="Vazir WATCH v2")
     parser.add_argument("--test", action="store_true")
     parser.add_argument("--state")
-    parser.add_argument("action", nargs="?", choices=["watch", "check"])
+    parser.add_argument("action", nargs="?", choices=["watch", "check", "history"])
     parser.add_argument("path", nargs="?")
+    parser.add_argument("--pattern", action="append", dest="patterns")
+    parser.add_argument("--limit", type=int)
     parser.add_argument("--on-change", nargs=argparse.REMAINDER,
                         help="Bharosemand program aur us ke arguments, aakhir mein")
     args = parser.parse_args()
@@ -187,11 +232,13 @@ def main():
         return
     engine = Watcher(args.state)
     if args.action == "watch" and args.path:
-        result = engine.watch(args.path, args.on_change)
+        result = engine.watch(args.path, args.on_change, args.patterns)
     elif args.action == "check" and not args.path and args.on_change is None:
         result = engine.check()
+    elif args.action == "history" and not args.path and args.on_change is None:
+        result = engine.history(args.limit)
     else:
-        parser.error("watch PATH ya check do")
+        parser.error("watch PATH, check ya history do")
     print(json.dumps(result, ensure_ascii=False, indent=2))
 
 
