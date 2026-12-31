@@ -471,3 +471,71 @@ Code commits: c190d43 (VOICE), 610556a (DHUN), af5e123 (KAAN).
 contains all three additions. Final post-documentation-push Actions result
 is checked separately in the release handoff; this record does not claim an
 unobserved future PASS.
+
+
+## Round 13 — Splice seams, polyrhythm rendezvous aur clock calibration (2026-12-31)
+
+Teen naye stdlib/offline companions. Core VOICE v35 / DHUN v4 / KAAN v3
+interfaces aur router unchanged; yeh synthesis/recognition engines ka replacement
+ya speech-quality improvement ka dawa nahin.
+
+| Companion | Naya kaam | Hudood |
+|---|---|---|
+| [voice_seam_audit](voice_seam_audit.py) | Proposed cuts par sample jump, adjacent slopes, slope change, local mean/DC jump aur threshold flags. | Explicit normalized mono arrays; audio decode/edit ya audible-click guarantee nahin. |
+| [dhun_polyrhythm](dhun_polyrhythm.py) | Multiple equal-spacing pulse tracks ko exact LCM tick grid par milata hai; shared/all-track rendezvous aur seconds deta hai. | No Euclidean selection, phase offsets, tempo inference, swing ya rendering. Duplicate pulse counts separate input-index tracks hain. |
+| [kaan_clock_calibration](kaan_clock_calibration.py) | Paired timestamp anchors se affine OLS clock mapping, offset, drift ppm, residual flags aur query extrapolation. | Caller anchors deta hai; ASR/audio alignment, robust outlier rejection, file correction ya clamping nahin. |
+
+### Duplicate review
+Before implementation: repository recursive inventory, skills/INDEX.md, Bijli
+BATCHES history aur core VOICE/DHUN/KAAN source definitions/features checked.
+Existing sample_difference is whole-array first difference, not cut-local seam
+context/threshold review; sample_crossfade edits samples, not seam auditing.
+Euclidean rhythm chooses pulses in one cyclic grid; new polyrhythm overlays
+independently spaced tracks. Tempo-map and beat/swing grids map musical beats,
+not timestamp anchors from two clocks. Existing KAAN WER, confidence, partial
+stability, SRT and speaker occupancy do not estimate affine clock drift.
+Only skills/bijli/ changed; no other member files or workflows touched.
+
+### Usage, bounds aur selftests
+Each file exposes run(data), selftest(), JSON-file CLI and --test. No network,
+keys, third-party packages, import-time I/O or output file writes. Unknown keys
+ignored. UTF-8 input <=1,000,000 characters; invalid input/I/O exits 2.
+
+~~~sh
+python3 skills/bijli/voice_seam_audit.py --test
+python3 skills/bijli/dhun_polyrhythm.py --test
+python3 skills/bijli/kaan_clock_calibration.py --test
+~~~
+
+Example JSON inputs, one object per input.json:
+
+~~~json
+{"samples":[0,0,0.8,0.8],"cuts":[2],"threshold":0.1,"window":2}
+{"pulses":[3,4],"cycles":2,"cycle_seconds":2}
+{"anchors":[[0,2],[100,103],[200,204]],"queries":[50]}
+~~~
+
+VOICE: 2..100000 samples in [-1,1], <=4096 interior cut indices (order and
+duplicates preserved), integer window 1..1024. Risk iff abs(jump)>threshold
+in [0,2]; unavailable edge slopes are null. Local windows truncate at clip ends.
+DHUN: 1..8 tracks, integer pulses 1..64, cycles 1..32, cycle seconds (0,3600],
+LCM <=65536 ticks/cycle. Half-open cycle, final endpoint excluded; integer ticks
+are exact, seconds approximate. KAAN: 2..1024 strictly increasing source/target
+pairs in [0,86400], <=4096 queries in same range, tolerance [0,3600]. Centered
+least-squares, no anchor removal. Residual flags are diagnostics, not proofs of
+bad anchors. Mapped values may be negative; extrapolation explicitly labeled.
+Ill-conditioned/underflowed or nonfinite fits rejected; no accuracy guarantee
+for near-identical timestamps. All float metrics are approximate.
+
+Tests cover exact fixtures, boundary cuts, duplicate/order preservation,
+input immutability, 3:4 timing, duplicate-track coincidences, clock offset/drift,
+noisy-anchor residual flags, extrapolation, malformed/missing/boolean/nonfinite
+inputs and excessive LCM. Existing push workflow runs every Python file --test.
+
+### Code commits aur gate
+- a0e5deb — VOICE seam audit.
+- 1b47187 — DHUN polyrhythm planner.
+- e5d4e95 — KAAN clock calibration.
+Code-push run: https://github.com/mohdsohailbaig786-lab/agent-skills-studio/actions/runs/53001293619
+Final documentation-push run and the three explicit PASS rows are verified in
+the release handoff. A queued/unobserved run is not treated as a completed gate.
