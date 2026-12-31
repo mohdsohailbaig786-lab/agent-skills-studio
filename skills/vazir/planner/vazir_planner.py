@@ -1187,7 +1187,58 @@ def _tag_effort_selftest():
     print('PLANNER tag_effort selftest PASS')
 
 
+def redundant_dependencies(value):
+    """Audit direct prerequisites already implied by another prerequisite.
+
+    Returns task/dependency/via rows in validated plan order. Does not remove
+    edges: explicit business handoffs may still be worth keeping. All statuses
+    are included; this describes graph structure, not current readiness.
+    """
+    rows = _step_plan(value)['tasks']
+    ancestors = {}
+    result = []
+    for row in rows:
+        deps = row['depends_on']
+        inherited = set(deps)
+        for dep in deps:
+            inherited.update(ancestors[dep])
+        ancestors[row['id']] = inherited
+        for dep in deps:
+            via = [other for other in deps if dep in ancestors[other]]
+            if via:
+                result.append({'task': row['id'], 'dependency': dep, 'via': via})
+    return result
+
+
+def _redundant_dependencies_selftest():
+    from copy import deepcopy
+    tasks = [{'id': 'a', 'title': 'A'},
+             {'id': 'b', 'title': 'B', 'depends_on': ['a']},
+             {'id': 'c', 'title': 'C', 'depends_on': ['a', 'b']},
+             {'id': 'd', 'title': 'D', 'depends_on': ['a', 'b', 'c']}]
+    p = plan_steps('Audit', tasks)
+    before = deepcopy(p)
+    assert redundant_dependencies(p) == [
+        {'task': 'c', 'dependency': 'a', 'via': ['b']},
+        {'task': 'd', 'dependency': 'a', 'via': ['b', 'c']},
+        {'task': 'd', 'dependency': 'b', 'via': ['c']}]
+    assert redundant_dependencies(plan_steps('Empty', [])) == []
+    assert redundant_dependencies(plan_steps('Chain', tasks[:2])) == []
+    report = redundant_dependencies(p)
+    report[0]['via'].clear()
+    assert p == before and redundant_dependencies(p)[0]['via'] == ['b']
+    for bad in (None, {}, {'goal': 'X', 'tasks': tasks + [tasks[0]], 'questions': []}):
+        try:
+            redundant_dependencies(bad)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('invalid dependency audit input accepted')
+    print('PLANNER redundant_dependencies selftest PASS')
+
+
 def selftest():
+    _redundant_dependencies_selftest()
     _tag_effort_selftest()
     _prerequisite_closure_selftest()
     """Run the offline planner tests and fail if any assertion fails."""
