@@ -1,4 +1,4 @@
-"""RANG v3: base rang ki palette, hex/RGB tabdeeli aur parhne layak matn.
+"""RANG v4: base rang ki palette, hex/RGB tabdeeli aur parhne layak matn.
 
 Misaal: python3 skills/vazir/rang/vazir_rang.py --data '{"base":"#369"}'
 Jaanch: python3 skills/vazir/rang/vazir_rang.py --test
@@ -15,6 +15,10 @@ Duplicate jaanch: img_palette.py tasveer ke rang ginta hai, base palette nahin.
 color_contrast.py ka WCAG hisaab dobara likhne ke bajaye yahan reuse hota hai.
 V3: compute(base, simulation="protanopia", report=True) se badle hex rang aur
 har jore ka AA/AAA normal/large report milta hai; default nateeja purana hai.
+V4: harmony(base, scheme) se teen harmonies; gradient_preset("ocean", steps=5)
+se tayyar gradient; compute(preset="sunset", export_css=True) se CSS bhi lo.
+CSS: palette_to_css(colors, prefix="rang") numbered --rang-1 variables deta hai.
+Presets: sunset, ocean, forest, aurora; preset ke saath base/end mat do.
 Simulation andazati hai; report mein zyada se zyada 256 rang qabool hain.
 """
 
@@ -25,7 +29,7 @@ import json
 from pathlib import Path
 import re
 
-__version__ = "3.0.0"
+__version__ = "4.0.0"
 _CONTRAST = None
 
 
@@ -217,13 +221,57 @@ def palette_contrast_report(colors):
                             "fail": sum(not p[k] for p in pairs)} for k in keys}}
 
 
-def compute(base, scheme="complementary", end=None, steps=5, simulation=None, report=False):
+GRADIENT_PRESETS = {
+    "sunset": ("#ff7e5f", "#feb47b"),
+    "ocean": ("#2193b0", "#6dd5ed"),
+    "forest": ("#134e5e", "#71b280"),
+    "aurora": ("#7f00ff", "#00ffcc"),
+}
+
+
+def harmony(base, scheme="complementary"):
+    """Teen harmony qismon ko purane palette hisaab se nikalo; alpha bachao."""
+    if not isinstance(scheme, str) or scheme not in (
+            "complementary", "analogous", "triadic"):
+        raise ValueError("harmony complementary/analogous/triadic chahiye")
+    return palette(base, scheme)
+
+
+def gradient_preset(name, steps=5):
+    """Tayyar gradient ke dono siray samait naya rangon ka list do."""
+    if not isinstance(name, str) or name not in GRADIENT_PRESETS:
+        raise ValueError("preset sunset/ocean/forest/aurora chahiye")
+    return gradient(*GRADIENT_PRESETS[name], steps=steps)
+
+
+def palette_to_css(colors, prefix="rang"):
+    """Rangon ko :root ke numbered CSS variables mein do; alpha bhi bachao."""
+    if not isinstance(prefix, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_-]*", prefix):
+        raise ValueError("CSS prefix mein harf/underscore se shuru mehfooz naam chahiye")
+    if not isinstance(colors, (list, tuple)) or not colors:
+        raise ValueError("CSS ke liye rangon ka ghair khali list chahiye")
+    values = [normalize_color(c) for c in colors]
+    return ":root {\n" + "".join(
+        "  --%s-%d: %s;\n" % (prefix, i, c)
+        for i, c in enumerate(values, 1)) + "}"
+
+
+def compute(base=None, scheme="complementary", end=None, steps=5, simulation=None,
+            report=False, preset=None, export_css=False, css_prefix="rang"):
     """Purani palette/gradient do; ikhtiyari simulation aur report alag keys mein do."""
+    if type(export_css) is not bool:
+        raise ValueError("export_css boolean chahiye")
+    if preset is not None:
+        if base is not None or end is not None:
+            raise ValueError("preset ke saath base/end nahin chahiye")
+        colors = gradient_preset(preset, steps)
+        base = colors[0]
     if type(report) is not bool:
         raise ValueError("report boolean chahiye")
     if simulation is not None:
         simulate_colorblind(base, simulation)
-    colors = palette(base, scheme) if end is None else gradient(base, end, steps)
+    if preset is None:
+        colors = palette(base, scheme) if end is None else gradient(base, end, steps)
     rows = []
     for c in colors:
         row = {"hex": c, "rgb": list(hex_to_rgb(c)), "text": text_color(c),
@@ -233,7 +281,9 @@ def compute(base, scheme="complementary", end=None, steps=5, simulation=None, re
             row["rgba"] = list(hex_to_rgba(c))
         rows.append(row)
     result = {"version": __version__, "base": colors[0],
-              "scheme": scheme if end is None else "gradient", "colors": rows}
+              "scheme": scheme if end is None and preset is None else "gradient", "colors": rows}
+    if export_css:
+        result["css"] = palette_to_css(colors, css_prefix)
     if report:
         result["contrast_report"] = palette_contrast_report(colors)
     if simulation is not None:
@@ -249,6 +299,71 @@ def selftest():
     import unittest
 
     class Cases(unittest.TestCase):
+        def test_v4_harmony(self):
+            """Maloom harmony rang, alpha aur purane scheme ka milan jaancho."""
+            expected = {
+                "complementary": ["#ff0000", "#00ffff"],
+                "analogous": ["#ff0000", "#ff0080", "#ff8000"],
+                "triadic": ["#ff0000", "#00ff00", "#0000ff"],
+            }
+            for scheme, colors in expected.items():
+                self.assertEqual(harmony("#f00", scheme), colors)
+                self.assertEqual(harmony("#ff000080", scheme), [c + "80" for c in colors])
+                self.assertEqual([r["hex"] for r in compute("#f00", scheme)["colors"]], colors)
+            self.assertEqual(harmony("#000", "triadic"), ["#000000"])
+            for bad in (None, [], "monochromatic", "bad"):
+                with self.assertRaises(ValueError):
+                    harmony("#f00", bad)
+
+        def test_v4_preset(self):
+            """Har preset ke siray, darmiyan, CLI aur ghalat dakhla jaancho."""
+            for name, ends in GRADIENT_PRESETS.items():
+                colors = gradient_preset(name, 3)
+                self.assertEqual(colors, gradient(*ends, steps=3))
+                self.assertEqual((colors[0], colors[-1]), ends)
+                data = compute(preset=name, steps=3, simulation="protanopia", report=True)
+                self.assertEqual([r["hex"] for r in data["colors"]], colors)
+                self.assertEqual(data["scheme"], "gradient")
+                self.assertIn("contrast_report", data["simulation"])
+            import contextlib
+            import io
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(main(["--data", '{"preset":"ocean","steps":3,"export_css":true}']), 0)
+            self.assertIn("css", json.loads(out.getvalue()))
+            for bad in ("missing", [], 2):
+                with self.assertRaises(ValueError):
+                    gradient_preset(bad)
+            for bad in (True, 1, 4097):
+                with self.assertRaises(ValueError):
+                    gradient_preset("ocean", bad)
+            for kwargs in ({"base": "#000"}, {"end": "#fff"}):
+                with self.assertRaises(ValueError):
+                    compute(preset="ocean", **kwargs)
+
+        def test_v4_css_export(self):
+            """CSS ka poora matn, alpha, prefix aur injection rokna jaancho."""
+            self.assertEqual(palette_to_css(["#F00", "#00000080"]),
+                             ":root {\n  --rang-1: #ff0000;\n  --rang-2: #00000080;\n}")
+            data = compute("#f00", export_css=True, css_prefix="brand")
+            self.assertEqual(data["css"], palette_to_css(harmony("#f00"), "brand"))
+            for bad in ("x;}", "", "1bad", None):
+                with self.assertRaises(ValueError):
+                    palette_to_css(["#fff"], bad)
+            for bad in ([], "#fff", ["bad"]):
+                with self.assertRaises(ValueError):
+                    palette_to_css(bad)
+            with self.assertRaises(ValueError):
+                compute("#fff", export_css=1)
+
+        def test_v4_legacy(self):
+            """Naye options band hon to purane nateeje aur gradient bachao."""
+            data = compute("#369")
+            self.assertEqual(set(data), {"version", "base", "scheme", "colors"})
+            self.assertEqual(data, compute("#369", export_css=False))
+            self.assertEqual([r["hex"] for r in compute("#000", end="#fff", steps=3)["colors"]],
+                             ["#000000", "#808080", "#ffffff"])
+
         def test_v3_levels(self):
             """AA aur AAA ke normal/large pass, fail aur darmiyani cases jaancho."""
             for key in ("AA_normal", "AA_large", "AAA_normal", "AAA_large"):
