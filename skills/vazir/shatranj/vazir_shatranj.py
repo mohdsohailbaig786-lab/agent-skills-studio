@@ -338,6 +338,24 @@ class Chess:
                                 moves.append(s+' '+d+(' '+promo if promo else ''))
         return moves
 
+    def mobility_report(self):
+        """Current-turn legal move inventory by source square and piece type.
+
+        Promotions count as distinct moves. Only side to move is measured;
+        this is not a position score, attack map or search recommendation.
+        Board, turn, clocks and both histories remain unchanged.
+        """
+        moves = self.legal_moves()
+        sources = {}
+        pieces = {p: 0 for p in 'PNBRQK'}
+        for move in moves:
+            src = move.split()[0]
+            sources[src] = sources.get(src, 0) + 1
+            r, c = square(src)
+            pieces[self.board[r][c].upper()] += 1
+        return {'turn': self.turn, 'total': len(moves),
+                'by_source': dict(sorted(sources.items())), 'by_piece': pieces}
+
     def perft(self, depth=1):
         """Count legal move paths at exactly depth 0, 1 or 2 (bounded audit).
 
@@ -499,7 +517,31 @@ def _perft_selftest():
     print('SHATRANJ perft selftest PASS')
 
 
+def _mobility_report_selftest():
+    g = Chess()
+    before = copy.deepcopy(g.__dict__)
+    r = g.mobility_report()
+    assert r['turn'] == 'w' and r['total'] == 20
+    assert r['by_piece'] == {'P': 16, 'N': 4, 'B': 0, 'R': 0, 'Q': 0, 'K': 0}
+    assert r['by_source']['b1'] == 2 and len(r['by_source']) == 10
+    assert sum(r['by_source'].values()) == sum(r['by_piece'].values()) == r['total']
+    r['by_source'].clear()
+    assert g.__dict__ == before
+    g.move('e2 e4')
+    assert g.mobility_report()['turn'] == 'b'
+    assert g.mobility_report()['total'] == 20
+    g = Chess.from_fen('7k/P7/8/8/8/8/8/7K w - - 0 1')
+    assert g.mobility_report()['by_source']['a7'] == 4
+    for fen in ('7k/6Q1/5K2/8/8/8/8/8 b - - 0 1',
+                '7k/5Q2/6K1/8/8/8/8/8 b - - 0 1'):
+        g = Chess.from_fen(fen)
+        before = copy.deepcopy(g.__dict__)
+        assert g.mobility_report()['total'] == 0
+        assert g.__dict__ == before
+
+
 def selftest():
+    _mobility_report_selftest()
     """Bunyadi offline jaanch chalao; tafseeli jaanch selftest.py mein hai."""
     g = Chess()
     assert len(g.board) == 8 and all(len(row) == 8 for row in g.board)
