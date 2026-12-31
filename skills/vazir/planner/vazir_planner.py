@@ -1,4 +1,10 @@
-"""Build deterministic, offline execution plans without running tasks.
+"""v21: plan_steps(goal, tasks=None) se labeled qadam ka naqsha banao.
+
+Har qadam mein priority high/medium/low, depends_on IDs aur estimated_minutes
+milte hain. Waqt na diya ho to estimate() ka andaza hai; purane plan() aur
+PlannerQueue ka behavior nahin badalta. Naye API ki tafseel plan_steps mein hai.
+
+Build deterministic, offline execution plans without running tasks.
 
 Call plan("Draft offer; Review offer; Send offer") to split explicit steps
 on semicolons or lines (in order), or pass a goal and structured tasks:
@@ -210,6 +216,53 @@ def recurring(task, start=None, days=7):
             result.append(item)
     except OverflowError as exc:
         raise ValueError("recurrence extends beyond supported dates") from exc
+    return result
+
+
+def plan_steps(goal, tasks=None):
+    """v21: har qadam ki priority, depends_on aur estimated_minutes wapas do.
+
+    priority sirf high/medium/low hai; na di ho to medium. Pehle sirf tayyar
+    qadam priority se chune jate hain, barabari par asal tarteeb rehti hai.
+    depends_on mein pehle mukammal hone wale qadam ke IDs dein; ghalat IDs
+    aur chakkar plan() ki tarah ValueError dete hain. estimated_minutes ek
+    musbat integer hai; na dein to estimate() title/description se andaza dega.
+    Yeh waqt sirf mashwara hai, deadline ya chalne ki guarantee nahin.
+    Misal: plan_steps("Draft; Review") do silsilawar qadam deta hai.
+    Structured tasks mein id/title lazmi hain. Input nahin badalta; koi kaam
+    nahin chalta. Purane plan(), PlannerQueue aur numeric priorities joon ke
+    toon hain; naye labeled qadam ke liye yeh alag darwaza istemal karein.
+    """
+    ranks = {"high": 2, "medium": 1, "low": 0}
+    prepared = None
+    metadata = {}
+    if tasks is not None:
+        if not isinstance(tasks, (list, tuple)):
+            raise ValueError("tasks must be a list or tuple")
+        prepared = []
+        for task in tasks:
+            if not isinstance(task, dict):
+                raise ValueError("task must be a dictionary")
+            row = deepcopy(task)
+            label = row.get("priority", "medium")
+            if not isinstance(label, str) or label not in ranks:
+                raise ValueError("priority must be high, medium or low")
+            minutes = row.get("estimated_minutes")
+            if "estimated_minutes" in row:
+                if type(minutes) is not int or minutes <= 0:
+                    raise ValueError("estimated_minutes must be a positive integer")
+            else:
+                minutes = estimate(row)
+            row["priority"] = ranks[label]
+            prepared.append(row)
+            key = row.get("id")
+            if isinstance(key, str):
+                metadata[key.strip()] = (label, minutes)
+    result = plan(goal, prepared)
+    for row in result["tasks"]:
+        label, minutes = metadata.get(row["id"], ("medium", None))
+        row["priority"] = label
+        row["estimated_minutes"] = estimate(row["title"]) if minutes is None else minutes
     return result
 
 
@@ -758,6 +811,71 @@ def spawn_subagents(task, count, *, worker, enabled=False, max_workers=4):
 def selftest():
     """Run the offline planner tests and fail if any assertion fails."""
     class PlannerTests(unittest.TestCase):
+        def test_v21_priority(self):
+            """Tayyar qadam high se low tak aur barabar qadam asal tarteeb mein hon."""
+            tasks = [{"id": "l", "title": "Low", "priority": "low"},
+                     {"id": "m", "title": "Medium"},
+                     {"id": "h", "title": "High", "priority": "high"},
+                     {"id": "h2", "title": "High again", "priority": "high"}]
+            before = deepcopy(tasks)
+            rows = plan_steps("G", tasks)["tasks"]
+            self.assertEqual([r["id"] for r in rows], ["h", "h2", "m", "l"])
+            self.assertEqual([r["priority"] for r in rows],
+                             ["high", "high", "medium", "low"])
+            self.assertEqual(tasks, before)
+            for bad in ("urgent", "HIGH", 1, True, None, []):
+                with self.subTest(bad=bad), self.assertRaises(ValueError):
+                    plan_steps("G", [{"id": "x", "title": "X", "priority": bad}])
+
+        def test_v21_dependency(self):
+            """High qadam bhi apne tamam pehle qadam ke baad hi aaye."""
+            tasks = [{"id": "ship", "title": "Ship", "priority": "high",
+                      "depends_on": ["qa", "docs", "qa"]},
+                     {"id": "docs", "title": "Docs", "priority": "low"},
+                     {"id": "qa", "title": "Test", "priority": "medium"}]
+            rows = plan_steps("G", tasks)["tasks"]
+            self.assertEqual([r["id"] for r in rows], ["qa", "docs", "ship"])
+            self.assertEqual(rows[-1]["depends_on"], ["qa", "docs"])
+            rows[-1]["depends_on"].clear()
+            self.assertEqual(tasks[0]["depends_on"], ["qa", "docs", "qa"])
+            for bad in ([{"id": "a", "title": "A", "depends_on": ["missing"]}],
+                        [{"id": "a", "title": "A", "depends_on": ["a"]}],
+                        [{"id": "a", "title": "A", "depends_on": ["b"]},
+                         {"id": "b", "title": "B", "depends_on": ["a"]}]):
+                with self.subTest(bad=bad), self.assertRaises(ValueError):
+                    plan_steps("G", bad)
+
+        def test_v21_estimated_time(self):
+            """Har qadam ka musbat minute andaza ho aur diya hua waqt mehfooz rahe."""
+            rows = plan_steps("Draft; Review")["tasks"]
+            self.assertEqual([r["estimated_minutes"] for r in rows], [5, 5])
+            self.assertEqual([r["priority"] for r in rows], ["medium", "medium"])
+            self.assertEqual(rows[1]["depends_on"], ["step-1"])
+            rows = plan_steps("G", [
+                {"id": "a", "title": "A", "description": "x" * 241},
+                {"id": "b", "title": "B", "estimated_minutes": 12}])["tasks"]
+            self.assertEqual([r["estimated_minutes"] for r in rows], [15, 12])
+            for bad in (0, -1, True, 2.5, "5", None):
+                with self.subTest(bad=bad), self.assertRaises(ValueError):
+                    plan_steps("G", [{"id": "a", "title": "A", "estimated_minutes": bad}])
+
+        def test_v21_old_behavior(self):
+            """Purane numeric plan aur queue ka natija aur handoff na badlein."""
+            expected = {"goal": "Draft; Review", "tasks": [
+                {"id": "step-1", "title": "Draft", "priority": 0, "depends_on": []},
+                {"id": "step-2", "title": "Review", "priority": 0,
+                 "depends_on": ["step-1"]}], "questions": []}
+            self.assertEqual(plan("Draft; Review"), expected)
+            q = PlannerQueue("Draft; Review")
+            self.assertEqual(q.assign(), expected["tasks"][0])
+            self.assertEqual(q.complete("step-1"), expected["tasks"][1])
+            self.assertIsNone(q.complete("step-2"))
+            tasks = [{"id": "a", "title": "A", "priority": -2},
+                     {"id": "b", "title": "B", "priority": 99}]
+            self.assertEqual([r["id"] for r in plan("G", tasks)["tasks"]], ["b", "a"])
+            self.assertEqual(plan_steps("Undivided goal"), plan("Undivided goal"))
+            self.assertEqual(plan_steps("G", []), plan("G", []))
+
         def test_v20_subagents_merge(self):
             """Teen azad hisse saath chalein aur jawab asal tarteeb mein aaye."""
             from threading import Barrier
