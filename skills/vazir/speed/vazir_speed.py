@@ -450,7 +450,67 @@ def _elapsed_breakdown_selftest():
     print('SPEED elapsed_breakdown selftest PASS')
 
 
+def failure_spans(runs):
+    """Locate consecutive non-PASS observations, including missing modules.
+
+    Input order is chronological; indices are zero-based and ends inclusive.
+    Module universe is the union of all runs (absence even before first sight
+    is MISSING). Recovery is the next PASS index, or None for an open span.
+    No wall-clock durations are inferred. Rows and last profile stay untouched.
+    """
+    if not isinstance(runs, (list, tuple)):
+        raise ValueError('runs must be a list or tuple')
+    snapshots = []
+    modules = set()
+    for rows in runs:
+        compare_runs(rows, [])
+        snapshot = {row['module']: row['status'] for row in rows}
+        snapshots.append(snapshot)
+        modules.update(snapshot)
+    result = []
+    for module in sorted(modules):
+        start, statuses = None, []
+        for index in range(len(snapshots) + 1):
+            status = snapshots[index].get(module, 'MISSING') if index < len(snapshots) else 'PASS'
+            if status != 'PASS':
+                if start is None:
+                    start = index
+                statuses.append(status)
+            elif start is not None:
+                result.append({'module': module, 'start': start, 'end': index - 1,
+                               'statuses': statuses, 'recovered_at': index if index < len(snapshots) else None})
+                start, statuses = None, []
+    return result
+
+
+def _failure_spans_selftest():
+    from copy import deepcopy
+    def row(status='PASS'):
+        return {'module': 'a', 'seconds': 1, 'status': status}
+    runs = [[row()], [row('FAIL')], [], [row('TIMEOUT')], [row()], [row('ERROR')]]
+    before = deepcopy((runs, _last))
+    expected = [
+        {'module': 'a', 'start': 1, 'end': 3, 'statuses': ['FAIL', 'MISSING', 'TIMEOUT'], 'recovered_at': 4},
+        {'module': 'a', 'start': 5, 'end': 5, 'statuses': ['ERROR'], 'recovered_at': None}]
+    assert failure_spans(runs) == expected
+    assert failure_spans([]) == failure_spans([[]]) == failure_spans([[row()]]) == []
+    assert failure_spans([[], [row()]])[0]['recovered_at'] == 1
+    assert failure_spans([[row('FAIL')]])[0]['recovered_at'] is None
+    report = failure_spans(runs)
+    report[0]['statuses'].clear()
+    assert (runs, _last) == before and failure_spans(runs) == expected
+    for bad in (None, 'runs', [None], [[row(), row()]], [[row('UNKNOWN')]]):
+        try:
+            failure_spans(bad)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('invalid failure span input accepted')
+    print('SPEED failure_spans selftest PASS')
+
+
 def selftest():
+    _failure_spans_selftest()
     _elapsed_breakdown_selftest()
     _stability_gate_selftest()
     _budget_report_selftest()
