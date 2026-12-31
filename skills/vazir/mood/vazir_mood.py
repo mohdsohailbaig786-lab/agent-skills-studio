@@ -46,7 +46,10 @@ def set_mood(mood):
     """
     mood = _validate(mood)
     with _LOCK:
-        data = _read_state()
+        try:
+            data = _read_state()
+        except (ValueError, TypeError):
+            data = {"version": 1, "mood": mood, "timeline": []}
         data["mood"] = mood
         data["timeline"].append({"at": datetime.now().isoformat(), "mood": mood})
         path = _path()
@@ -211,6 +214,8 @@ def selftest():
                         path.write_text(bad)
                         with self.assertRaises((TypeError, ValueError)):
                             current_mood()
+                    self.assertEqual(set_mood("khush"), "khush")
+                    self.assertEqual(current_mood(), "khush")
                     path.unlink()
                     path.mkdir()
                     with self.assertRaises(OSError):
