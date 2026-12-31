@@ -14,6 +14,13 @@
 v21 adds [calm] line-local delivery; labels reset at newlines and compose
 with existing characters, emphasis and literal pauses. No demo renders.
 
+v35: har string ki speeds=['slow', 'fast']; pause=0.5 ya gap-list.
+Default split=True purani alag WAV list/directory deta hai; split=False ek
+jura WAV/file deta hai. Chuppi pichhli clip ke aakhir, aakhri ke baad nahin.
+CLI: batch '["hello", "salaam"]' clips --speeds '["slow", "fast"]' --pause 0.5 --split --tones
+Ek file ke liye clips ki jagah joined.wav aur --split ki jagah --join do.
+Gap 0..60 seconds, kul 120 tak; jure WAV ke PCM formats ek jaise hon.
+
 v34: batch mein kai lines alag WAV banti hain; purani raftaar aur rawayya wahi.
 Python: synthesize_batch(['hello', 'salaam'], speed='slow') -> WAV bytes ki list.
 CLI: batch '["hello", "salaam"]' nayi_directory --speed fast --tones
@@ -2888,6 +2895,7 @@ def _polish_selftest():
 
 
 def selftest():
+    _batch_v35_selftest()
     _batch_selftest()
     _polish_selftest()
     _noise_cancel_selftest()
@@ -3098,12 +3106,16 @@ def _pronunciation_selftest():
     print('vazir_voice v8: PASS (pronunciations, messy, incomplete, failures, speech, tones, characters, chapters, CLI)')
 
 
-def synthesize_batch(lines, *, voice=None, speed='normal', pronunciations=None):
-    """Kai lines ko tartib se alag WAV bytes mein badlo; raftaar sab par lage.
+def synthesize_batch(lines, *, voice=None, speed='normal', pronunciations=None,
+                     speeds=None, pause=0, split=True):
+    """Har string ki raftaar aur darmiyani chuppi chuno; purana natija list hai.
 
-    Sirf 1..32 strings aur kul 8,000 haroof qabool hain. Har item purane
-    synthesize ka rasta leta hai; [slow]/[fast] apne hisse ki raftaar rakhte hain.
-    Koi file nahin likhti; kisi item ki kharabi par natija wapas nahin aata.
+    speeds mein har string ke liye slow/normal/fast do; None par speed lagega.
+    pause seconds mein ek adad ya n-1 adad ki list hai: har gap 0..60 aur
+    kul 120 seconds tak. Chuppi raftaar se nahin badalti. split=True par
+    WAV bytes ki list milegi; gap pichhli clip ke aakhir mein hoga, aakhri
+    clip par nahin. split=False par ek jura hua WAV milega. Local speed tags
+    apne hisse par ab bhi tarjeeh rakhte hain. Koi file nahin likhi jati.
     """
     if not isinstance(lines, (list, tuple)) or not 1 <= len(lines) <= 32:
         raise ValueError('batch requires 1..32 text lines')
@@ -3113,25 +3125,85 @@ def synthesize_batch(lines, *, voice=None, speed='normal', pronunciations=None):
         raise ValueError('batch exceeds 8,000 characters')
     _speed_value(speed)
     _voice_for('', voice)
+    if not isinstance(split, bool):
+        raise ValueError('split must be boolean')
+    if speeds is None:
+        speeds = [speed] * len(lines)
+    elif not isinstance(speeds, (list, tuple)) or len(speeds) != len(lines):
+        raise ValueError('speeds requires one speed per string')
+    for value in speeds:
+        _speed_value(value)
+    def valid_gap(value):
+        return (isinstance(value, (int, float)) and not isinstance(value, bool)
+                and math.isfinite(value) and 0 <= value <= 60)
+    if isinstance(pause, (list, tuple)):
+        gaps = list(pause)
+        if len(gaps) != len(lines) - 1:
+            raise ValueError('pause list requires one value per gap')
+    else:
+        if not valid_gap(pause):
+            raise ValueError('pause must be finite seconds in 0..60')
+        gaps = [pause] * (len(lines) - 1)
+    if any(not valid_gap(value) for value in gaps) or sum(gaps) > 120:
+        raise ValueError('pauses require 0..60 seconds each and at most 120 total')
     for line in lines:
         _normalize(line)
         if _has_chapters(line):
             raise ValueError('batch items cannot contain chapter labels')
-    return [synthesize(line, voice=voice, speed=speed,
-                       pronunciations=pronunciations) for line in lines]
+    clips = [synthesize(line, voice=voice, speed=value,
+                        pronunciations=pronunciations)
+             for line, value in zip(lines, speeds)]
+    if split and not any(gaps):
+        return clips
+    chunks, format_ = [], None
+    for index, clip in enumerate(clips):
+        with wave.open(io.BytesIO(clip), 'rb') as wav:
+            current = (wav.getnchannels(), wav.getsampwidth(), wav.getframerate())
+            if format_ is not None and current != format_ and not split:
+                raise ValueError('joined batch requires matching WAV formats; use split=True')
+            format_ = current
+            pcm = wav.readframes(wav.getnframes())
+        gap = gaps[index] if index < len(gaps) else 0
+        channels, width, rate = current
+        silence = (b'\x80' if width == 1 else b'\x00' * width)
+        pcm += silence * (channels * round(gap * rate))
+        if split:
+            if gap:
+                output = io.BytesIO()
+                with wave.open(output, 'wb') as wav:
+                    wav.setparams((*current, 0, 'NONE', 'not compressed'))
+                    wav.writeframes(pcm)
+                clip = output.getvalue()
+            chunks.append(clip)
+        else:
+            chunks.append(pcm)
+    if split:
+        return chunks
+    output = io.BytesIO()
+    with wave.open(output, 'wb') as wav:
+        wav.setparams((*format_, 0, 'NONE', 'not compressed'))
+        wav.writeframes(b''.join(chunks))
+    return output.getvalue()
 
 
-def write_batch(lines, directory, *, voice=None, speed='normal', pronunciations=None):
-    """Har line ko nayi directory mein 001.wav se likho; purani jagah na chhero.
+def write_batch(lines, directory, *, voice=None, speed='normal', pronunciations=None,
+                speeds=None, pause=0, split=True):
+    """Alag WAV ke liye nayi directory; split=False par ek nayi WAV file likho.
 
-    Tamam audio pehle banti hai, is liye ghalat text par directory nahin banti.
-    Disk ki kharabi par adhoori nayi directory reh sakti hai; dobara overwrite nahin.
+    Purani call 001.wav se alag files hi banati hai. Audio pehle tayyar hoti
+    hai; mojooda jagah overwrite nahin hoti. Disk fail ho to nayi directory
+    adhoori reh sakti hai. Pause aur speeds synthesize_batch jaise hain.
     """
     root = Path(directory)
     if root.exists():
         raise FileExistsError(str(root))
     clips = synthesize_batch(lines, voice=voice, speed=speed,
-                             pronunciations=pronunciations)
+                             pronunciations=pronunciations, speeds=speeds,
+                             pause=pause, split=split)
+    if not split:
+        with root.open('xb') as output:
+            output.write(clips)
+        return root
     root.mkdir()
     paths = []
     for index, clip in enumerate(clips, 1):
@@ -3140,6 +3212,70 @@ def write_batch(lines, directory, *, voice=None, speed='normal', pronunciations=
             output.write(clip)
         paths.append(path)
     return paths
+
+
+def _batch_v35_selftest():
+    """Raftaar, asli chuppi, alag files aur purani call offline jaancho."""
+    from unittest.mock import patch
+
+    def pcm(clip):
+        with wave.open(io.BytesIO(clip), 'rb') as wav:
+            assert (wav.getnchannels(), wav.getsampwidth(), wav.getframerate()) == (1, 2, RATE)
+            return wav.readframes(wav.getnframes())
+
+    lines = ['hello', 'hello', 'hello']
+    speeds = ['slow', 'normal', 'fast']
+    clips = synthesize_batch(lines, speeds=speeds)
+    assert len(pcm(clips[0])) > len(pcm(clips[1])) > len(pcm(clips[2]))
+    assert clips == [synthesize(line, speed=value) for line, value in zip(lines, speeds)]
+    assert synthesize_batch(['[slow] hello'], speeds=['fast'])[0] == synthesize('[slow] hello', speed='fast')
+    joined = synthesize_batch(lines, speeds=speeds, pause=[0.125, 0.25], split=False)
+    expected = pcm(clips[0]) + bytes(2 * round(RATE * 0.125))
+    expected += pcm(clips[1]) + bytes(2 * round(RATE * 0.25)) + pcm(clips[2])
+    assert pcm(joined) == expected
+    parts = synthesize_batch(lines, speeds=speeds, pause=[0.125, 0.25])
+    assert b''.join(map(pcm, parts)) == expected
+    for speed in ('slow', 'fast'):
+        base = synthesize_batch(['hello', 'hello'], speed=speed)
+        combined = synthesize_batch(['hello', 'hello'], speed=speed, pause=0.5, split=False)
+        assert len(pcm(combined)) == sum(map(lambda x: len(pcm(x)), base)) + RATE
+    assert synthesize_batch(['hello'])[0] == synthesize('hello')
+    assert pcm(synthesize_batch(['hello'], split=False)) == pcm(synthesize('hello'))
+    with TemporaryDirectory() as directory:
+        root = Path(directory)
+        paths = write_batch(lines, root / 'split', speeds=speeds, pause=[0.125, 0.25], split=True)
+        assert [p.name for p in paths] == ['001.wav', '002.wav', '003.wav']
+        assert [p.read_bytes() for p in paths] == parts
+        path = write_batch(lines, root / 'joined.wav', speeds=speeds, pause=[0.125, 0.25], split=False)
+        assert path.read_bytes() == joined
+        with patch('sys.argv', ['voice', 'batch', json.dumps(lines), str(root / 'cli.wav'),
+                               '--tones', '--speeds', json.dumps(speeds), '--pause', '0.5', '--join']):
+            main()
+        assert (root / 'cli.wav').read_bytes() == synthesize_batch(lines, speeds=speeds, pause=0.5, split=False)
+        with patch('sys.argv', ['voice', 'batch', json.dumps(lines), str(root / 'cli-split'),
+                               '--tones', '--speeds', json.dumps(speeds), '--pause', '[0.125, 0.25]', '--split']):
+            main()
+        assert [p.read_bytes() for p in sorted((root / 'cli-split').glob('*.wav'))] == parts
+        for options in ({'speeds': []}, {'speeds': ['slow', 'turbo', 'fast']},
+                        {'speeds': 'fast'}, {'pause': -1}, {'pause': True},
+                        {'pause': float('nan')}, {'pause': float('inf')},
+                        {'pause': [0]}, {'pause': [0, 61]}, {'split': 'yes'}):
+            with patch(__name__ + '.synthesize') as render:
+                try:
+                    write_batch(lines, root / 'bad', **options)
+                except ValueError:
+                    pass
+                else:
+                    raise AssertionError('invalid v35 options accepted')
+                render.assert_not_called()
+            assert not (root / 'bad').exists()
+        try:
+            synthesize_batch(['hello'] * 4, pause=41)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('excessive total silence accepted')
+    print('vazir_voice v35: PASS (per-string speed, pause, split output, legacy)')
 
 
 def _batch_selftest():
@@ -3215,7 +3351,12 @@ def main():
     mode.add_argument('--tones', action='store_true')
     batch = commands.add_parser('batch')
     batch.add_argument('lines', help='JSON text strings ki list')
-    batch.add_argument('directory')
+    batch.add_argument('directory', help='alag clips ki directory ya --join par WAV file')
+    batch.add_argument('--speeds', help='har string ki raftaar ki JSON list')
+    batch.add_argument('--pause', default='0', help='seconds ka JSON adad ya har gap ki list')
+    batch_output = batch.add_mutually_exclusive_group()
+    batch_output.add_argument('--split', dest='split', action='store_true', default=True)
+    batch_output.add_argument('--join', dest='split', action='store_false')
     batch.add_argument('--speed', choices=('slow', 'normal', 'fast'), default='normal')
     batch_mode = batch.add_mutually_exclusive_group()
     batch_mode.add_argument('--voice', choices=('auto', 'hi', 'ur', 'en'), default='auto')
@@ -3275,7 +3416,9 @@ def main():
             print(json.dumps(tokenize(args.text)))
         elif args.command == 'batch':
             write_batch(json.loads(args.lines), args.directory,
-                        voice=None if args.tones else args.voice, speed=args.speed)
+                        voice=None if args.tones else args.voice, speed=args.speed,
+                        speeds=json.loads(args.speeds) if args.speeds is not None else None,
+                        pause=json.loads(args.pause), split=args.split)
         elif args.command in ('suno', 'analyze'):
             print(json.dumps(suno(args.path, silence_threshold=args.silence_threshold,
                                   min_silence=args.min_silence), allow_nan=False))
