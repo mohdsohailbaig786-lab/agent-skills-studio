@@ -350,3 +350,61 @@ other member folders untouched; this round changes only skills/bijli/.
 Existing Skill selftests workflow discovers all Python files and invokes each
 with --test after push. The final handoff records the observed run/commit and
 these three PASS rows; a queued or unobserved run is not a completed gate.
+
+
+## Round 11 — Narration pickups, swing timing aur confidence audit (2026-12-31)
+
+Teen naye offline stdlib companions; VOICE v35, DHUN v4 aur KAAN v3 ke
+interfaces/router unchanged. Yeh original synthesis/recognition engines ka
+replacement ya speech quality improvement ka dawa nahin.
+
+| Companion | Naya kaam | Hudood |
+|---|---|---|
+| [voice_pickup_plan](voice_pickup_plan.py) | Old/new index-aligned narration lines compare karke context ke saath merged half-open pickup ranges deta hai. | Equal-length scripts only; insert/delete alignment, audio edits ya synthesis nahin. Exact case/whitespace comparison. |
+| [dhun_swing_grid](dhun_swing_grid.py) | Har beat ke do subdivisions ko explicit long:short ratio par seconds aur independent half-up sample positions deta hai. | Constant BPM; koi inference, tempo map, humanization ya audio rendering nahin. |
+| [kaan_confidence_audit](kaan_confidence_audit.py) | Evaluator-supplied word correctness/confidence se Brier, ECE aur equal-width reliability bins deta hai. | Recognition, alignment, WER, model training/recalibration ya confidence creation nahin. |
+
+### Duplicate review
+
+Before implementation: Bijli inventory and full BATCHES history, repository
+SKILLS.md gallery, core VOICE/DHUN/KAAN source/README and skill conventions
+checked. Prior cue-fit estimates duration, not script-change pickup ranges;
+ducking processes audio, not recording plans. Existing beat_grid/tempo_map
+place beats, Euclidean rhythm chooses pulses; swing_grid places unequal paired
+subdivisions within each beat. Prior word_error scores aligned transcripts and
+partial_stability tracks hypothesis revisions; neither audits supplied
+probability calibration. No existing implementation copied.
+
+### Usage, examples and bounds
+
+All scripts accept one UTF-8 JSON file and print JSON, or --test for deterministic
+offline selftest(). No network, dependencies, output writes or import-time I/O.
+Invalid/oversized/missing input and I/O errors exit 2 with stderr.
+
+~~~sh
+python3 skills/bijli/voice_pickup_plan.py --test
+python3 skills/bijli/dhun_swing_grid.py --test
+python3 skills/bijli/kaan_confidence_audit.py --test
+~~~
+
+Example inputs (one object per file):
+
+~~~json
+{"before":["hello","world"],"after":["hello","duniya"],"context":1}
+{"pairs":2,"bpm":120,"ratio":2,"sample_rate":48000}
+{"observations":[{"confidence":0.8,"correct":true}],"bins":10}
+~~~
+
+Pickup: <=512 lines per script, <=40000 total characters, context integer 0..32.
+Swing: pairs 1..1024, BPM 30..300, ratio 1..4 (1=straight eighths), sample rate
+8000..192000; sample rounding is independent, not accumulated. Confidence:
+<=10000 observations, bins 1..100, finite probabilities 0..1, boolean labels;
+last bin includes 1. Empty observations return null aggregate scores, empty bins
+null means. ECE is bin-dependent and neither score proves recognition quality.
+
+Tests cover normal cases, Unicode/empty/boundaries, merging, exact sample
+markers, perfect/wrong/calibrated predictions and malformed/nonfinite/boolean
+numeric inputs. The existing push workflow runs every script with --test.
+A queued or unobserved run is not a completed gate: the final handoff records
+the actual commit/run and PASS rows after push. Other members' failures are
+reported separately without changing their modules.
