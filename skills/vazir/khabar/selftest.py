@@ -75,6 +75,85 @@ class Tests(unittest.TestCase):
                     m.Khabar(folder, timeout)
 
 
+    def test_filter_case(self):
+        """Casefold aur kisi bhi lafz ka milan limit se pehle jaancho."""
+        rows = [{'title': 'Purani', 'link': '1', 'published': ''},
+                {'title': 'Science KHABAR', 'link': '2', 'published': ''}]
+        self.assertEqual(m.filter_headlines(rows, ['SCIENCE', 'missing']), rows[1:])
+        self.assertEqual(m.filter_headlines(rows, 'kHaBaR'), rows[1:])
+        self.assertEqual(m.filter_headlines(rows, []), rows)
+        self.assertEqual(m.filter_headlines(rows, '   '), rows)
+        self.assertEqual(m.filter_headlines(rows, 'no match'), [])
+        with tempfile.TemporaryDirectory() as folder:
+            reader = m.Khabar(folder)
+            with patch.object(reader, '_read', return_value={'ok': True, 'headlines': rows}):
+                self.assertEqual(reader.read(URL, limit=1, keywords=iter(['science']))['headlines'], rows[1:])
+        with self.assertRaises(ValueError):
+            m.filter_headlines(rows, [5])
+
+    def test_multi_feed_case(self):
+        """RSS aur Atom ko saath mila kar cache aur adhoori nakami jaancho."""
+        second = URL + '2'
+        def response(req, **kwargs):
+            return io.BytesIO(ATOM if req.full_url == second else RSS)
+        with tempfile.TemporaryDirectory() as folder:
+            reader = m.Khabar(folder)
+            with patch.object(m.request, 'urlopen', side_effect=response) as net:
+                result = reader.read_many([URL, second, URL])
+                self.assertTrue(result['ok'])
+                self.assertEqual(net.call_count, 2)
+                self.assertEqual([r['title'] for r in result['headlines']], ['Doosri khabar', 'Pehli & khabar'])
+                self.assertEqual(len(result['feeds']), 2)
+            with patch.object(m.request, 'urlopen') as net:
+                again = reader.read_many([URL, second], offline=True, refresh=True, keywords='DOOSRI')
+                self.assertEqual(len(again['headlines']), 1)
+                partial = reader.read_many([URL, URL + 'missing'], offline=True)
+                self.assertFalse(partial['ok'])
+                self.assertEqual(len(partial['headlines']), 1)
+                self.assertIsNotNone(partial['warning'])
+                net.assert_not_called()
+            with patch.object(m.request, 'urlopen', side_effect=lambda *a, **k: io.BytesIO(RSS)):
+                merged = reader.read_many([URL, URL + 'duplicate'])
+                self.assertEqual(len(merged['headlines']), 1)
+            with self.assertRaises(ValueError):
+                reader.read_many([])
+
+    def test_top_case(self):
+        """Asli waqt, timezone, barabar waqt aur na-maloom tareekh ki tartib jaancho."""
+        def row(title, published):
+            return {'title': title, 'link': title, 'published': published}
+        rows = [row('unknown', 'bad'), row('old', 'Wed, 30 Dec 2026 23:00:00 GMT'),
+                row('new', '2026-12-31T01:00:00Z'), row('tie', '2026-12-31T06:30:00+05:30'),
+                row('offset', '2026-12-31T02:00:00+05:30')]
+        self.assertEqual([r['title'] for r in m.top(rows, 4)], ['new', 'tie', 'old', 'offset'])
+        self.assertEqual(m.top(rows, 0), [])
+        self.assertEqual(len(m.top(rows, 1000)), 5)
+        self.assertEqual(rows[0]['title'], 'unknown')
+        for n in (-1, True, 1.5, 1001):
+            with self.assertRaises(ValueError):
+                m.top(rows, n)
+        with tempfile.TemporaryDirectory() as folder:
+            reader = m.Khabar(folder)
+            big = [row(str(i), '2020-01-01') for i in range(1001)] + [rows[2]]
+            value = {'ok': True, 'url': URL, 'headlines': big, 'source': 'cache', 'warning': None}
+            with patch.object(reader, '_read', return_value=value):
+                self.assertEqual(reader.top(1, [URL])['headlines'], rows[2:3])
+                self.assertEqual(reader.top(0, [URL])['headlines'], [])
+
+    def test_legacy_case(self):
+        """Purana positional API, nateeja aur feed ki asal tartib mehfooz rakho."""
+        xml = b'<rss><channel><item><title>Old</title><pubDate>2020-01-01</pubDate></item><item><title>New</title><pubDate>2026-01-01</pubDate></item></channel></rss>'
+        with tempfile.TemporaryDirectory() as folder:
+            reader = m.Khabar(folder)
+            with patch.object(m.request, 'urlopen', return_value=io.BytesIO(xml)):
+                value = reader.read(URL, False, False, 1)
+            self.assertEqual(value['headlines'][0]['title'], 'Old')
+            self.assertEqual(set(value), {'ok', 'url', 'headlines', 'source', 'warning'})
+            with patch.object(m.request, 'urlopen') as net:
+                self.assertEqual(reader.read(URL, False, True, 1)['headlines'], value['headlines'])
+                net.assert_not_called()
+
+
 def run():
     """Tamam offline tests chala kar exit code do."""
     result = unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromTestCase(Tests))
