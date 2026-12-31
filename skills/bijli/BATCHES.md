@@ -418,3 +418,56 @@ shows all three new companions **PASS**, plus core vazir_voice.py,
 vazir_dhun.py, test_dhun.py and vazir_kaan.py **PASS**. No unrelated Python
 failure row was observed. This is an observed code-push result; the final
 index-push workflow is verified separately in the handoff.
+
+## Round 12 — Takes, voice leading aur speaker occupancy (2026-12-31)
+
+Teen naye offline stdlib companions. Existing VOICE v35 / DHUN v4 / KAAN v3
+interfaces aur router ko nahin badla; in ki replacement ya recognition-quality
+improvement ka dawa nahin.
+
+| Companion | Naya kaam | Hudood |
+|---|---|---|
+| [voice_take_selector](voice_take_selector.py) | Caller ke noise/clipped metrics se har cue ke eligible takes rank karta hai, rejected reasons aur null selection deta hai. | Audio nahin parhta; subjective quality, dBFS/SNR ya comp/edit nahin. |
+| [dhun_voice_leading](dhun_voice_leading.py) | Do fixed MIDI chords mein minimum total semitone motion assignment; ties mein smallest largest leap, phir original target indices. | 1..6 equal-size chords; octave search, no-crossing rule, progression planning aur rendering nahin. |
+| [kaan_speaker_occupancy](kaan_speaker_occupancy.py) | Supplied diarization timeline se silence, single-speaker, distinct-speaker overlap, union aur per-speaker union seconds. | Labels/times caller deta hai; diarization, identity recognition, DER ya turn count nahin. Same-speaker self-overlap ek martaba ginta hai. |
+
+### Duplicate review
+Bijli inventory, poori BATCHES history, SKILLS.md gallery aur existing core
+VOICE/DHUN/KAAN source/features check kiye. Pickup-plan recording ranges deta
+hai, takes choose nahin karta. Loudness tools waveform metrics nikalte hain,
+caller-supplied competing take metrics par eligibility/ranking nahin. DHUN
+chords synthesize karta hai aur companions rhythm/timing dete hain, magar
+fixed-register chord-to-chord assignment nahin. KAAN ASR/echo, WER, partial
+stability aur confidence audit alag kaam hain; speech_overlap_add frame
+reconstruction hai, distinct-speaker time union nahin. Koi existing code copy
+nahin kiya. Sirf skills/bijli/ badla; core versions, gallery, workflows aur
+dusre members ke modules untouched.
+
+### Usage aur reproducible bounds
+Har script input.json par UTF-8 JSON stdout deta hai; docstring mein example,
+API run(data), failure behavior aur limitations hain. Test commands:
+
+~~~sh
+python3 skills/bijli/voice_take_selector.py --test
+python3 skills/bijli/dhun_voice_leading.py --test
+python3 skills/bijli/kaan_speaker_occupancy.py --test
+~~~
+
+Har module mein selftest() aur normal, messy/boundary, adhura/invalid checks
+hain. Tests deterministic/offline: ties, duplicate IDs/pitches/segments,
+Unicode cue/speaker, no eligible take, exact MIDI costs, touching half-open
+intervals, same-speaker overlap aur malformed/missing/boolean inputs cover
+hote hain. No dependencies, network, keys, writes ya import-time I/O.
+CLI JSON <=1,000,000 chars; bad input/I/O exit 2. Unknown keys ignored.
+VOICE <=1024 takes; globally unique IDs, noise [0,1], clipped integer
+0..1,000,000, duration (0,3600]. DHUN integer MIDI 0..127, <=720
+permutations. KAAN <=4096 segments within finite duration (0,86400];
+float arithmetic approximate, no hidden rounding. Speaker-union accumulation
+can take quadratic time in segment count, bounded by the input cap.
+
+### Code pushes aur gate
+Code commits: c190d43 (VOICE), 610556a (DHUN), af5e123 (KAAN).
+[Code-push Skill selftests #840](https://github.com/mohdsohailbaig786-lab/agent-skills-studio/actions/runs/52994156333)
+contains all three additions. Final post-documentation-push Actions result
+is checked separately in the release handoff; this record does not claim an
+unobserved future PASS.
