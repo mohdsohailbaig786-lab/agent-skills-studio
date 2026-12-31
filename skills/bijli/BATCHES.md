@@ -214,3 +214,69 @@ Code commit `8dd3151` contains all six modules.
 [Skill selftests #346](https://github.com/mohdsohailbaig786-lab/agent-skills-studio/actions/runs/52457866509)
 reported **Success**, with all six new module rows **PASS**.
 The workflow for this index commit is verified separately in the final handoff.
+
+
+## Post-v1.0.0 audio/speech round — 31 December 2026
+
+Three original offline standard-library companion skills. These live in Bijli's
+folder and do not modify or silently replace the existing Vazir interfaces.
+
+| Skill | New capability | Deliberate limits |
+|---|---|---|
+| [voice_duck_envelope](voice_duck_envelope.py) | Narration-sidechain attenuation of a supplied music bed, instant attack, sample-count hold and linear release; returns gains and attenuated samples. | Not speech detection, peak compression, mastering, synthesis or a voice/music mixer. Both mono arrays must already share a rate/alignment. |
+| [dhun_tempo_map](dhun_tempo_map.py) | Integrates an explicit piecewise-constant BPM map and converts arbitrary beat queries to seconds and independently rounded sample positions. | No tempo inference/ramp, WAV rendering or resampling. Binary floating arithmetic; rounding is half-up. Query order/duplicates preserved. |
+| [kaan_word_error](kaan_word_error.py) | Scores supplied reference/hypothesis transcripts with word-level S/D/I counts, WER and token-index alignment. | No recognition, model download, semantic judgement, punctuation removal or transliteration. Empty-reference WER is null except both-empty=0; WER may exceed 1. |
+
+### Duplicate check and scope
+
+Checked the repository SKILLS.md gallery, Bijli file inventory/BATCHES, and
+existing skills/vazir/voice/vazir_voice.py (v35), dhun/vazir_dhun.py (v4), and
+kaan/vazir_kaan.py (v3) before implementation. Existing beat_grid assumes a
+constant tempo; DHUN rendering likewise takes one tempo. The new map integrates
+tempo changes without rendering. Existing static_compressor controls a signal
+from its own amplitude, while the new duck envelope controls a separate bed
+from a supplied narration sidechain. KAAN recognizes/echoes audio; this companion
+scores supplied text. Existing Parwaaz/Shaheen edit-distance tools compare
+characters, not word alignments with S/D/I and WER. No existing code copied.
+
+Only skills/bijli/ changed. TEAM.md, root gallery, workflows and all other member
+folders intentionally left untouched under the round's scope restriction.
+This is a companion-feature round, NOT a claim that the Vazir VOICE/DHUN/KAAN
+versions or router have been upgraded/integrated.
+
+### Usage and validation
+
+For each module:
+
+~~~sh
+python3 skills/bijli/voice_duck_envelope.py --test
+python3 skills/bijli/dhun_tempo_map.py --test
+python3 skills/bijli/kaan_word_error.py --test
+# Replace --test with a UTF-8 input.json path for JSON output on stdout.
+~~~
+
+Each has a usage/input/output/failure docstring, selftest(), and --test entry.
+Deterministic normal, messy/edge and adhura/invalid cases cover numerical results,
+reset/boundary/tie behavior, empty inputs and invalid/missing/boolean fields.
+Unicode Hindi/Urdu fixtures are included for word scoring. No dependency,
+network, secret, paid route, output-file write or import-time I/O.
+JSON is capped at 1,000,000 characters; failure exits 2 with stderr.
+VOICE: <=100000 finite normalized samples per array, threshold (0,1], floor
+[0,1], integer hold/release 0..100000. DHUN: 1..256 ordered changes starting
+at beat 0, BPM 1..1000, <=4096 query beats 0..1000000, integer rate 1..384000.
+KAAN: <=20000 characters and <=512 whitespace tokens per transcript; exact
+case/punctuation unless boolean casefold is requested; ties prefer diagonal,
+then deletion, then insertion. Word scoring uses bounded O(N*M) memory/time.
+
+### Code commits and CI evidence
+
+- [3395338](https://github.com/mohdsohailbaig786-lab/agent-skills-studio/commit/339533808af8708a9e60e11605cfb5785deaf3ac): VOICE sidechain envelope.
+- [8edede0](https://github.com/mohdsohailbaig786-lab/agent-skills-studio/commit/8edede09ee23396e8fb0386dc9cdc6c43a411d85): DHUN tempo-map timing.
+- [71ddace](https://github.com/mohdsohailbaig786-lab/agent-skills-studio/commit/71ddace3af09ae4b7637d14f3ca53725b6f36fad): KAAN word-error alignment.
+
+[Code push run #762](https://github.com/mohdsohailbaig786-lab/agent-skills-studio/actions/runs/52964570937)
+completed **Success** (56s) at code commit 71ddace. The summary explicitly
+lists voice_duck_envelope.py, dhun_tempo_map.py and kaan_word_error.py as **PASS**,
+as well as every pre-existing Bijli module. No unrelated failing Python row was
+reported. The final documentation-push run is independently checked and linked
+in the release handoff; no unobserved future run is claimed here.
