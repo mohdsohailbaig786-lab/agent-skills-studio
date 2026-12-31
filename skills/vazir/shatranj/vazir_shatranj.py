@@ -1,4 +1,4 @@
-"""SHATRANJ v2: offline chess, baghair kisi bahari package ke.
+"""SHATRANJ v3: offline chess, baghair kisi bahari package ke.
 Chalao: python vazir_shatranj.py 'e2 e4' 'e7 e5', ya --test.
 Bina moves ke interactive board milta hai; 'quit' se band karo.
 Input do khane aur ikhtiyari promotion q/r/b/n hai, misal 'a7 a8 n'.
@@ -7,7 +7,9 @@ Safed bare aur siyah chhote haroof hain. Network istemal nahin hota.
 Castling, en passant aur promotion shamil hain; draw-claim rules nahin.
 API: Chess.from_fen(matn), g.load_fen(matn), g.to_fen(), g.undo().
 g.export_history() numbered coordinate list deta hai, mukammal SAN PGN nahin.
-CLI mein 'fen', 'load FEN', 'history', 'undo' bhi chala sakte ho.
+CLI: fen, load FEN, history, undo; naya san-history aur suggest.
+API: g.san('g1 f3') -> Nf3; g.export_san_history(); g.suggest().
+Move par SAN aur +/# marker dikhta hai; purani coordinate history wahi hai.
 """
 import copy
 import sys
@@ -318,6 +320,72 @@ class Chess:
                                 moves.append(s+' '+d+(' '+promo if promo else ''))
         return moves
 
+    def san(self, text):
+        """Qanooni coordinate move ka SAN do; asal halat ko na chhero."""
+        if not isinstance(text, str):
+            raise ValueError('Move matn hona chahiye')
+        parts = text.lower().split()
+        if len(parts) not in (2, 3) or not self.is_legal(*parts):
+            raise ValueError('Najaiz move: ' + text)
+        source, target = parts[:2]
+        promotion = parts[2] if len(parts) == 3 else None
+        r, c = square(source)
+        tr, tc = square(target)
+        piece = self.board[r][c].upper()
+        capture = self.board[tr][tc] != '.' or (piece == 'P' and c != tc)
+        if piece == 'K' and abs(tc-c) == 2:
+            result = 'O-O' if tc == 6 else 'O-O-O'
+        elif piece == 'P':
+            result = (source[0] + 'x' if capture else '') + target
+            if tr in (0, 7):
+                result += '=' + (promotion or 'q').upper()
+        else:
+            rivals = []
+            for rr in range(8):
+                for cc in range(8):
+                    s = name(rr, cc)
+                    if (s != source and self.board[rr][cc] == self.board[r][c]
+                            and self.is_legal(s, target)):
+                        rivals.append(s)
+            disambiguation = ''
+            if rivals:
+                if all(s[0] != source[0] for s in rivals):
+                    disambiguation = source[0]
+                elif all(s[1] != source[1] for s in rivals):
+                    disambiguation = source[1]
+                else:
+                    disambiguation = source
+            result = piece + disambiguation + ('x' if capture else '') + target
+        trial = copy.deepcopy(self)
+        trial._apply((r, c), (tr, tc), promotion)
+        if trial.in_check():
+            result += '+' if trial.legal_moves() else '#'
+        return result
+
+    def suggest(self):
+        """Pehla qanooni coordinate move do; khel khatam ho to None do.
+
+        Yeh deterministic madad hai, behtareen chaal ka dawa nahin.
+        Board, history aur undo bilkul nahin badalte.
+        """
+        moves = self.legal_moves()
+        return moves[0] if moves else None
+
+    def export_san_history(self):
+        """Purane snapshots se number wali SAN history do; asal khel na badlo."""
+        records = []
+        for snapshot, (side, number, move) in zip(self._undo, self.history):
+            trial = Chess()
+            (trial.board, trial.turn, trial.rights, trial.ep,
+             trial.halfmove, trial.fullmove) = copy.deepcopy(snapshot)
+            text = move[:2] + ' ' + move[2:4]
+            if len(move) > 4:
+                text += ' ' + move[4:]
+            records.append((side, number, trial.san(text)))
+        trial = Chess()
+        trial.history = records
+        return trial.export_history()
+
     def status(self):
         """Khel ki halat: playing, check, checkmate ya stalemate do."""
         checked = self.in_check()
@@ -347,12 +415,19 @@ def command(g, text):
         print(g.to_fen())
     elif text.strip().lower() == 'history':
         print(g.export_history())
+    elif text.strip().lower() == 'san-history':
+        print(g.export_san_history())
+    elif text.strip().lower() == 'suggest':
+        move = g.suggest()
+        print((move + ' (' + g.san(move) + ')') if move else 'Koi qanooni move nahin')
     elif text.strip().lower() == 'undo':
         g.undo()
     elif text.strip().lower().startswith('load '):
         g.load_fen(text.strip()[5:])
     else:
+        notation = g.san(text)
         g.move(text)
+        print(notation)
 
 
 def main(args=None):
@@ -392,3 +467,4 @@ def main(args=None):
 
 if __name__ == '__main__':
     sys.exit(main())
+    
