@@ -1,4 +1,4 @@
-"""DREAM v3: raat ka offline khulasa; sirf apna log likhta hai.
+"""DREAM v4: raat ka offline khulasa; sirf apna log likhta hai.
 
 
 VAZIR_DREAM_MEMORY se Memory JSON snapshot ka rasta dein; default
@@ -234,6 +234,33 @@ def recurring_dreams(min_count=2):
             if len(group["dates"]) >= min_count]
 
 
+def review_calendar(start, end, tag=None):
+    """Inclusive UTC log coverage for at most 366 days; never save or infer activity.
+
+    Latest saved summary per day wins. A missing summary is not a failed task.
+    Tag-excluded days are distinguished from days with no saved summary.
+    """
+    from datetime import timedelta
+    first, last = date.fromisoformat(_day(start)), date.fromisoformat(_day(end))
+    count = (last - first).days + 1
+    if not 1 <= count <= 366:
+        raise ValueError("calendar range must be 1..366 days")
+    wanted = _tags(tag) if tag is not None else []
+    indexed = {item["date"]: item for item in _dreams()}
+    days = []
+    for offset in range(count):
+        day = (first + timedelta(days=offset)).isoformat()
+        item = indexed.get(day)
+        status = ("missing" if item is None else
+                  "saved" if all(label in item["tags"] for label in wanted) else "filtered")
+        days.append({"date": day, "status": status,
+                     "summary": item["summary"] if status == "saved" else ""})
+    return {"start": start, "end": end, "tags": wanted, "days": days,
+            "saved_days": sum(item["status"] == "saved" for item in days),
+            "missing_days": sum(item["status"] == "missing" for item in days),
+            "filtered_days": sum(item["status"] == "filtered" for item in days)}
+
+
 def summarize_day(tareekh, tags=None):
     """Us UTC din ki yaadon aur kaamon ka chhota khulasa log mein de."""
     labels = _tags(tags)
@@ -290,6 +317,9 @@ def main(argv=None):
     parser.add_argument("--test", action="store_true")
     parser.add_argument("--date")
     parser.add_argument("--improve", action="store_true")
+    parser.add_argument("--review-start")
+    parser.add_argument("--review-end")
+    parser.add_argument("--review-tag")
     args = parser.parse_args(argv)
     if args.test:
         import importlib.util
@@ -297,6 +327,15 @@ def main(argv=None):
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         return 0 if module.selftest() else 1
+    if args.review_start or args.review_end or args.review_tag is not None:
+        if not args.review_start or not args.review_end or args.date or args.improve:
+            parser.error("review requires start/end and cannot save date/improve")
+        try:
+            print(json.dumps(review_calendar(args.review_start, args.review_end, args.review_tag), ensure_ascii=False))
+        except (ValueError, OSError) as exc:
+            print("DREAM: " + str(exc), file=sys.stderr)
+            return 1
+        return 0
     if not args.date and not args.improve:
         parser.error("--date ya --improve dein")
     if args.date:
