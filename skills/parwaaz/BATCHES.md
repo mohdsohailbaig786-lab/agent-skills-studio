@@ -352,3 +352,76 @@ All three main modules plus shatranj/selftest.py and speed/selftest_speed.py
 are explicitly PASS in the summary; no failed Python-skill rows were observed.
 https://github.com/mohdsohailbaig786-lab/agent-skills-studio/actions/runs/53003941884
 The documentation-only push is checked separately before final handoff.
+
+
+## Next-level round — redundant edges, checking moves, failure spans (2026-12-31)
+
+Duplicate review: inspected the three existing module sources and this batch
+inventory before selecting these additions. Existing dependency closure,
+impact/readiness/CPM/tag effort, geometric threat/mobility/pawn reports and
+benchmark comparisons/aggregation/budgets/stability/elapsed breakdown remain
+unchanged. The new reports answer different questions; no old API replaced.
+
+- PLANNER: redundant_dependencies(plan_steps(...)) reports direct prerequisites
+  already implied transitively by another direct prerequisite, with task,
+  dependency and all direct via IDs. Validated plan/dependency order is retained.
+  Includes done tasks: a structural audit, not readiness or a schedule. Does not
+  delete edges: explicit business handoffs may be intentional. Empty/chain
+  graphs return []; invalid graphs reuse existing plan validation.
+- SHATRANJ: g.checking_moves() lists legal checking moves and mate-in-one flags
+  for the current turn, in legal_moves coordinate order. Promotion choices are
+  separate. Uses independent game copies; board, clocks, turn, history and undo
+  remain untouched. One ply only, not a best-move score, forced-mate search or
+  draw-rule implementation. Terminal positions return []. Work scales with
+  legal moves and reply generation; no network, engine or extra dependency.
+- SPEED: failure_spans(runs) finds contiguous non-PASS spans by module over
+  chronological benchmark snapshots. Zero-based inclusive start/end indices,
+  per-observation statuses and recovered_at (next PASS index, or None) preserve
+  failure/recovery history rather than just a trailing stability streak. The
+  module universe is the union of all runs, so any absence, including before
+  first appearance, is MISSING. An absent module never counts as PASS. Output
+  is module-sorted then chronological; no wall-clock duration is inferred.
+  Existing row validation rejects invalid statuses, duplicate names and bad
+  timings. Inputs and last profile remain unchanged; benchmarks are not run.
+
+Examples from repository root (Python):
+
+    from skills.vazir.planner.vazir_planner import plan_steps, redundant_dependencies
+    p = plan_steps('Audit', [
+        {'id': 'a', 'title': 'Draft'},
+        {'id': 'b', 'title': 'Review', 'depends_on': ['a']},
+        {'id': 'c', 'title': 'Ship', 'depends_on': ['a', 'b']}])
+    assert redundant_dependencies(p) == [{'task': 'c', 'dependency': 'a', 'via': ['b']}]
+    from skills.vazir.shatranj.vazir_shatranj import Chess
+    assert Chess().checking_moves() == []
+    from skills.vazir.speed.vazir_speed import failure_spans
+    assert failure_spans([[{'module': 'demo', 'seconds': 1, 'status': 'FAIL'}]]) == [
+        {'module': 'demo', 'start': 0, 'end': 0, 'statuses': ['FAIL'], 'recovered_at': None}]
+
+Selftests are wired into each existing selftest(), invoked by:
+
+    python3 skills/vazir/planner/vazir_planner.py --test
+    python3 skills/vazir/shatranj/vazir_shatranj.py --test
+    python3 skills/vazir/speed/vazir_speed.py --test
+
+New assertions cover transitive/multiple witnesses, empty and chain plans,
+invalid/duplicate IDs and detached output; opening/no checks, Fool's Mate,
+terminal mate/stalemate, checking/nonchecking promotions, and complete state
+preservation; mixed FAIL/MISSING/TIMEOUT/ERROR spans, recovery, open spans,
+leading absence, empty snapshots, invalid rows and last-profile preservation.
+All existing tests retained. Source readback at each exact code commit matches
+intended content (avoiding stale main-branch raw caches).
+
+Code commits:
+- PLANNER: f57ba0b4addc12ec83aa19679559d635769a673a
+- SHATRANJ: 6bf9162b2481f5d3e15768ed7ccdf24ad53b938d
+- SPEED: 5bb56960494488a04ca887b55a74cc377d676122
+
+Scope: only these three module source files and skills/parwaaz/BATCHES.md are
+changed by this round. TEAM.md, workflow files and other members stay untouched.
+
+Verified code gate: [Actions #899](https://github.com/mohdsohailbaig786-lab/agent-skills-studio/actions/runs/53010400933)
+at 5bb5696 completed Success (59s). Summary explicitly lists upgraded
+vazir_planner.py, vazir_shatranj.py and vazir_speed.py PASS, plus both companion
+selftest files PASS; no Python FAIL rows. This index is a documentation-only
+follow-up; its own post-push result is verified separately in the handoff.
