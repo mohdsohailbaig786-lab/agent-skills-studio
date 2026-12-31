@@ -1,4 +1,4 @@
-"""KHAZANA v4: files ke ZIP aur un ka mustaqil JSON index sambhale.
+"""KHAZANA v5: files ke ZIP aur un ka mustaqil JSON index sambhale.
 
 Misal: python vazir_khazana.py --index /tmp/index.json archive /tmp/a.zip a.txt
 List: python vazir_khazana.py --index /tmp/index.json list
@@ -313,6 +313,34 @@ def stats(index_path="khazana_index.json"):
             "archive_bytes": sum(sizes), "missing_archives": missing}
 
 
+def source_coverage(index_path="khazana_index.json", min_copies=2):
+    """Har source ke distinct maujood archive paths gine; bytes verify nahin kare.
+
+    Read-only redundancy planning, not a content or independent-device guarantee.
+    Legacy records count too. Missing archives stay visible; no source reads.
+    """
+    if type(min_copies) is not int or min_copies < 1:
+        raise ValueError("min_copies must be a positive integer")
+    groups = {}
+    for row in list_archives(index_path):
+        path = _path(row["archive"])
+        present = path.is_file()
+        if path.exists() and not present:
+            raise ValueError("archive must be a regular file")
+        for item in row["files"]:
+            group = groups.setdefault(item["source"], {"present": set(), "missing": set()})
+            group["present" if present else "missing"].add(str(path))
+    files = []
+    for source, group in sorted(groups.items()):
+        copies = len(group["present"])
+        files.append({"source": source, "available_paths": sorted(group["present"]),
+                      "missing_paths": sorted(group["missing"]), "copies": copies,
+                      "shortfall": max(0, min_copies - copies)})
+    return {"min_copies": min_copies, "files": files,
+            "under_replicated": sum(item["shortfall"] > 0 for item in files),
+            "content_verified": False}
+
+
 def selftest():
     """Alag selftest file ke offline imtehan chala kar natija de."""
     spec = importlib.util.spec_from_file_location(
@@ -349,6 +377,8 @@ def main(argv=None):
     copy.add_argument("destination")
     commands.add_parser("rebuild", aliases=["index-rebuild"])
     commands.add_parser("stats")
+    coverage = commands.add_parser("coverage")
+    coverage.add_argument("--min-copies", type=int, default=2)
     args = parser.parse_args(argv)
     if args.test:
         return 0 if selftest() else 1
@@ -359,6 +389,8 @@ def main(argv=None):
             result = backup(args.archive, args.destination, args.index)
         elif args.command in ("rebuild", "index-rebuild"):
             result = rebuild(args.index)
+        elif args.command == "coverage":
+            result = source_coverage(args.index, args.min_copies)
         elif args.command == "stats":
             result = stats(args.index)
         elif args.command == "list":
