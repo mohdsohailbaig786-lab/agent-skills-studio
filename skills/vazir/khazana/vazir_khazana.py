@@ -1,4 +1,4 @@
-"""KHAZANA v6: files ke ZIP aur un ka mustaqil JSON index sambhale.
+"""KHAZANA v7: files ke ZIP aur un ka mustaqil JSON index sambhale.
 
 Misal: python vazir_khazana.py --index /tmp/index.json archive /tmp/a.zip a.txt
 List: python vazir_khazana.py --index /tmp/index.json list
@@ -367,13 +367,97 @@ def removal_impact(archive_path, index_path="khazana_index.json", min_copies=2):
             "content_verified": False, "simulation_only": True}
 
 
+def directory_outage(directory, index_path="khazana_index.json", min_copies=2):
+    """Read-only loss simulation for every present archive under one directory.
+
+    Directory membership uses path components, never string prefixes. No scan,
+    deletion, source reads or verification; a directory is not a physical device.
+    Missing archive paths already count as unavailable. Unknown roots are valid.
+    CLI: --index INDEX outage DIRECTORY [--min-copies N].
+    """
+    root = _path(directory)
+    coverage = source_coverage(index_path, min_copies)
+    files = []
+    lost = set()
+    for row in coverage["files"]:
+        removed = [p for p in row["available_paths"] if root in Path(p).parents]
+        if not removed:
+            continue
+        lost.update(removed)
+        remaining = sorted(set(row["available_paths"]) - set(removed))
+        files.append({"source": row["source"], "lost_paths": sorted(removed),
+                      "remaining_paths": remaining, "copies_before": row["copies"],
+                      "copies_after": len(remaining),
+                      "shortfall_before": row["shortfall"],
+                      "shortfall_after": max(0, min_copies - len(remaining)),
+                      "newly_uncovered": not remaining})
+    return {"directory": str(root), "min_copies": min_copies, "files": files,
+            "lost_archives": sorted(lost),
+            "newly_uncovered": sum(row["newly_uncovered"] for row in files),
+            "content_verified": False, "simulation_only": True}
+
+
+def _outage_selftest():
+    """Exercise component boundaries, nested loss, legacy records and no writes."""
+    import unittest
+    import subprocess
+
+    class OutageTests(unittest.TestCase):
+        def test_directory_outage(self):
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                folder = root / "backup"
+                folder.mkdir()
+                nested = folder / "nested"
+                nested.mkdir()
+                sibling = root / "backup-other"
+                sibling.mkdir()
+                paths = [folder / "a.zip", nested / "b.zip", sibling / "c.zip"]
+                for path in paths:
+                    path.write_bytes(b"not a verified zip")
+                index = root / "index.json"
+                source = str(root / "deleted-source.txt")
+                rows = [{"archive": str(p), "files": [
+                    {"source": source, "member": "note.txt", "size": 1}]} for p in paths]
+                index.write_text(json.dumps({"version": 1, "archives": rows}))
+                before = index.read_bytes()
+                result = directory_outage(folder, index)
+                self.assertEqual(result["lost_archives"], sorted(map(str, paths[:2])))
+                self.assertEqual(result["files"][0]["copies_after"], 1)
+                self.assertEqual(result["files"][0]["shortfall_after"], 1)
+                self.assertEqual(result["newly_uncovered"], 0)
+                paths[2].unlink()
+                self.assertEqual(directory_outage(folder, index)["newly_uncovered"], 1)
+                paths[0].unlink()
+                paths[1].unlink()
+                self.assertEqual(directory_outage(folder, index)["files"], [])
+                self.assertEqual(index.read_bytes(), before)
+                for value in (True, 0, -1, 1.5):
+                    with self.assertRaises(ValueError):
+                        directory_outage(folder, index, value)
+                absent = root / "absent.json"
+                self.assertEqual(directory_outage(folder, absent)["files"], [])
+                self.assertFalse(absent.exists())
+                cli = subprocess.run([sys.executable, __file__, "--index", str(index),
+                                      "outage", str(folder)], capture_output=True, text=True)
+                self.assertEqual(cli.returncode, 0, cli.stderr)
+                self.assertTrue(json.loads(cli.stdout)["simulation_only"])
+                index.write_text("broken")
+                with self.assertRaises(ValueError):
+                    directory_outage(folder, index)
+                self.assertEqual(index.read_text(), "broken")
+
+    return unittest.TextTestRunner(verbosity=2).run(
+        unittest.defaultTestLoader.loadTestsFromTestCase(OutageTests)).wasSuccessful()
+
+
 def selftest():
     """Alag selftest file ke offline imtehan chala kar natija de."""
     spec = importlib.util.spec_from_file_location(
         "_khazana_selftest", Path(__file__).with_name("selftest.py"))
     tests = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(tests)
-    return tests.selftest()
+    return tests.selftest() and _outage_selftest()
 
 
 def main(argv=None):
@@ -408,11 +492,16 @@ def main(argv=None):
     impact = commands.add_parser("impact")
     impact.add_argument("archive")
     impact.add_argument("--min-copies", type=int, default=2)
+    outage = commands.add_parser("outage", help="simulate loss of an archive directory")
+    outage.add_argument("directory")
+    outage.add_argument("--min-copies", type=int, default=2)
     args = parser.parse_args(argv)
     if args.test:
         return 0 if selftest() else 1
     try:
-        if args.command == "archive":
+        if args.command == "outage":
+            result = directory_outage(args.directory, args.index, args.min_copies)
+        elif args.command == "archive":
             result = archive(args.files, args.destination, args.index)
         elif args.command == "backup":
             result = backup(args.archive, args.destination, args.index)
