@@ -640,13 +640,93 @@ def _versions_selftest():
     return unittest.TextTestRunner(verbosity=2).run(
         unittest.defaultTestLoader.loadTestsFromTestCase(VersionsTests)).wasSuccessful()
 
+
+def archive_overlap(archive_path, index_path="khazana_index.json"):
+    """Compare indexed source membership, not content or backup safety.
+
+    Missing archives remain historical candidates; no ZIP/source bytes are read.
+    Sorted exact paths make output stable regardless of index insertion order.
+    """
+    target = str(_path(archive_path))
+    records = {row["archive"]: row for row in list_archives(index_path)}
+    if target not in records:
+        raise ValueError("archive is not indexed")
+    wanted = {item["source"] for item in records[target]["files"]}
+    rows = []
+    for path in sorted(records):
+        if path == target:
+            continue
+        other = {item["source"] for item in records[path]["files"]}
+        shared = sorted(wanted & other)
+        rows.append({"archive": path, "shared_sources": shared,
+                     "target_only": sorted(wanted - other),
+                     "candidate_only": sorted(other - wanted),
+                     "intersection_count": len(shared), "union_count": len(wanted | other),
+                     "same_membership": wanted == other})
+    return {"archive": target, "comparisons": rows, "content_verified": False,
+            "historical_metadata_only": True}
+
+
+def _overlap_selftest():
+    """Exercise overlap, disjoint sets, stable order, CLI and no-write behavior."""
+    import unittest
+    import subprocess
+
+    class OverlapTests(unittest.TestCase):
+        def test_membership(self):
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                index = root / "index.json"
+                a, b, c = [str(root / x) for x in ("a", "b", "c")]
+                paths = [str(root / (x + ".zip")) for x in ("one", "two", "three", "four")]
+                rows = [{"archive": p, "files": [{"source": s, "member": Path(s).name,
+                         "size": 1} for s in sources]}
+                        for p, sources in zip(paths, ([a, b], [b, c], [a, b], [c]))]
+                index.write_text(json.dumps({"version": 1, "archives": rows}))
+                before = index.read_bytes()
+                result = archive_overlap(paths[0], index)
+                by_path = {r["archive"]: r for r in result["comparisons"]}
+                self.assertEqual(by_path[paths[1]]["shared_sources"], [b])
+                self.assertEqual(by_path[paths[1]]["union_count"], 3)
+                self.assertTrue(by_path[paths[2]]["same_membership"])
+                self.assertEqual(by_path[paths[3]]["intersection_count"], 0)
+                self.assertFalse(result["content_verified"])
+                self.assertEqual(index.read_bytes(), before)
+                rows.reverse()
+                index.write_text(json.dumps({"version": 1, "archives": rows}))
+                self.assertEqual(archive_overlap(paths[0], index), result)
+                cli = subprocess.run([sys.executable, __file__, "--index", str(index),
+                                      "overlap", paths[0]], capture_output=True, text=True)
+                self.assertEqual(cli.returncode, 0, cli.stderr)
+                self.assertEqual(json.loads(cli.stdout), result)
+                self.assertEqual(set(root.iterdir()), {index})
+                with self.assertRaises(ValueError):
+                    archive_overlap(root / "unknown.zip", index)
+
+        def test_absent_and_invalid(self):
+            with tempfile.TemporaryDirectory() as tmp:
+                index = Path(tmp) / "missing.json"
+                with self.assertRaises(ValueError):
+                    archive_overlap(Path(tmp) / "a.zip", index)
+                self.assertFalse(index.exists())
+                with self.assertRaises(ValueError):
+                    archive_overlap("", index)
+                index.write_text("bad json")
+                with self.assertRaises(ValueError):
+                    archive_overlap(Path(tmp) / "a.zip", index)
+                self.assertEqual(index.read_text(), "bad json")
+
+    return unittest.TextTestRunner(verbosity=2).run(
+        unittest.defaultTestLoader.loadTestsFromTestCase(OverlapTests)).wasSuccessful()
+
+
 def selftest():
     """Alag selftest file ke offline imtehan chala kar natija de."""
     spec = importlib.util.spec_from_file_location(
         "_khazana_selftest", Path(__file__).with_name("selftest.py"))
     tests = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(tests)
-    return tests.selftest() and _outage_selftest() and _plan_selftest() and _versions_selftest()
+    return tests.selftest() and _outage_selftest() and _plan_selftest() and _versions_selftest() and _overlap_selftest()
 
 
 def main(argv=None):
@@ -688,6 +768,8 @@ def main(argv=None):
     outage.add_argument("--min-copies", type=int, default=2)
     plan = commands.add_parser("plan", help="read-only greedy multi-source recovery itinerary")
     plan.add_argument("sources", nargs="+")
+    overlap = commands.add_parser("overlap", help="compare historical source membership")
+    overlap.add_argument("archive")
     args = parser.parse_args(argv)
     if args.test:
         return 0 if selftest() else 1
@@ -696,6 +778,8 @@ def main(argv=None):
             result = source_versions(args.source, args.index)
         elif args.command == "plan":
             result = recovery_plan(args.sources, args.index)
+        elif args.command == "overlap":
+            result = archive_overlap(args.archive, args.index)
         elif args.command == "outage":
             result = directory_outage(args.directory, args.index, args.min_copies)
         elif args.command == "archive":
