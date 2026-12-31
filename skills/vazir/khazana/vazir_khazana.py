@@ -41,6 +41,48 @@ def _load(index):
             or data["version"] != 1 or not isinstance(data.get("archives"), list)):
         raise ValueError("invalid KHAZANA index")
     seen = set()
+
+Misal: python vazir_khazana.py --index /tmp/index.json archive /tmp/a.zip a.txt
+List: python vazir_khazana.py --index /tmp/index.json list
+Talash: python vazir_khazana.py --index /tmp/index.json find a.txt
+Imtehan: python vazir_khazana.py --test
+Input 1..1000 regular files hain; output archive aur source/member/size ka record hai.
+Ghalat input par ValueError, disk masle par OSError; CLI nonzero deta hai.
+HAATH ka zip_files stdlib zipfile se ZIP banata hai; yahan usi ko reuse kiya hai.
+Network, password, encryption aur import par disk likhna nahin hota.
+VAULT passwords ke liye hai; yeh sirf files aur plaintext metadata ke liye hai.
+Trusted local paths aur single writer zaroori hain; yeh sandbox nahin hai.
+"""
+
+import argparse
+import importlib.util
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import zipfile
+
+
+def _path(value):
+    """Saaf absolute path de aur symlink ke har hisse ko mana kare."""
+    if not isinstance(value, (str, Path)) or not str(value).strip() or "\x00" in str(value):
+        raise ValueError("nonempty path required")
+    path = Path(os.path.abspath(value))
+    if any(part.is_symlink() for part in (path, *path.parents)):
+        raise ValueError("symlinks are not supported")
+    return path
+
+
+def _load(index):
+    """Maujood index jaanche; ghair maujood index ko khaali samjhe."""
+    if not index.exists():
+        return {"version": 1, "archives": []}
+    data = json.loads(index.read_text(encoding="utf-8"))
+    if (not isinstance(data, dict) or type(data.get("version")) is not int
+            or data["version"] != 1 or not isinstance(data.get("archives"), list)):
+        raise ValueError("invalid KHAZANA index")
+    seen = set()
     for row in data["archives"]:
         if (not isinstance(row, dict) or not isinstance(row.get("archive"), str)
                 or not Path(row["archive"]).is_absolute() or row["archive"] in seen
@@ -131,6 +173,54 @@ def find_file(file, index_path="khazana_index.json"):
             if item["source"] == source]
 
 
+def check_integrity(archive_path):
+    """ZIP ke tamam members parh kar CRC aur banawat ka natija de."""
+    path = _path(archive_path)
+    try:
+        with zipfile.ZipFile(path) as zipped:
+            bad = zipped.testzip()
+        return {"archive": str(path), "ok": bad is None, "bad_member": bad}
+    except (OSError, zipfile.BadZipFile, RuntimeError, NotImplementedError, EOFError) as exc:
+        return {"archive": str(path), "ok": False, "error": str(exc)}
+
+
+def missing_archives(index_path="khazana_index.json"):
+    """Index mein darj magar disk par ghair maujood ZIP records de."""
+    return [row for row in list_archives(index_path)
+            if not _path(row["archive"]).exists()]
+
+
+def restore(archive_path, member, destination):
+    """Ek mehfooz basename member nayi file mein nikale; purani na mitaye."""
+    source, output = _path(archive_path), _path(destination)
+    if (not isinstance(member, str) or member in ("", ".", "..")
+            or any(c in member for c in ("/", "\\", ":", "\x00"))):
+        raise ValueError("safe member basename required")
+    if output.exists():
+        raise FileExistsError(str(output))
+    created = False
+    try:
+        with zipfile.ZipFile(source) as zipped:
+            matches = [info for info in zipped.infolist() if info.filename == member]
+            if len(matches) != 1 or matches[0].is_dir():
+                raise ValueError("one regular member required")
+            info = matches[0]
+            if (info.external_attr >> 16) & 0o170000 == 0o120000:
+                raise ValueError("symlink member not supported")
+            with zipped.open(info) as incoming, output.open("xb") as outgoing:
+                created = True
+                while True:
+                    chunk = incoming.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    outgoing.write(chunk)
+    except BaseException:
+        if created:
+            output.unlink(missing_ok=True)
+        raise
+    return {"archive": str(source), "member": member, "destination": str(output)}
+
+
 def selftest():
     """Alag selftest file ke offline imtehan chala kar natija de."""
     spec = importlib.util.spec_from_file_location(
@@ -152,6 +242,13 @@ def main(argv=None):
     commands.add_parser("list")
     find = commands.add_parser("find")
     find.add_argument("file")
+    recover = commands.add_parser("restore")
+    recover.add_argument("archive")
+    recover.add_argument("member")
+    recover.add_argument("destination")
+    verify = commands.add_parser("integrity")
+    verify.add_argument("archive")
+    commands.add_parser("missing")
     args = parser.parse_args(argv)
     if args.test:
         return 0 if selftest() else 1
@@ -162,14 +259,21 @@ def main(argv=None):
             result = list_archives(args.index)
         elif args.command == "find":
             result = find_file(args.file, args.index)
+        elif args.command == "restore":
+            result = restore(args.archive, args.member, args.destination)
+        elif args.command == "integrity":
+            result = check_integrity(args.archive)
+        elif args.command == "missing":
+            result = missing_archives(args.index)
         else:
-            parser.error("archive, list, find or --test required")
+            parser.error("archive, list, find, restore, integrity, missing or --test required")
         print(json.dumps(result, ensure_ascii=False, indent=2))
-        return 0
-    except (ValueError, OSError, zipfile.BadZipFile) as exc:
+        return 1 if args.command == "integrity" and not result["ok"] else 0
+    except (ValueError, OSError, zipfile.BadZipFile, RuntimeError, NotImplementedError, EOFError) as exc:
         print("KHAZANA: " + str(exc), file=sys.stderr)
         return 1
 
 
 if __name__ == "__main__":
     sys.exit(main())
+    
