@@ -1,5 +1,6 @@
-"""TALASH search v2 izafa: search QUERY --provider wikipedia|duckduckgo;
-history se pichhle sau sawal dekho. --history-file PATH se jagah badlo.
+"""TALASH search v3 izafa: search QUERY --provider wikipedia|duckduckgo;
+history se pichhle sau sawal dekho; --search KEYWORD se chhano.
+SearchClient dobara chalao to RAM result cache milega; snippet_highlight escaped HTML hai. --history-file PATH se jagah badlo.
 Naya SearchClient(history_path=None) RAM mein yaad rakhta hai; path dene
 par disk par bhi. Purane v1-v8 APIs aur commands tabdeel nahi kiye gaye.
 
@@ -141,6 +142,7 @@ def fetch_url(url, timeout=10):
 
 
 def selftest():
+    _search_v3_selftest()
     _search_v2_selftest()
     _v8_selftest()
     _v7_selftest()
@@ -944,6 +946,138 @@ def _search_v2_selftest():
     print('Talash search v2 snippet/ranking/history/legacy PASS')
 
 
+
+
+def highlight_snippet(snippet, query):
+    """Matn escape karo aur mile lafzon ko HTML mark mein dikhao."""
+    from html import escape
+    query = _query(query, 1)
+    if not isinstance(snippet, str):
+        raise ValueError('snippet must be text')
+    terms = sorted(set(re.findall(r'\w+', query)), key=lambda word: (-len(word), word)) or [query]
+    parts, end = [], 0
+    for hit in re.finditer('|'.join(map(re.escape, terms)), snippet, re.IGNORECASE):
+        parts.extend((escape(snippet[end:hit.start()]), '<mark>', escape(hit.group()), '</mark>'))
+        end = hit.end()
+    return ''.join(parts) + escape(snippet[end:])
+
+
+_SearchClientV2 = SearchClient
+
+
+class SearchClient(_SearchClientV2):
+    """v3: mukammal result ka mahdood TTL cache, highlight aur history ki chhanai.
+
+    Asal snippet aur purane APIs waise hi hain; snippet_highlight escaped HTML hai.
+    Ek hi client dobara istemal karo; cache sirf RAM mein hai, disk par nahi.
+    Query, limit, provider aur language cache ki pehchan hain. Nakaam ya adhoori
+    talash cache nahi hoti. Cache hit bhi history mein aata hai, rate nahi leta.
+    """
+    def __init__(self, *args, **kwargs):
+        from collections import OrderedDict
+        super().__init__(*args, **kwargs)
+        self._search_cache = OrderedDict()
+
+    def clear_cache(self):
+        """Safhon, leads aur mukammal results ke cache saaf karo."""
+        super().clear_cache()
+        self._search_cache.clear()
+
+    def query_history(self, keyword=None):
+        """Purani queries ko casefold keyword se chhano; khaali par sab do."""
+        if keyword is not None and not isinstance(keyword, str):
+            raise ValueError('history keyword must be text')
+        needle = keyword.casefold() if keyword is not None else ''
+        return [row for row in super().query_history() if needle in row['query'].casefold()]
+
+    def search(self, query, limit=5, provider='wikipedia', language='en'):
+        """Pehle result cache dekho, warna purani talash chala kar highlight joro."""
+        from copy import deepcopy
+        query = _query(query, limit)
+        if provider not in ('wikipedia', 'duckduckgo'):
+            raise ValueError('provider must be wikipedia or duckduckgo')
+        language = _language(language)
+        key = (query, limit, provider, language)
+        now = self._clock()
+        for expired in [key for key, (until, _) in self._search_cache.items() if until <= now]:
+            del self._search_cache[expired]
+        if key in self._search_cache:
+            self._remember(query, provider)
+            self._search_cache.move_to_end(key)
+            result = deepcopy(self._search_cache[key][1])
+            result['cached'] = True
+            result['history_error'] = self.history_error
+            return result
+        result = super().search(query, limit, provider, language)
+        for row in result.get('results', []):
+            row['snippet_highlight'] = highlight_snippet(row['snippet'], query)
+        if result.get('ok') and not result.get('content_errors') and self.ttl > 0:
+            self._search_cache[key] = (self._clock() + self.ttl, deepcopy(result))
+            self._search_cache.move_to_end(key)
+            while len(self._search_cache) > self.max_entries:
+                self._search_cache.popitem(last=False)
+        return result
+
+
+def _search_v3_selftest():
+    """Cache, highlight, history search aur purana contract offline jaancho."""
+    from unittest.mock import patch
+    from tempfile import TemporaryDirectory
+    from pathlib import Path
+    tick = [0]
+    client = SearchClient(clock=lambda: tick[0], ttl=5, max_entries=2)
+    payload = {'ok':True,'query':'water','results':[{'title':'Water','url':'https://example.org/'}],'error':None}
+    with patch.object(client, 'wikipedia_search', return_value=payload) as leads, patch.object(client, 'fetch', return_value={'ok':True,'text':'Water <flows> water'}) as pages:
+        first = client.search(' water ')
+        first['results'][0]['snippet'] = 'changed'
+        hit = client.search('water')
+        assert hit['cached'] and hit['results'][0]['snippet'] == 'Water <flows> water'
+        assert leads.call_count == pages.call_count == 1
+        client.search('water', limit=2)
+        client.search('other')
+        assert len(client._search_cache) == 2
+        client.search('water')
+        assert leads.call_count == 4
+        tick[0] = 6
+        client.search('water')
+        assert leads.call_count == 5
+        client.clear_cache()
+        assert not client._search_cache and not client._cache
+        client.search('water')
+        assert leads.call_count == 6
+    with patch.object(client, 'duckduckgo_search', return_value={'ok':False,'results':[],'error':'offline'}) as failed:
+        client.search('water', provider='duckduckgo')
+        client.search('water', provider='duckduckgo')
+        assert failed.call_count == 2
+    assert highlight_snippet('Water <flows> WATER & ice', 'water ice') == '<mark>Water</mark> &lt;flows&gt; <mark>WATER</mark> &amp; <mark>ice</mark>'
+    assert highlight_snippet('پانی flows', 'پانی') == '<mark>پانی</mark> flows'
+    assert highlight_snippet('<none>', 'water') == '&lt;none&gt;'
+    assert highlight_snippet('a+b', '+') == 'a<mark>+</mark>b'
+    assert hit['results'][0]['snippet_highlight'] == '<mark>Water</mark> &lt;flows&gt; <mark>water</mark>'
+    with TemporaryDirectory() as directory:
+        path = Path(directory) / 'history.json'
+        saved = SearchClient(history_path=path)
+        saved._remember('Water Cycle', 'wikipedia')
+        saved._remember('ice', 'duckduckgo')
+        saved._remember('WATER supply', 'duckduckgo')
+        restored = SearchClient(history_path=path)
+        matches = restored.query_history('wAtEr')
+        assert [row['query'] for row in matches] == ['Water Cycle', 'WATER supply']
+        matches[0]['query'] = 'changed'
+        assert restored.query_history('Cycle')[0]['query'] == 'Water Cycle'
+        assert restored.query_history('absent') == []
+        assert restored.query_history('') == restored.query_history()
+        try:
+            restored.query_history(42)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('invalid history keyword accepted')
+    assert query_snippet('Water flows', 'water') == 'Water flows'
+    assert 'snippet' not in payload['results'][0]
+    print('Talash search v3 cache/highlight/history-search/legacy PASS')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--test', action='store_true')
@@ -979,6 +1113,7 @@ def main():
     enhanced.add_argument('--language', default='en')
     enhanced.add_argument('--history-file', default='~/.talash_history.json')
     history = commands.add_parser('history')
+    history.add_argument('--search', default=None)
     history.add_argument('--history-file', default='~/.talash_history.json')
     args = parser.parse_args()
     if args.test:
@@ -986,7 +1121,7 @@ def main():
     elif args.command in ('search', 'history'):
         try:
             client = SearchClient(history_path=args.history_file)
-            result = client.search(args.query, args.limit, args.provider, args.language) if args.command == 'search' else {'ok':client.history_error is None, 'history':client.query_history(), 'error':client.history_error}
+            result = client.search(args.query, args.limit, args.provider, args.language) if args.command == 'search' else {'ok':client.history_error is None, 'history':client.query_history(args.search), 'error':client.history_error}
         except (ValueError, OSError) as exc:
             parser.error(str(exc))
         print(json.dumps(result, ensure_ascii=True))
