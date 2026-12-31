@@ -1,4 +1,4 @@
-# KHAZANA v1 — files ka archive aur index
+# KHAZANA v2 — files ka archive aur index
 
 Kohinoor ka file-organization module. ZIP banao, JSON index sambhalo aur dekho ke
 kaunsi source file kaunse archive mein rakhi gayi thi. **VAULT passwords ka hai;
@@ -80,3 +80,26 @@ missing/deleted source lookup, fresh-process persistence, CLI success/failure,
 corrupt index preservation, no overwrite, indexed destination reuse, bad inputs,
 basename collision, missing parent, source/index symlink rejection, simulated
 index-write rollback, helper failure aur import-without-data-side-effects.
+
+## v2: restore, integrity aur missing
+
+Purane archive/list/find aur version 1 index ka rawayya wahi hai.
+
+~~~sh
+python skills/vazir/khazana/vazir_khazana.py restore /tmp/notes.zip notes.txt /tmp/recovered.txt
+python skills/vazir/khazana/vazir_khazana.py integrity /tmp/notes.zip
+python skills/vazir/khazana/vazir_khazana.py --index /tmp/khazana.json missing
+~~~
+
+- restore(archive_path, member, destination): ek basename member nayi file mein
+  nikale. Parent folder pehle se ho; overwrite, symlink aur unsafe member mana hain.
+  Nakami par apni adhoori output hata de. Index na badle.
+- check_integrity(archive_path): ZIP ko testzip se parhe; ok boolean aur bad_member
+  ya error de. Yeh CRC/format check hai, authenticity ya encryption ka saboot nahin.
+  CLI integrity ghalat ZIP par status 1 deta hai.
+- missing_archives(index_path): index ke ghair maujood archive records de;
+  corrupt magar maujood ZIP missing nahin. Symlink paths purani policy se mana hain.
+
+Restore trusted local ZIP ke liye hai; untrusted compressed data ke liye resource
+sandbox ya decompression quota nahin. Existing files overwrite nahin hotin.
+Selftests mein restore, integrity, missing aur tamam v1 regression cases shamil hain.
