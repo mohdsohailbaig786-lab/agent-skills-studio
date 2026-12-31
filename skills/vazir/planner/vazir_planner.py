@@ -960,9 +960,74 @@ def _schedule_analysis_selftest():
     print("PLANNER schedule_analysis selftest PASS")
 
 
+def dependency_impact(value, task_ids):
+    """Report downstream change/retest scope for selected plan_steps IDs.
+
+    Shortest dependency-edge distances, in plan order; roots have distance 0.
+    Includes done tasks deliberately: a changed prerequisite may need retesting.
+    Other ancestors and independent tasks are not impacted. This is advisory,
+    not execution, automatic reopening, or a duration/delay prediction.
+    Empty selection is valid; unknown/duplicate IDs raise ValueError.
+    """
+    rows = _step_plan(value)['tasks']
+    if not isinstance(task_ids, (list, tuple)) or any(
+            not isinstance(key, str) or not key.strip() for key in task_ids):
+        raise ValueError('task_ids must be a list or tuple of nonempty IDs')
+    roots = [key.strip() for key in task_ids]
+    known = {row['id'] for row in rows}
+    if len(set(roots)) != len(roots) or not set(roots) <= known:
+        raise ValueError('duplicate or unknown task ID')
+    distances = dict.fromkeys(roots, 0)
+    for row in rows:
+        key = row['id']
+        if key in distances:
+            continue
+        upstream = [distances[dep] for dep in row['depends_on'] if dep in distances]
+        if upstream:
+            distances[key] = 1 + min(upstream)
+    return {'roots': [row['id'] for row in rows if row['id'] in roots],
+            'affected': [{'id': row['id'], 'distance': distances[row['id']]}
+                         for row in rows if row['id'] in distances and row['id'] not in roots],
+            'affected_work_minutes': sum(row['estimated_minutes'] for row in rows
+                                        if row['id'] in distances and row['id'] not in roots)}
+
+
+def _dependency_impact_selftest():
+    p = plan_steps('Retest', [
+        {'id': 'a', 'title': 'A', 'estimated_minutes': 2},
+        {'id': 'b', 'title': 'B', 'estimated_minutes': 3, 'depends_on': ['a']},
+        {'id': 'c', 'title': 'C', 'estimated_minutes': 4, 'depends_on': ['b', 'a']},
+        {'id': 'x', 'title': 'Independent', 'estimated_minutes': 9}])
+    before = deepcopy(p)
+    report = dependency_impact(p, [' a '])
+    assert report == {'roots': ['a'], 'affected': [
+        {'id': 'b', 'distance': 1}, {'id': 'c', 'distance': 1}], 'affected_work_minutes': 7}
+    assert dependency_impact(p, ['b'])['affected'] == [{'id': 'c', 'distance': 1}]
+    assert dependency_impact(p, ['a', 'c'])['affected'] == [{'id': 'b', 'distance': 1}]
+    assert dependency_impact(mark_step(p, 'b'), ['a']) == report
+    assert dependency_impact(p, []) == {'roots': [], 'affected': [], 'affected_work_minutes': 0}
+    report['affected'][0]['id'] = 'changed'
+    assert p == before
+    for bad in (None, 'a', [True], ['missing'], ['a', ' a '], ['']):
+        try:
+            dependency_impact(p, bad)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('invalid impact selection accepted')
+    try:
+        dependency_impact({}, [])
+    except ValueError:
+        pass
+    else:
+        raise AssertionError('invalid plan accepted')
+    print('PLANNER dependency_impact selftest PASS')
+
+
 def selftest():
     """Run the offline planner tests and fail if any assertion fails."""
     _schedule_analysis_selftest()
+    _dependency_impact_selftest()
 
     class PlannerTests(unittest.TestCase):
         def test_v22_tags(self):
