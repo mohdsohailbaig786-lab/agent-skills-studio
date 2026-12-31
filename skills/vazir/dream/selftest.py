@@ -279,6 +279,45 @@ class DreamTests(unittest.TestCase):
         self.assertFalse(self.log.exists())
 
 
+    def test_v5_review_gaps(self):
+        """Inclusive leap-day gaps reuse the calendar; filtered dates break gaps."""
+        self.log.write_text(
+            '## 2024-02-28 | Raat ka khulasa\nYaadein: 1; kaam: 0.\nTags: ["work"]\n\n'
+            '## 2024-03-02 | Raat ka khulasa\nYaadein: 1; kaam: 0.\nTags: ["home"]\n\n', encoding="utf-8")
+        before = self.log.read_bytes()
+        result = dream.review_gaps("2024-02-27", "2024-03-03", "work")
+        self.assertEqual(result["gaps"], [
+            {"start": "2024-02-27", "end": "2024-02-27", "days": 1},
+            {"start": "2024-02-29", "end": "2024-03-01", "days": 2},
+            {"start": "2024-03-03", "end": "2024-03-03", "days": 1}])
+        self.assertEqual((result["saved_days"], result["filtered_days"],
+                          result["missing_days"], result["longest_gap"]), (1, 1, 4, 2))
+        self.assertEqual(dream.review_gaps("2024-02-28", "2024-02-28")["gaps"], [])
+        self.assertEqual(dream.review_gaps("2024-03-02", "2024-03-02", "work")["longest_gap"], 0)
+        self.assertEqual(self.log.read_bytes(), before)
+        for start, end in (("bad", "2024-01-01"), ("2024-01-02", "2024-01-01"),
+                           ("2024-01-01", "2025-01-01")):
+            with self.assertRaises(ValueError):
+                dream.review_gaps(start, end)
+        self.log.unlink()
+        empty = dream.review_gaps("2024-01-01", "2024-12-31")
+        self.assertEqual(empty["longest_gap"], 366)
+        self.assertEqual(len(empty["gaps"]), 1)
+        self.assertFalse(self.log.exists())
+
+    def test_v5_gaps_cli(self):
+        result = subprocess.run([sys.executable, str(Path(dream.__file__)),
+                                 "--review-start", "2024-02-28", "--review-end", "2024-03-01",
+                                 "--review-gaps"], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["longest_gap"], 3)
+        self.assertFalse(self.log.exists())
+        invalid = subprocess.run([sys.executable, str(Path(dream.__file__)), "--review-gaps"],
+                                 capture_output=True, text=True)
+        self.assertNotEqual(invalid.returncode, 0)
+        self.assertFalse(self.log.exists())
+
+
 def selftest():
     """Tamam DREAM imtehan chala kar sach ya jhoot de."""
     return unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromTestCase(DreamTests)).wasSuccessful()
