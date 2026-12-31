@@ -1,4 +1,9 @@
-"""v21: plan_steps(goal, tasks=None) se labeled qadam ka naqsha banao.
+"""v22: tags, pending/done aur JSON round-trip ab dastiyab hain.
+
+mark_step(plan, id, status), step_progress(plan), export_json(plan) aur
+load_json(text) labeled plans ke liye hain; purani queue joon ki toon hai.
+
+v21: plan_steps(goal, tasks=None) se labeled qadam ka naqsha banao.
 
 Har qadam mein priority high/medium/low, depends_on IDs aur estimated_minutes
 milte hain. Waqt na diya ho to estimate() ka andaza hai; purane plan() aur
@@ -52,6 +57,7 @@ from threading import RLock
 from functools import wraps
 from pathlib import Path
 import heapq
+import json
 import re
 import unittest
 from datetime import date, timedelta
@@ -257,13 +263,92 @@ def plan_steps(goal, tasks=None):
             prepared.append(row)
             key = row.get("id")
             if isinstance(key, str):
-                metadata[key.strip()] = (label, minutes)
+                metadata[key.strip()] = (label, minutes, *_step_state(row))
     result = plan(goal, prepared)
     for row in result["tasks"]:
-        label, minutes = metadata.get(row["id"], ("medium", None))
+        label, minutes, tags, status = metadata.get(row["id"], ("medium", None, [], "pending"))
+        row["tags"] = tags
+        row["status"] = status
         row["priority"] = label
         row["estimated_minutes"] = estimate(row["title"]) if minutes is None else minutes
     return result
+
+
+def _step_state(task):
+    """Tags saaf aur yakta karo; halat sirf pending ya done rakho."""
+    tags = task.get("tags", [])
+    if not isinstance(tags, (list, tuple)) or any(
+        not isinstance(tag, str) or not tag.strip() for tag in tags
+    ):
+        raise ValueError("tags must be a list of nonempty text")
+    status = task.get("status", "pending")
+    if not isinstance(status, str) or status not in ("pending", "done"):
+        raise ValueError("status must be pending or done")
+    return list(dict.fromkeys(tag.strip() for tag in tags)), status
+
+
+def _step_plan(value):
+    """Labeled plan ki jaanch karo aur alag naqal do; input na badlo."""
+    if not isinstance(value, dict) or not {"goal", "tasks", "questions"} <= value.keys():
+        raise ValueError("plan needs goal, tasks and questions")
+    if not isinstance(value["tasks"], list):
+        raise ValueError("tasks must be a list")
+    questions = value["questions"]
+    if not isinstance(questions, list) or any(not isinstance(q, str) for q in questions):
+        raise ValueError("questions must be a list of text")
+    result = plan_steps(value["goal"], value["tasks"])
+    result["questions"] = list(questions)
+    return result
+
+
+def mark_step(value, step_id, status="done"):
+    """Qadam pending ya done karo aur naya plan do; queue na chalao.
+
+    Yeh sirf tracking hai: dependency ki tarteeb aur execution nahin badalti.
+    Wapas pending karna bhi jaiz hai. Ghalat ID ya halat par ValueError hai.
+    """
+    result = _step_plan(value)
+    if not isinstance(step_id, str) or not step_id.strip():
+        raise ValueError("step_id must be nonempty text")
+    _, status = _step_state({"status": status})
+    for task in result["tasks"]:
+        if task["id"] == step_id.strip():
+            task["status"] = status
+            return result
+    raise ValueError("unknown step_id")
+
+
+def step_progress(value):
+    """Done aur pending gino; khali plan ka percent sifar rakho."""
+    rows = _step_plan(value)["tasks"]
+    done = sum(row["status"] == "done" for row in rows)
+    return {"done": done, "pending": len(rows) - done, "total": len(rows),
+            "percent": round(100.0 * done / len(rows), 2) if rows else 0.0}
+
+
+def export_json(value):
+    """Jaanch shuda labeled plan ko JSON matn mein do; file na likho."""
+    return json.dumps(_step_plan(value), ensure_ascii=False, indent=2, allow_nan=False)
+
+
+def load_json(text):
+    """JSON matn se labeled plan lao; kharab graph ya halat qabool na karo."""
+    if not isinstance(text, str):
+        raise ValueError("JSON must be text")
+    def pairs(items):
+        result = {}
+        for key, value in items:
+            if key in result:
+                raise ValueError("duplicate JSON key")
+            result[key] = value
+        return result
+    def invalid(value):
+        raise ValueError("invalid JSON constant")
+    try:
+        value = json.loads(text, object_pairs_hook=pairs, parse_constant=invalid)
+    except (ValueError, RecursionError) as exc:
+        raise ValueError("invalid plan JSON") from exc
+    return _step_plan(value)
 
 
 def plan(goal, tasks=None):
@@ -811,6 +896,62 @@ def spawn_subagents(task, count, *, worker, enabled=False, max_workers=4):
 def selftest():
     """Run the offline planner tests and fail if any assertion fails."""
     class PlannerTests(unittest.TestCase):
+        def test_v22_tags(self):
+            """Tags trim aur deduplicate hon; caller ki list mehfooz rahe."""
+            tasks = [{"id": "a", "title": "A", "tags": [" urgent ", "study", "urgent"]}]
+            before = deepcopy(tasks)
+            result = plan_steps("G", tasks)
+            self.assertEqual(result["tasks"][0]["tags"], ["urgent", "study"])
+            result["tasks"][0]["tags"].append("new")
+            self.assertEqual(tasks, before)
+            for bad in ("urgent", None, [""], [1], [False]):
+                with self.subTest(bad=bad), self.assertRaises(ValueError):
+                    plan_steps("G", [{"id": "a", "title": "A", "tags": bad}])
+
+        def test_v22_progress(self):
+            """Done, pending aur dobara pending ka hisab durust ho."""
+            old = plan_steps("Draft; Review")
+            changed = mark_step(old, "step-1")
+            self.assertEqual(step_progress(changed),
+                             {"done": 1, "pending": 1, "total": 2, "percent": 50.0})
+            self.assertEqual(old["tasks"][0]["status"], "pending")
+            self.assertEqual(mark_step(changed, "step-1", "pending"), old)
+            self.assertEqual(step_progress(plan_steps("G", []))["percent"], 0.0)
+            for key, status in (("missing", "done"), ("step-1", "running"), ("step-1", None)):
+                with self.assertRaises(ValueError):
+                    mark_step(old, key, status)
+            self.assertEqual(old, plan_steps("Draft; Review"))
+
+        def test_v22_json(self):
+            """JSON chakkar tags, waqt, dependencies aur halat mehfooz rakhe."""
+            value = plan_steps("G", [
+                {"id": "a", "title": "Parhai", "tags": ["study"], "estimated_minutes": 7},
+                {"id": "b", "title": "Doosra", "depends_on": ["a"],
+                 "priority": "high", "due_date": "2027-01-01"}])
+            value = mark_step(value, "a")
+            self.assertEqual(load_json(export_json(value)), value)
+            self.assertEqual(load_json(export_json(plan_steps("G", []))), plan_steps("G", []))
+            for bad in (None, "{", "[]", '{"goal":"G","goal":"H"}',
+                        '{"goal":"G","tasks":[],"questions":NaN}'):
+                with self.subTest(bad=bad), self.assertRaises(ValueError):
+                    load_json(bad)
+            for field, bad in (("status", "running"), ("tags", "study"),
+                               ("depends_on", ["missing"]), ("estimated_minutes", 0)):
+                broken = deepcopy(value)
+                broken["tasks"][0][field] = bad
+                with self.assertRaises(ValueError):
+                    load_json(json.dumps(broken))
+
+        def test_v22_old_case(self):
+            """Numeric plan aur purane handoff ab bhi bilkul waise hon."""
+            old = plan("Draft; Review")
+            queue = PlannerQueue("Draft; Review")
+            self.assertEqual(queue.assign(), old["tasks"][0])
+            self.assertEqual(queue.complete("step-1"), old["tasks"][1])
+            self.assertIsNone(queue.complete("step-2"))
+            self.assertNotIn("tags", old["tasks"][0])
+            self.assertNotIn("status", old["tasks"][0])
+
         def test_v21_priority(self):
             """Tayyar qadam high se low tak aur barabar qadam asal tarteeb mein hon."""
             tasks = [{"id": "l", "title": "Low", "priority": "low"},
