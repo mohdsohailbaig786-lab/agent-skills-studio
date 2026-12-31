@@ -118,3 +118,20 @@ python skills/vazir/khazana/vazir_khazana.py --index /tmp/khazana.json duplicate
 - Purane be-hash records list/find/restore/integrity/missing mein waise hi chalte hain; koi khamosh migration nahin. Verify unhein checksum unavailable (legacy index) ke saath fail karta hai, duplicates unhein skip karta hai. Nayi archive creation purane records ko preserve karti hai. Baseline chahiye to naya destination archive banayein.
 - SHA-256 accidental tabdeeli ka pata deta hai; signed/authenticated manifest nahin. Agar ZIP aur index dono badal diye jayein to authenticity ki guarantee nahin. Index ko trusted/private rakhein.
 - Selftests mein checksum (khali/nonempty), valid-CRC tampering, deleted source, verify CLI/status, missing/corrupt ZIP, member set, duplicate content/renamed file, distinct content, malformed hashes aur legacy compatibility shamil hain. Purane tamam regression cases barqarar hain.
+
+## v4: backup, rebuild aur storage stats
+
+Purane commands, version 1 index schema aur v3 selftests salamat hain.
+
+```sh
+python skills/vazir/khazana/vazir_khazana.py --index /tmp/khazana.json backup /tmp/notes.zip /tmp/notes-copy.zip
+python skills/vazir/khazana/vazir_khazana.py --index /tmp/khazana.json rebuild
+python skills/vazir/khazana/vazir_khazana.py --index /tmp/khazana.json stats
+```
+
+- `backup(archive_path, destination, index_path)`: indexed aur verified ZIP ki byte-for-byte copy naye .zip naam se banaye. Copy ka record bhi index mein aaye; source paths aur members wahi rahein. Existing/indexed destination overwrite nahin hota. Index write fail ho to apni nayi copy hata de. Legacy be-hash index ko pehle rebuild karein.
+- `rebuild(index_path)` (CLI alias `index-rebuild`): tamam indexed ZIP members ke SHA-256 aur uncompressed sizes dobara calculate kare. Original source files ki zaroorat nahin. Membership badli, ZIP missing/corrupt ho ya read fail ho to poora purana index salamat rahe; sab sahi hon to aik atomic index write ho. Missing index par khaali result aur koi file nahin banti. Disk par ghair-indexed ZIP dhoondhna is command ka kaam nahin.
+- Rebuild jaan-boojh kar maujooda ZIP bytes ko naya baseline maanta hai; isay tampering ka saboot mitane ke liye ghair-iradi taur par na chalayein. Pehle verify ka natija dekh lein.
+- `stats(index_path)`: `archives` indexed archives, `files` indexed file copies, `total_size` uncompressed indexed bytes, `archive_bytes` maujood ZIP files ke actual disk bytes, aur `missing_archives` de. Backup ki file copies dobara count hoti hain; deduplication nahin hoti. Missing ZIP ke historical members total mein rehte hain, disk bytes mein nahin. Yeh read-only command hai.
+
+Naye Roman Urdu selftests backup roundtrip/no-overwrite/rollback, legacy aur changed-content rebuild/failed rebuild preservation, empty/missing storage stats, naye CLI commands aur purana behavior jaanchte hain. Tamam pehle ke cases bhi suite mein hain. Sirf KHAZANA folder badla; DREAM aur workflow ko nahin chhera.
