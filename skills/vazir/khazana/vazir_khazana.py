@@ -1,4 +1,4 @@
-"""KHAZANA v8: files ke ZIP aur un ka mustaqil JSON index sambhale.
+"""KHAZANA v9: files ke ZIP aur un ka mustaqil JSON index sambhale.
 
 Misal: python vazir_khazana.py --index /tmp/index.json archive /tmp/a.zip a.txt
 List: python vazir_khazana.py --index /tmp/index.json list
@@ -550,13 +550,103 @@ def _plan_selftest():
         unittest.defaultTestLoader.loadTestsFromTestCase(PlanTests)).wasSuccessful()
 
 
+
+def source_versions(source, index_path="khazana_index.json"):
+    """Historical content variants for one exact source; no disk verification.
+
+    CLI: --index INDEX versions SOURCE. Groups known (sha256, size) pairs,
+    including missing archive paths. Legacy rows stay explicitly unknown.
+    Insertion order is NOT a timestamp; no latest-version claim is made.
+    """
+    source = str(_path(source))
+    groups, unknown = {}, []
+    for item in find_file(source, index_path):
+        location = {"archive": item["archive"], "member": item["member"]}
+        if "sha256" not in item:
+            unknown.append({**location, "size": item["size"]})
+        else:
+            key = (item["sha256"], item["size"])
+            groups.setdefault(key, []).append(location)
+    variants = [{"sha256": digest, "size": size,
+                 "locations": sorted(locations, key=lambda x: (x["archive"], x["member"]))}
+                for (digest, size), locations in sorted(groups.items())]
+    return {"source": source, "variants": variants,
+            "known_variants": len(variants),
+            "unknown_locations": sorted(unknown, key=lambda x: (x["archive"], x["member"])),
+            "has_known_divergence": len(variants) > 1,
+            "content_verified": False, "historical_only": True}
+
+
+def _versions_selftest():
+    """Mixed/legacy inventories, deterministic grouping, CLI and no writes."""
+    import unittest
+    import subprocess
+
+    class VersionsTests(unittest.TestCase):
+        def test_history(self):
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                index, source = root / "index.json", root / "deleted.txt"
+                rows = []
+                for name, digest, size in (("b", "a" * 64, 2), ("a", "a" * 64, 2),
+                                           ("c", "b" * 64, 2), ("d", None, 2),
+                                           ("e", "a" * 64, 3)):
+                    item = {"source": str(source), "member": name, "size": size}
+                    if digest is not None:
+                        item["sha256"] = digest
+                    rows.append({"archive": str(root / (name + ".zip")), "files": [item]})
+                index.write_text(json.dumps({"version": 1, "archives": rows}))
+                before = index.read_bytes()
+                result = source_versions(source, index)
+                self.assertEqual(result["known_variants"], 3)
+                self.assertTrue(result["has_known_divergence"])
+                self.assertFalse(result["content_verified"])
+                self.assertEqual([Path(x["archive"]).name for x in result["variants"][0]["locations"]],
+                                 ["a.zip", "b.zip"])
+                self.assertEqual(len(result["unknown_locations"]), 1)
+                rows.reverse()
+                index.write_text(json.dumps({"version": 1, "archives": rows}))
+                self.assertEqual(source_versions(source, index), result)
+                index.write_bytes(before)
+                cli = subprocess.run([sys.executable, __file__, "--index", str(index),
+                                      "versions", str(source)], capture_output=True, text=True)
+                self.assertEqual(cli.returncode, 0, cli.stderr)
+                self.assertEqual(json.loads(cli.stdout), result)
+                self.assertEqual(index.read_bytes(), before)
+                self.assertFalse(source.exists())
+                self.assertEqual(source_versions(root / "unknown", index)["known_variants"], 0)
+
+        def test_empty_invalid_and_legacy(self):
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                index, source = root / "absent.json", root / "source"
+                self.assertEqual(source_versions(source, index)["unknown_locations"], [])
+                self.assertFalse(index.exists())
+                for bad in (True, "", None):
+                    with self.assertRaises(ValueError):
+                        source_versions(bad, index)
+                index.write_text(json.dumps({"version": 1, "archives": [
+                    {"archive": str(root / "a.zip"), "files": [
+                        {"source": str(source), "member": "x", "size": 0}]}]}))
+                result = source_versions(source, index)
+                self.assertFalse(result["has_known_divergence"])
+                self.assertEqual(result["known_variants"], 0)
+                self.assertEqual(len(result["unknown_locations"]), 1)
+                index.write_text("broken")
+                with self.assertRaises(ValueError):
+                    source_versions(source, index)
+                self.assertEqual(index.read_text(), "broken")
+
+    return unittest.TextTestRunner(verbosity=2).run(
+        unittest.defaultTestLoader.loadTestsFromTestCase(VersionsTests)).wasSuccessful()
+
 def selftest():
     """Alag selftest file ke offline imtehan chala kar natija de."""
     spec = importlib.util.spec_from_file_location(
         "_khazana_selftest", Path(__file__).with_name("selftest.py"))
     tests = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(tests)
-    return tests.selftest() and _outage_selftest() and _plan_selftest()
+    return tests.selftest() and _outage_selftest() and _plan_selftest() and _versions_selftest()
 
 
 def main(argv=None):
@@ -581,6 +671,8 @@ def main(argv=None):
     hashes = commands.add_parser("verify")
     hashes.add_argument("archive")
     commands.add_parser("duplicates")
+    versions = commands.add_parser("versions")
+    versions.add_argument("source")
     copy = commands.add_parser("backup")
     copy.add_argument("archive")
     copy.add_argument("destination")
@@ -600,7 +692,9 @@ def main(argv=None):
     if args.test:
         return 0 if selftest() else 1
     try:
-        if args.command == "plan":
+        if args.command == "versions":
+            result = source_versions(args.source, args.index)
+        elif args.command == "plan":
             result = recovery_plan(args.sources, args.index)
         elif args.command == "outage":
             result = directory_outage(args.directory, args.index, args.min_copies)
