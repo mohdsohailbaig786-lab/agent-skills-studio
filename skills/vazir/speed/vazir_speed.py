@@ -1,4 +1,5 @@
 """SPEED v1 - raftaar: sirf stdlib se offline waqt aur sust hisson ki jaanch.
+Naya advisory API: compare_runs(baseline, current): explicit missing/failed/recovered and tolerance-based timing changes.
 
 Istemaal: time_it(lambda: sum(range(100))) -> result aur seconds ka dict.
 slow() aakhri call ke hisson ko self_seconds ke mutabiq tarteeb deta hai.
@@ -116,10 +117,104 @@ def benchmark(modules=None, *, root=None, timeout=45):
     return rows
 
 
+def compare_runs(baseline, current, *, relative_tolerance=0.10, absolute_tolerance=0.0):
+    """Compare benchmark() rows without executing tests or timing work.
+
+    A regression/improvement must exceed BOTH tolerances (strict boundary).
+    Ratio is current/baseline; zero baseline has ratio None. Non-PASS rows
+    are never treated as fast results. Missing/added/recovered are explicit.
+    Reports are sorted by module; inputs and the last profile stay untouched.
+    Same-machine repeated measurements are advised; this is not statistics.
+    """
+    for value in (relative_tolerance, absolute_tolerance):
+        if (isinstance(value, bool) or not isinstance(value, (int, float))
+                or not math.isfinite(value) or value < 0):
+            raise ValueError('tolerances must be finite nonnegative numbers')
+
+    def index(rows):
+        if not isinstance(rows, (list, tuple)):
+            raise ValueError('runs must be lists of benchmark rows')
+        result = {}
+        for row in rows:
+            if not isinstance(row, dict):
+                raise ValueError('benchmark row must be a dictionary')
+            key, seconds, status = row.get('module'), row.get('seconds'), row.get('status')
+            if not isinstance(key, str) or not key.strip() or key != key.strip() or key in result:
+                raise ValueError('module names must be nonempty, unique and trimmed')
+            if not isinstance(status, str) or status not in ('PASS', 'FAIL', 'TIMEOUT', 'ERROR'):
+                raise ValueError('unknown benchmark status')
+            if (isinstance(seconds, bool) or not isinstance(seconds, (int, float))
+                    or not math.isfinite(seconds) or seconds < 0):
+                raise ValueError('seconds must be finite and nonnegative')
+            result[key] = (seconds, status)
+        return result
+
+    old, new = index(baseline), index(current)
+    reports = []
+    for key in sorted(old.keys() | new.keys()):
+        before, after = old.get(key), new.get(key)
+        delta = ratio = None
+        if after is None:
+            verdict = 'missing'
+        elif after[1] != 'PASS':
+            verdict = 'failed'
+        elif before is None:
+            verdict = 'added'
+        elif before[1] != 'PASS':
+            verdict = 'recovered'
+        else:
+            delta = after[0] - before[0]
+            ratio = after[0] / before[0] if before[0] else None
+            threshold = max(absolute_tolerance, before[0] * relative_tolerance)
+            verdict = ('regression' if delta > threshold else
+                       'improvement' if -delta > threshold else 'stable')
+        reports.append({'module': key, 'verdict': verdict,
+                        'baseline_status': before[1] if before else None,
+                        'current_status': after[1] if after else None,
+                        'delta_seconds': delta, 'ratio': ratio})
+    return reports
+
+
+def _compare_runs_selftest():
+    from copy import deepcopy
+    def row(name, seconds, status='PASS'):
+        return {'module': name, 'seconds': seconds, 'status': status}
+    old = [row('slow', 100), row('fast', 100), row('edge', 100), row('gone', 1),
+           row('bad', 1), row('recover', 1, 'FAIL'), row('zero', 0)]
+    new = [row('slow', 130), row('fast', 50), row('edge', 125), row('added', 2),
+           row('bad', 0, 'TIMEOUT'), row('recover', 2), row('zero', 1)]
+    snapshot = deepcopy((old, new, _last))
+    result = {r['module']: r for r in compare_runs(old, new, relative_tolerance=0.25)}
+    assert {k: r['verdict'] for k, r in result.items()} == {
+        'slow': 'regression', 'fast': 'improvement', 'edge': 'stable', 'gone': 'missing',
+        'added': 'added', 'bad': 'failed', 'recover': 'recovered', 'zero': 'regression'}
+    assert result['slow']['ratio'] == 1.3 and result['zero']['ratio'] is None
+    assert result['bad']['delta_seconds'] is None
+    assert (old, new, _last) == snapshot and compare_runs([], []) == []
+    assert compare_runs([row('a', 0)], [row('a', 1)], absolute_tolerance=1)[0]['verdict'] == 'stable'
+    for bad in ([row('a', -1)], [row('a', float('nan'))], [row('a', True)],
+                [row('a', 1, 'UNKNOWN')], [row('a', 1), row('a', 2)], [{}], 'rows'):
+        try:
+            compare_runs(bad, [])
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('invalid benchmark accepted')
+    for bad in (True, -1, float('inf'), '1'):
+        try:
+            compare_runs([], [], relative_tolerance=bad)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('invalid tolerance accepted')
+    print('SPEED compare_runs selftest PASS')
+
+
 def selftest():
     """Alag selftest file se offline normal, adhure aur nakaam cases jaancho."""
     from selftest_speed import selftest as check_speed
     check_speed()
+    _compare_runs_selftest()
 
 
 def main():
