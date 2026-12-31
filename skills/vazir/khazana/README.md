@@ -135,3 +135,26 @@ python skills/vazir/khazana/vazir_khazana.py --index /tmp/khazana.json stats
 - `stats(index_path)`: `archives` indexed archives, `files` indexed file copies, `total_size` uncompressed indexed bytes, `archive_bytes` maujood ZIP files ke actual disk bytes, aur `missing_archives` de. Backup ki file copies dobara count hoti hain; deduplication nahin hoti. Missing ZIP ke historical members total mein rehte hain, disk bytes mein nahin. Yeh read-only command hai.
 
 Naye Roman Urdu selftests backup roundtrip/no-overwrite/rollback, legacy aur changed-content rebuild/failed rebuild preservation, empty/missing storage stats, naye CLI commands aur purana behavior jaanchte hain. Tamam pehle ke cases bhi suite mein hain. Sirf KHAZANA folder badla; DREAM aur workflow ko nahin chhera.
+
+
+## v5: source redundancy coverage (read-only)
+
+API: source_coverage(index_path="khazana_index.json", min_copies=2).
+CLI: python skills/vazir/khazana/vazir_khazana.py --index /tmp/index.json coverage --min-copies 2
+
+Har exact indexed source path ke distinct maujood archive paths, missing paths,
+copies aur shortfall milte hain; report source path par sorted hai. Threshold
+positive integer hai (bool mana). Empty/missing index empty report deta hai,
+koi file nahin banata. Legacy be-hash rows bhi shamil hain.
+
+Yeh duplicates() ka badal nahin: woh hash ke mutabiq content group karta hai;
+coverage source-path redundancy ka planning view hai. Source ko nahin kholta,
+ZIP bytes verify nahin karta aur index nahin badalta. Corrupt magar maujood
+regular ZIP bhi path count mein aati hai. content_verified hamesha false hai;
+bytes ke liye maujooda verify command alag chalayein. Do paths aik hi device
+par ho sakte hain; yeh independent backups ya latest content ki guarantee nahin.
+Sirf indexed sources scope mein hain; disk scan ya automatic backup nahin.
+
+Naye selftests do copies, missing copy, deleted source, empty/corrupt index,
+invalid thresholds, CLI aur byte-identical index preservation jaanchte hain.
+Purane v1-v4 tests barqarar; dono Python entry points --test se chalte hain.
