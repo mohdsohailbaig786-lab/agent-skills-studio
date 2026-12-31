@@ -1,4 +1,4 @@
-"""DREAM v2: raat ka offline khulasa; sirf apna log likhta hai.
+"""DREAM v3: raat ka offline khulasa; sirf apna log likhta hai.
 
 
 VAZIR_DREAM_MEMORY se Memory JSON snapshot ka rasta dein; default
@@ -151,12 +151,98 @@ def recall_summary(tareekh):
     return ""
 
 
-def summarize_day(tareekh):
+def _tags(tags):
+    """Tags saaf, chhote aur baghair dohrayi ke rakhe."""
+    if tags is None:
+        return []
+    if isinstance(tags, str):
+        tags = [tags]
+    if not isinstance(tags, (list, tuple)):
+        raise ValueError("tags list ya matn hon")
+    result = []
+    for tag in tags:
+        if not isinstance(tag, str):
+            raise ValueError("har tag matn ho")
+        tag = " ".join(tag.split()).casefold()
+        if not tag or len(tag) > 80:
+            raise ValueError("tag aik se assi harf ho")
+        if tag not in result:
+            result.append(tag)
+    if len(result) > 20:
+        raise ValueError("bees se zyada tags nahin")
+    return result
+
+
+def _dreams():
+    """Log ke asal khulase parhe; sabaq aur aik din ki purani naqal chhore."""
+    path = Path(os.environ.get("VAZIR_DREAM_LOG", str(Path(__file__).with_name("dream_log.md")))).expanduser()
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return []
+    found = {}
+    for section in re.split(r"(?m)(?=^## )", text):
+        lines = section.rstrip().splitlines()
+        if not lines:
+            continue
+        match = re.fullmatch(r"## ([0-9]{4}-[0-9]{2}-[0-9]{2}) \| Raat ka khulasa", lines[0])
+        if not match:
+            continue
+        try:
+            day = _day(match.group(1))
+        except ValueError:
+            continue
+        tags = []
+        if len(lines) > 2 and lines[2].startswith("Tags: "):
+            try:
+                tags = _tags(json.loads(lines[2][6:]))
+            except (ValueError, TypeError):
+                pass
+        found[day] = {"date": day, "tags": tags, "summary": section.rstrip()}
+    return [found[day] for day in sorted(found)]
+
+
+def search_dreams(keyword="", tag=None):
+    """Keyword ya poore tag se case-baghair talash kare; dono hon to dono milein."""
+    if not isinstance(keyword, str):
+        raise ValueError("keyword matn ho")
+    wanted = _tags(tag) if tag is not None else []
+    needle = " ".join(keyword.split()).casefold()
+    return [item for item in _dreams()
+            if all(value in item["tags"] for value in wanted)
+            and needle in item["summary"].casefold()]
+
+
+def recurring_dreams(min_count=2):
+    """Do ya zyada mukhtalif din ka aik jaisa khwab dhoonde; andaza na lagaye."""
+    if type(min_count) is not int or min_count < 2:
+        raise ValueError("min_count kam az kam do ho")
+    groups = {}
+    for item in _dreams():
+        for line in item["summary"].splitlines():
+            match = re.match(r"^- [^/]+/[^:]+: (.+)$", line)
+            if not match:
+                continue
+            content = match.group(1)
+            normalized = " ".join(re.findall(r"\w+", content.casefold()))
+            if not normalized:
+                continue
+            group = groups.setdefault(normalized, {"dream": content, "dates": set()})
+            group["dates"].add(item["date"])
+    return [{"dream": group["dream"], "dates": sorted(group["dates"]),
+             "count": len(group["dates"])} for _, group in sorted(groups.items())
+            if len(group["dates"]) >= min_count]
+
+
+def summarize_day(tareekh, tags=None):
     """Us UTC din ki yaadon aur kaamon ka chhota khulasa log mein de."""
+    labels = _tags(tags)
     day = _day(tareekh)
     rows = sorted(_records(day), key=lambda row: (-_importance(row), -row[3], row[0], row[1]))
     tasks = sum(row[0] == "tasks" for row in rows)
     lines = [f"## {day} | Raat ka khulasa", f"Yaadein: {len(rows) - tasks}; kaam: {tasks}."]
+    if labels:
+        lines.append("Tags: " + json.dumps(labels, ensure_ascii=False))
     for category, key, value, _ in rows[:5]:
         lines.append(f"- {_text(category, 30)}/{_text(key, 50)}: {_step_summary(value)}")
     if not rows:
