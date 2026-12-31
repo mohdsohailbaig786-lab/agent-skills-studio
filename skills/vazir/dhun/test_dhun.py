@@ -1,4 +1,4 @@
-"""DHUN v3 ke offline imtehan; python test_dhun.py --test chalayein.
+"""DHUN v4 ke offline imtehan; python test_dhun.py --test chalayein.
 
 Temporary WAV files khud saaf hoti hain; network aur bahari package nahin.
 Normal, kinare aur na-mukammal input sab jaanche jate hain.
@@ -9,7 +9,7 @@ import struct
 import tempfile
 import wave
 
-from vazir_dhun import RATE, frequency, melody_wav, plan
+from vazir_dhun import RATE, frequency, melody_wav, plan, export_sections
 
 
 def reject(call, kind=ValueError):
@@ -23,6 +23,7 @@ def reject(call, kind=ValueError):
 
 def selftest():
     """Sur, tempo, WAV, waqfa aur file hifazat jaanchein."""
+    test_v4()
     test_v3()
     assert frequency('C#') == frequency('Db4')
     assert frequency('Bb') == frequency('A#4')
@@ -168,6 +169,71 @@ def test_v3():
         reject(lambda: melody_wav('A', badpath, stereo='yes'))
         reject(lambda: melody_wav('A x0', badpath, sections=sections))
         assert not badpath.exists()
+
+
+def test_v4():
+    """BPM, dono fades, alag section WAV aur purane bytes jaanchein."""
+    import subprocess
+    import sys
+    for bpm in (30, 60, 120, 137.5, 300):
+        assert sum(n for _, n in plan('C:half D:eighth', bpm)) == math.floor(2.5 * RATE * 60 / bpm + .5)
+    with tempfile.TemporaryDirectory() as folder:
+        root = Path(folder)
+        def render(name, **options):
+            """Do suron ke PCM samples lein."""
+            path = root / (name + '.wav')
+            info = melody_wav('A A', path, **options)
+            with wave.open(str(path), 'rb') as wav:
+                raw = wav.readframes(wav.getnframes())
+            return info, [s[0] for s in struct.iter_unpack('<h', raw)]
+        legacy, plain = render('plain')
+        assert render('zero', fade_in=0, fade_out=0)[1] == plain
+        for scope in ('note', 'song'):
+            for fi, fo in ((.2, 0), (0, .3), (.2, .3), (2, 2)):
+                info, samples = render(scope + str(fi) + str(fo), fade_in=fi, fade_out=fo, fade_scope=scope)
+                assert info == legacy and samples != plain
+                for j in range(len(samples)):
+                    i = j % 11025
+                    p = i if scope == 'note' else j
+                    size = 11025 if scope == 'note' else 22050
+                    gain = min(1.0, i / 110, (11024 - i) / 110)
+                    if fi:
+                        gain *= min(1.0, p / round(fi * RATE))
+                    if fo:
+                        gain *= min(1.0, (size - 1 - p) / round(fo * RATE))
+                    assert samples[j] == round(12000 * gain * math.sin(2 * math.pi * 440 * i / RATE))
+        badpath = root / 'bad.wav'
+        for value in (-1, 121, True, None, '1', float('nan'), float('inf')):
+            reject(lambda: melody_wav('A', badpath, fade_in=value))
+            reject(lambda: melody_wav('A', badpath, fade_out=value))
+        reject(lambda: melody_wav('A', badpath, fade_scope='bad'))
+        assert not badpath.exists()
+        sections = {'Intro': 'C:half -:eighth', 'Verse': 'E@.5+G A'}
+        options = dict(stereo=True, left=.5, right=1, fade_in=.05, fade_out=.1)
+        result = export_sections(sections, root, 90, **options)
+        assert set(result) == set(sections)
+        for name, body in sections.items():
+            expected = root / (name + '_expected.wav')
+            assert melody_wav(body, expected, 90, **options) == result[name]
+            assert expected.read_bytes() == (root / (name + '.wav')).read_bytes()
+        before = (root / 'Verse.wav').read_bytes()
+        reject(lambda: export_sections({'Fresh': 'C', 'Verse': 'D'}, root), FileExistsError)
+        assert not (root / 'Fresh.wav').exists()
+        assert (root / 'Verse.wav').read_bytes() == before
+        reject(lambda: export_sections({'Safe': 'C', '../bad': 'D'}, root))
+        reject(lambda: export_sections({'Safe': 'C', 'Bad': 'H'}, root))
+        reject(lambda: export_sections({'Safe': 'C'}, root, fade_in=-1))
+        assert not (root / 'Safe.wav').exists()
+        cli_dir = root / 'cli'
+        cli_dir.mkdir()
+        cli = subprocess.run([sys.executable, str(Path(__file__).with_name('vazir_dhun.py')),
+                              'Intro', str(root / 'cli.wav'), '--section', 'Intro=A',
+                              '--tempo', '60', '--fade-in', '.1', '--fade-out', '.2',
+                              '--fade-scope', 'note', '--export-sections', str(cli_dir)],
+                             capture_output=True, text=True)
+        assert cli.returncode == 0, cli.stderr
+        with wave.open(str(cli_dir / 'Intro.wav'), 'rb') as wav:
+            assert wav.getnframes() == RATE
 
 
 if __name__ == '__main__':
