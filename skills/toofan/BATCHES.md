@@ -449,3 +449,94 @@ individually PASS in code-complete run #823, Status Success, 1m 10s:
 https://github.com/mohdsohailbaig786-lab/agent-skills-studio/actions/runs/52988555430
 Source acd3ac8416f6a8ccc2c60586b7fa722f92c40c8c. No FAIL table rows observed.
 The final documentation-only push still requires its own post-push check.
+
+## Next-level round — edition revisions, redirect provenance and polling gaps (2026-12-31)
+
+Three explicit offline companions were added in this folder; the existing
+KHABAR/TALASH/WATCH core APIs in skills/vazir remain unchanged. No workflow or
+other member code changed. These tools process saved evidence, not live data.
+
+Duplicate review: read the three current core implementations, all nine earlier
+KHABAR/TALASH/WATCH companion implementations, Toofan inventory/batch notes and
+the studio SKILLS.md gallery. Existing parsing/cache/keyword/top features,
+search/ranking/excerpt tools, event burst/lifecycle/recreation tools are reused
+conceptually rather than copied. Generic record_diff and interval utilities do
+not provide these domain-specific uncertainty and provenance contracts. No
+matching specialized feature appeared in those reviewed sources.
+
+- [khabar_edition_delta.py](khabar_edition_delta.py): compare before/after saved
+  editions by unique exact article link. Added, removed, changed title/published
+  fields and unchanged counts; missing links retain one-based unknown positions.
+  Duplicate links in either edition are ambiguous and excluded from both sides,
+  avoiding invented revisions. Disappearance is NOT proof of retraction. No URL
+  canonicalization, date interpretation, fetch or cache mutation.
+- [talash_redirect_audit.py](talash_redirect_audit.py): audit caller-recorded
+  redirect URL sequences for hostname-change edges, HTTPS-to-HTTP downgrades and
+  exact URL revisits, preserving labels and positions. Unlike fetch_url redirect
+  enforcement this inspects saved provenance and never follows a redirect. Host
+  changes do not establish different ownership; it is not a safety verdict.
+- [watch_poll_gaps.py](watch_poll_gaps.py): per-root successful-observation cadence,
+  failed-attempt positions, duplicate successful timestamps and strictly-over-
+  threshold gaps with excess seconds. UTC sorting is stable. Failed attempts do
+  not close gaps. Unlike event burst sessions, uses explicit poll observations;
+  WATCH change history alone cannot establish polling cadence. No coverage is
+  inferred outside the first/last success and no missing event is asserted.
+
+### Commands, contracts and limits
+
+All three are stdlib-only, side-effect-free imports with run(data), selftest(),
+JSON stdin/stdout and --test. Invalid input exits 2. No network/disk writes or
+hooks. Use trusted-size JSON; input/output may contain private URLs/titles/paths
+and must not be committed. Existing selftest workflow automatically discovers
+all three .py files and invokes --test separately; no local Python run claimed.
+
+    python3 skills/toofan/khabar_edition_delta.py --test
+    python3 skills/toofan/talash_redirect_audit.py --test
+    python3 skills/toofan/watch_poll_gaps.py --test
+
+Normal usage: replace --test with stdin redirection from a saved JSON envelope.
+
+KHABAR (up to 10000 headlines per successful edition):
+
+    {"before":{"headlines":[{"link":"https://news.example/a","title":"Old"}]},"after":{"headlines":[{"link":"https://news.example/a","title":"New"}]}}
+
+Missing/null title or published is retained as null, not invented. HTTP(S)
+links without credentials required; relative/malformed link shapes fail.
+
+TALASH (up to 1000 chains, 1..100 URLs each, 8000 characters per URL):
+
+    {"chains":[{"label":"retrieval A","urls":["https://a.example/x","http://b.example/y"]}]}
+
+Chains must be explicitly recorded externally; current TALASH results do not
+implicitly contain them. Edge 1 connects URL positions 1 and 2. Exact URL spelling
+is significant for revisits; hostnames compare case-insensitively, subdomains
+remain distinct, port-only changes are not hostname changes. Whitespace/control,
+credentials, bad ports and non-HTTP(S) URLs are rejected. Not SSRF protection.
+
+WATCH (up to 10000 attempts; root <=4000 characters):
+
+    {"max_gap_seconds":5,"polls":[{"root":"/demo","timestamp":"2026-12-31T12:00:00Z","ok":true},{"root":"/demo","timestamp":"2026-12-31T12:00:09Z","ok":false},{"root":"/demo","timestamp":"2026-12-31T12:00:12Z","ok":true}]}
+
+Every attempt requires an explicit boolean ok and aware ISO timestamp. Positive
+finite gap required (boolean rejected). Equal threshold is allowed; empty input
+returns no roots, fewer than two successes has null longest gap. Unknown or
+legacy event-only histories are not silently converted to successful polls.
+
+Selftests include normal, empty and invalid input; ambiguous duplicate edition
+quarantine and exact changed fields; redirect host case/revisits/downgrades/bad
+ports; poll input reordering, UTC offsets, root isolation, duplicate times,
+failed attempts, inclusive threshold and boolean/nonfinite rejection.
+
+### Push gate
+
+Code pushes: 12f137f (KHABAR), 922bcb1 (TALASH), f76587c (WATCH).
+The complete source push is Skill selftests #847:
+https://github.com/mohdsohailbaig786-lab/agent-skills-studio/actions/runs/52994870931
+The final documentation push must also have its individual companion and
+original KHABAR/TALASH/WATCH --test rows checked in Actions before completion.
+Any unrelated module failure is to be reported separately, not edited here.
+Observed code-complete run #847: Success, 1m 1s. All three new companion
+--test rows and original KHABAR/TALASH/WATCH executable/selftest rows are
+individually PASS; no FAIL table rows observed. Source commit
+f76587c49300e48070792493475be03fe549f20d. Tests executed in GitHub Actions.
+Final documentation-only push still needs its own post-push verification.
