@@ -607,6 +607,87 @@ def _compare_selftest():
     return unittest.TextTestRunner(verbosity=2).run(
         unittest.defaultTestLoader.loadTestsFromTestCase(CompareTests)).wasSuccessful()
 
+
+def review_transitions(start, end, tag=None):
+    """Count adjacent calendar-status pairs; never infer activity or causation.
+
+    All nine saved/missing/filtered pairs are explicit, including zero counts.
+    No transitions outside the requested inclusive window are counted.
+    Summary text is never returned. Existing calendar validation is reused.
+    """
+    calendar = review_calendar(start, end, tag)
+    states = ("saved", "missing", "filtered")
+    counts = {(a, b): 0 for a in states for b in states}
+    days = calendar["days"]
+    for previous, current in zip(days, days[1:]):
+        counts[previous["status"], current["status"]] += 1
+    return {"start": start, "end": end, "tags": calendar["tags"],
+            "adjacent_pairs": len(days) - 1,
+            "transitions": [{"from": a, "to": b, "count": counts[a, b]}
+                            for a in states for b in states],
+            "saved_days": calendar["saved_days"],
+            "missing_days": calendar["missing_days"],
+            "filtered_days": calendar["filtered_days"]}
+
+
+def _transitions_selftest():
+    """Offline regression for adjacency, filter boundaries and no disclosure."""
+    import tempfile
+    import unittest
+    import subprocess
+    from unittest.mock import patch
+
+    class TransitionTests(unittest.TestCase):
+        def test_pairs_and_cli(self):
+            with tempfile.TemporaryDirectory() as tmp:
+                log = Path(tmp) / "log.md"
+                memory = Path(tmp) / "memory.json"
+                log.write_text('## 2024-02-28 | Raat ka khulasa\nprivate text\nTags: ["work"]\n\n'
+                               '## 2024-03-01 | Raat ka khulasa\nsecret text\nTags: ["home"]\n\n')
+                before = log.read_bytes()
+                with patch.dict(os.environ, {"VAZIR_DREAM_LOG": str(log),
+                                             "VAZIR_DREAM_MEMORY": str(memory)}):
+                    result = review_transitions("2024-02-28", "2024-03-02", "WORK")
+                    counts = {(r["from"], r["to"]): r["count"] for r in result["transitions"]}
+                    self.assertEqual(len(counts), 9)
+                    self.assertEqual(sum(counts.values()), 3)
+                    for pair in (("saved", "missing"), ("missing", "filtered"), ("filtered", "missing")):
+                        self.assertEqual(counts[pair], 1)
+                    self.assertEqual(result["tags"], ["work"])
+                    self.assertNotIn("private text", json.dumps(result))
+                    self.assertNotIn("secret text", json.dumps(result))
+                    cli = subprocess.run([sys.executable, __file__, "--review-start", "2024-02-28",
+                        "--review-end", "2024-03-02", "--review-tag", "WORK", "--review-transitions"],
+                        capture_output=True, text=True)
+                    self.assertEqual(cli.returncode, 0, cli.stderr)
+                    self.assertEqual(json.loads(cli.stdout), result)
+                self.assertEqual(log.read_bytes(), before)
+                self.assertFalse(memory.exists())
+
+        def test_bounds_and_conflicts(self):
+            with tempfile.TemporaryDirectory() as tmp:
+                log = Path(tmp) / "absent.md"
+                with patch.dict(os.environ, {"VAZIR_DREAM_LOG": str(log)}):
+                    single = review_transitions("2024-01-01", "2024-01-01")
+                    self.assertEqual(single["adjacent_pairs"], 0)
+                    full = review_transitions("2024-01-01", "2024-12-31")
+                    self.assertEqual(full["adjacent_pairs"], 365)
+                    self.assertEqual(sum(r["count"] for r in full["transitions"]), 365)
+                    for start, end in (("bad", "2024-01-01"), ("2024-01-02", "2024-01-01"),
+                                       ("2024-01-01", "2025-01-01")):
+                        with self.assertRaises(ValueError):
+                            review_transitions(start, end)
+                    cmd = [sys.executable, __file__, "--review-transitions"]
+                    self.assertNotEqual(subprocess.run(cmd, capture_output=True).returncode, 0)
+                    cmd += ["--review-start", "2024-01-01", "--review-end", "2024-01-01"]
+                    for flag in ("--review-gaps", "--review-weekdays", "--review-compare", "--review-tag-pairs", "--improve"):
+                        self.assertNotEqual(subprocess.run(cmd + [flag], capture_output=True).returncode, 0)
+                    self.assertFalse(log.exists())
+
+    return unittest.TextTestRunner(verbosity=2).run(
+        unittest.defaultTestLoader.loadTestsFromTestCase(TransitionTests)).wasSuccessful()
+
+
 def main(argv=None):
     """CLI ya alag selftest chalaye; import par kuch na likhe."""
     parser = argparse.ArgumentParser(description=__doc__)
@@ -618,6 +699,7 @@ def main(argv=None):
     parser.add_argument("--review-tag")
     parser.add_argument("--review-gaps", action="store_true")
     parser.add_argument("--review-weekdays", action="store_true")
+    parser.add_argument("--review-transitions", action="store_true")
     parser.add_argument("--review-compare", action="store_true")
     parser.add_argument("--review-tag-pairs", action="store_true")
     parser.add_argument("--pair-min-days", type=int)
@@ -627,13 +709,13 @@ def main(argv=None):
         spec = importlib.util.spec_from_file_location("dream_selftest", Path(__file__).with_name("selftest.py"))
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
-        return 0 if module.selftest() and _weekdays_selftest() and _pairs_selftest() and _compare_selftest() else 1
+        return 0 if module.selftest() and _weekdays_selftest() and _pairs_selftest() and _compare_selftest() and _transitions_selftest() else 1
     if args.pair_min_days is not None and not args.review_tag_pairs:
         parser.error("pair-min-days requires review-tag-pairs")
-    if args.review_start or args.review_end or args.review_tag is not None or args.review_gaps or args.review_weekdays or args.review_tag_pairs or args.review_compare:
+    if args.review_start or args.review_end or args.review_tag is not None or args.review_gaps or args.review_weekdays or args.review_tag_pairs or args.review_compare or args.review_transitions:
         if not args.review_start or not args.review_end or args.date or args.improve:
             parser.error("review requires start/end and cannot save date/improve")
-        if sum((args.review_gaps, args.review_weekdays, args.review_tag_pairs, args.review_compare)) > 1:
+        if sum((args.review_gaps, args.review_weekdays, args.review_tag_pairs, args.review_compare, args.review_transitions)) > 1:
             parser.error("choose one review report")
         if args.review_tag_pairs and args.review_tag is not None:
             parser.error("tag pairs cannot use review-tag")
@@ -643,7 +725,7 @@ def main(argv=None):
                                           1 if args.pair_min_days is None else args.pair_min_days)
                 print(json.dumps(result, ensure_ascii=False))
                 return 0
-            reader = review_compare if args.review_compare else (review_weekdays if args.review_weekdays else (review_gaps if args.review_gaps else review_calendar))
+            reader = review_transitions if args.review_transitions else review_compare if args.review_compare else (review_weekdays if args.review_weekdays else (review_gaps if args.review_gaps else review_calendar))
             print(json.dumps(reader(args.review_start, args.review_end, args.review_tag), ensure_ascii=False))
         except (ValueError, OSError) as exc:
             print("DREAM: " + str(exc), file=sys.stderr)
