@@ -12,6 +12,10 @@ Yeh gallery skills/ ki asli files aur unki usage docstrings/instructions padh ka
 
 ## Bijli — Awaaz aur audio
 
+- [voice_pickup_plan.py](skills/bijli/voice_pickup_plan.py) — Index-aligned narration tabdeeliyon se context ke saath merged recording ranges deta hai.
+- [dhun_swing_grid.py](skills/bijli/dhun_swing_grid.py) — Har beat ke unequal paired subdivisions ko explicit swing ratio par time/sample markers deta hai.
+- [kaan_confidence_audit.py](skills/bijli/kaan_confidence_audit.py) — Supplied correctness aur confidence se Brier, ECE aur reliability bins deta hai.
+
 - [audio_probe.py](skills/bijli/audio_probe.py) — PCM WAV ki muddat, codec, sample rate aur channels batata hai.
 - [autocorrelation_lags.py](skills/bijli/autocorrelation_lags.py) — Mono samples ke zero se max_lag tak raw autocorrelation nikalta hai.
 - [beat_grid.py](skills/bijli/beat_grid.py) — Constant tempo ko sample-accurate musical edit markers mein badalta hai.
