@@ -1,4 +1,4 @@
-"""Vazir PROFILES v2: har naam ki apni local yaad aur settings.
+"""Vazir PROFILES v3: har naam ki apni local yaad aur settings.
 
 switch_user(naam) profile kholta hai; current_user() naam ya None deta hai.
 get_profile() ki naqal badal kar save_profile(memory=..., settings=...) karein.
@@ -178,6 +178,103 @@ def search(query):
                       if query in (data['name'] + ' ' + json.dumps(
                           [data.get('pasand', ''), data.get('preferences', ''),
                            data['memory'], data['settings']], ensure_ascii=False)).casefold())
+
+
+def diff(left, right):
+    """Do maujood profiles ke field farq dein; pehchan name ko nazarandaaz karein.
+
+    Har farq mein path ki list, kind aur maujood before/after naqal hoti hai.
+    Dictionaries andar tak, lists aik poora field samjhi jati hain.
+    Koi file ya active user nahin badalta.
+    """
+    with _lock:
+        a = _read(profile_path(left), _name(left))
+        b = _read(profile_path(right), _name(right))
+        changes = []
+        def walk(x, y, path):
+            """Har badle hue patte tak saaf rasta banayein."""
+            if isinstance(x, dict) and isinstance(y, dict):
+                for key in sorted(x.keys() | y.keys()):
+                    if not path and key == 'name':
+                        continue
+                    here = path + [key]
+                    if key not in x:
+                        changes.append({'path': here, 'kind': 'added', 'after': copy.deepcopy(y[key])})
+                    elif key not in y:
+                        changes.append({'path': here, 'kind': 'removed', 'before': copy.deepcopy(x[key])})
+                    else:
+                        walk(x[key], y[key], here)
+            elif type(x) is not type(y) or x != y:
+                changes.append({'path': path, 'kind': 'changed',
+                                'before': copy.deepcopy(x), 'after': copy.deepcopy(y)})
+        walk(a, b, [])
+        return changes
+
+
+def merge(left, right, target, *, overwrite=False):
+    """Do profiles ko target mein jorein; active user na badlein.
+
+    Dictionaries andar tak jurti hain; takraar par right jeetta hai.
+    Top-level tags ka saaf majmua banta hai; baqi lists right ki hoti hain.
+    Maujood target sirf overwrite=True se badlega; source khud nahin badalte.
+    """
+    with _lock:
+        a = _read(profile_path(left), _name(left))
+        b = _read(profile_path(right), _name(right))
+        def combine(x, y):
+            """Dictionaries jorein aur doosri qeemat ki alag naqal lein."""
+            result = copy.deepcopy(x)
+            for key, value in y.items():
+                if key in result and isinstance(result[key], dict) and isinstance(value, dict):
+                    result[key] = combine(result[key], value)
+                else:
+                    result[key] = copy.deepcopy(value)
+            return result
+        data = combine(a, b)
+        data['name'] = _name(target)
+        if 'tags' in a or 'tags' in b:
+            data['tags'] = sorted({_name(tag) for tag in a.get('tags', []) + b.get('tags', [])})
+        return import_json(json.dumps(data, ensure_ascii=False, allow_nan=False), overwrite=overwrite)
+
+
+def export_json(naam):
+    """Profile ka mukammal JSON matn dein; file aur active user na badlein.
+
+    Yeh plain text hai; baantne se pehle zaati maloomat khud jaanchein.
+    """
+    with _lock:
+        data = _read(profile_path(naam), _name(naam))
+        return json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False) + '\n'
+
+
+def import_json(text, *, naam=None, overwrite=False):
+    """JSON matn se profile bachayein; naam dein to nayi pehchan dein.
+
+    Version 1 ka dhacha lazmi hai; izafi fields bachti hain aur tags saaf hote hain.
+    Maujood file par overwrite=True lazmi hai; ghalati par file aur active user bachain.
+    """
+    if not isinstance(text, str):
+        raise TypeError('JSON matn string hona chahiye')
+    def invalid(value):
+        """NaN aur Infinity jaise ghair JSON adad rokein."""
+        raise ValueError('ghair JSON adad: ' + value)
+    data = json.loads(text, parse_constant=invalid)
+    if (not isinstance(data, dict) or type(data.get('version')) is not int
+            or data['version'] != 1 or not isinstance(data.get('memory'), dict)
+            or not isinstance(data.get('settings'), dict)):
+        raise ValueError('profile ka dhacha ghalat hai')
+    original = _name(data.get('name'))
+    data['name'] = original if naam is None else _name(naam)
+    if 'tags' in data:
+        if not isinstance(data['tags'], type([])):
+            raise TypeError('tags list honi chahiye')
+        data['tags'] = sorted({_name(tag) for tag in data['tags']})
+    with _lock:
+        path = profile_path(data['name'])
+        if path.exists() and not overwrite:
+            raise FileExistsError('profile pehle se maujood hai')
+        _write(path, data)
+        return copy.deepcopy(data)
 
 
 def selftest():
