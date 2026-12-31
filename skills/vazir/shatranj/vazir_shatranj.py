@@ -152,6 +152,32 @@ class Chess:
         self.history.pop()
         return self
 
+    def pawn_structure(self):
+        """Return both sides' geometric pawn structure without changing state.
+
+        Doubled files have >=2 friendly pawns; isolated pawns have no friendly
+        pawn on either adjacent file. Passed pawns have no opposing pawn
+        strictly ahead on their own/adjacent files (white moves to rank 8).
+        Categories can overlap; this ignores tactics, blockers, en passant,
+        king safety and whether a passed pawn can actually promote.
+        """
+        pawns = {side: [(r, c) for r in range(8) for c in range(8)
+                        if self.board[r][c] == piece]
+                 for side, piece in (('w', 'P'), ('b', 'p'))}
+        result = {}
+        for side in ('w', 'b'):
+            own = pawns[side]
+            enemy = pawns['b' if side == 'w' else 'w']
+            counts = {c: sum(pc == c for _, pc in own) for c in range(8)}
+            result[side] = {
+                'doubled_files': ['abcdefgh'[c] for c in range(8) if counts[c] >= 2],
+                'isolated': sorted(name(r, c) for r, c in own
+                                   if not any(abs(pc - c) == 1 for _, pc in own)),
+                'passed': sorted(name(r, c) for r, c in own if not any(
+                    abs(pc - c) <= 1 and (pr < r if side == 'w' else pr > r)
+                    for pr, pc in enemy))}
+        return result
+
     def material_report(self):
         """Detached material inventory, white-minus-black pawn-unit balance.
 
@@ -588,7 +614,32 @@ def _threat_report_selftest():
     print('SHATRANJ threat_report selftest PASS')
 
 
+def _pawn_structure_selftest():
+    g = Chess()
+    before = copy.deepcopy(g.__dict__)
+    empty = {'doubled_files': [], 'isolated': [], 'passed': []}
+    assert g.pawn_structure() == {'w': empty, 'b': empty}
+    assert g.__dict__ == before
+    g = Chess.from_fen('7k/8/p7/8/P1p5/P7/8/7K w - - 0 1')
+    before = copy.deepcopy(g.__dict__)
+    report = g.pawn_structure()
+    assert report['w'] == {'doubled_files': ['a'], 'isolated': ['a3', 'a4'], 'passed': []}
+    assert report['b'] == {'doubled_files': [], 'isolated': ['a6', 'c4'], 'passed': ['c4']}
+    report['w']['isolated'].clear()
+    assert g.__dict__ == before
+    g = Chess.from_fen('7k/8/8/pP6/8/8/8/7K w - - 0 1')
+    assert g.pawn_structure()['w']['passed'] == ['b5']
+    assert g.pawn_structure()['b']['passed'] == ['a5']
+    g.move('h1 h2')
+    g.undo()
+    assert g.pawn_structure()['w']['passed'] == ['b5']
+    g = Chess.from_fen('7k/8/8/8/8/8/8/7K w - - 0 1')
+    assert g.pawn_structure() == {'w': empty, 'b': empty}
+    print('SHATRANJ pawn_structure selftest PASS')
+
+
 def selftest():
+    _pawn_structure_selftest()
     _threat_report_selftest()
     _mobility_report_selftest()
     """Bunyadi offline jaanch chalao; tafseeli jaanch selftest.py mein hai."""
