@@ -8,23 +8,6 @@ Unsorted input accepted; latest timestamp per day wins, equal timestamps
 use the last input entry. Tags ignored. Default max_gap_days=1 excludes
 missing-day gaps; allowed 1..366. Reports counts, row probabilities, skipped
 gaps and daily representatives, not time spent or predictions/diagnoses.
-No network, dependencies, writes or import-time I/O. Personal data stays local.
-"""
-import argparse
-from datetime import datetime, timezone
-import json
-import unittest
-
-_MOODS = ("khush", "busy", "thaka")
-Usage: python3 skills/sitara/mood_daily_transitions.py --data '{"entries":[{"at":"2026-12-30T18:00:00","mood":"busy"},{"at":"2026-12-31T18:00:00","mood":"khush"}]}'
-Tests: python3 skills/sitara/mood_daily_transitions.py --test
-Explicit decoded MOOD exports only; never reads MOOD_FILE. 0..10000 entries.
-All timestamps must be naive or all timezone-aware. Aware timestamps and
-calendar dates normalize to UTC; naive timestamps retain their wall dates.
-Unsorted input accepted; latest timestamp per day wins, equal timestamps
-use the last input entry. Tags ignored. Default max_gap_days=1 excludes
-missing-day gaps; allowed 1..366. Reports counts, row probabilities, skipped
-gaps and daily representatives, not time spent or predictions/diagnoses.
 Opt-in include_runs=true reports consecutive same-mood daily representatives
 and longest_run_days per mood. Missing days always break runs, independently
 of max_gap_days. These are observed daily labels, not continuous mood duration.
