@@ -287,3 +287,68 @@ correction uses the intended diagonal bishop attack. The next gate (#858)
 revealed that the bishop also checked the fixture king; the isolated-rook
 fixture moves that king to h1. PLANNER and SPEED passed both runs. Full source readback at the exact committed SHAs matches the intended
 source for all three modules. Final gate evidence is recorded in the handoff.
+
+
+## Next-level round — tag effort, pawn structure, elapsed attribution (2026-12-31)
+
+Duplicate review: read all three current module sources, their READMEs, this log,
+and skills/INDEX.md. Existing CPM, dependency impact/closure/readiness,
+material/perft/mobility/threat reports, compare_runs/aggregate_runs/budget_report/
+stability_gate remain intact. Kohinoor tag_rollup.py was also checked: that is
+an inverted record-ID index, not a validated labeled-plan pending/done effort
+summary. No existing implementation was copied or replaced.
+
+- PLANNER: tag_effort(plan_steps(...)) returns total, untagged and sorted tag
+  buckets with pending_count/done_count and pending_minutes/done_minutes.
+  Normalized duplicate tags contribute once. Multi-tag buckets overlap and
+  MUST NOT be added together; total counts each task once. Estimates are not
+  elapsed time or a resource schedule. Empty plans and clarification-only
+  plans have zero counts; malformed plans use existing validation.
+- SHATRANJ: Chess().pawn_structure() reports both sides' doubled_files,
+  isolated pawn squares and passed pawn squares. White advances toward rank 8,
+  black toward rank 1; only opposing pawns strictly ahead on the same/adjacent
+  files prevent passed status. Categories can overlap. This geometric report
+  ignores blockers, tactics, en passant and king safety; it is not a promotion
+  guarantee or positional evaluation. No extra input; board/history unchanged.
+- SPEED: elapsed_breakdown(benchmark_rows) attributes observed serial elapsed
+  seconds by module and status (PASS/FAIL/TIMEOUT/ERROR), descending seconds
+  with module-name tie breaks, percent and cumulative_percent. Failed test
+  time is included explicitly, never labeled a successful speed measurement.
+  A zero total has null shares. Invalid rows, duplicate modules and overflowing
+  totals fail. It is not a parallel makespan, CPU profile, optimization forecast
+  or correctness gate, and does not run benchmarks or change the last profile.
+
+Examples (Python from repository root):
+
+    from skills.vazir.planner.vazir_planner import plan_steps, tag_effort
+    print(tag_effort(plan_steps('Draft; Review')))
+    from skills.vazir.shatranj.vazir_shatranj import Chess
+    print(Chess().pawn_structure())
+    from skills.vazir.speed.vazir_speed import elapsed_breakdown
+    print(elapsed_breakdown([{'module': 'a.py', 'seconds': 2, 'status': 'PASS'}]))
+
+All additions are offline, stdlib-only read-only reports. Normal, edge and
+nonmutation regression assertions are integrated into existing selftest().
+PLANNER/SPEED also test malformed inputs; SPEED tests zero and overflow totals.
+SHATRANJ fixtures cover both colors, doubled/isolated pawns, same-rank pawns,
+empty pawn inventories and move/undo preservation. Existing tests retained.
+
+    python3 skills/vazir/planner/vazir_planner.py --test
+    python3 skills/vazir/shatranj/vazir_shatranj.py --test
+    python3 skills/vazir/speed/vazir_speed.py --test
+
+Code commits:
+- PLANNER f2bd6bee571ac553da72988e5ca1bfbfa57a156f
+- SHATRANJ 0065063d03ac00397d8fd8c20a836e3749c707e2
+- SPEED 03017eb6a26c92b08b691968997a97d19469ee0b
+
+Complete committed source readback at each SHA matched intended source.
+Only these three source files and this log changed in this round; TEAM.md,
+workflows and all other members' files are untouched. Code-push and final
+post-documentation Actions gate evidence is reported in the handoff.
+
+Verified code-push gate: Skill selftests #880, commit 03017eb, Success (1m 8s).
+All three main modules plus shatranj/selftest.py and speed/selftest_speed.py
+are explicitly PASS in the summary; no failed Python-skill rows were observed.
+https://github.com/mohdsohailbaig786-lab/agent-skills-studio/actions/runs/53003941884
+The documentation-only push is checked separately before final handoff.
