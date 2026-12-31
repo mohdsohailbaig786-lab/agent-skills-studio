@@ -164,6 +164,43 @@ class KhazanaTests(unittest.TestCase):
         self.assertIn("KHAZANA:", failed.stderr)
 
 
+    def test_restore_case(self):
+        """Archive se bytes nikale aur purani file mehfooz rakhe."""
+        k.archive([self.a, self.b], self.out, self.index)
+        target = self.root / "restored.txt"
+        self.b.unlink()
+        k.restore(self.out, self.b.name, target)
+        self.assertEqual(target.read_bytes(), b"salam duniya")
+        with self.assertRaises(FileExistsError):
+            k.restore(self.out, self.a.name, target)
+        with self.assertRaises(ValueError):
+            k.restore(self.out, "../bad", self.root / "bad")
+        with self.assertRaises(ValueError):
+            k.restore(self.out, "absent", self.root / "absent")
+        k.restore(self.out, self.a.name, self.root / "empty")
+        self.assertEqual((self.root / "empty").read_bytes(), b"")
+
+    def test_integrity_case(self):
+        """Sahi ZIP, tootay bytes aur ghair maujood ZIP jaanche."""
+        k.archive([self.b], self.out, self.index)
+        self.assertTrue(k.check_integrity(self.out)["ok"])
+        self.out.write_bytes(b"not a zip")
+        self.assertFalse(k.check_integrity(self.out)["ok"])
+        self.out.unlink()
+        self.assertFalse(k.check_integrity(self.out)["ok"])
+
+    def test_missing_case(self):
+        """Missing record mile magar index aur purana lookup na badlein."""
+        self.assertEqual(k.missing_archives(self.index), [])
+        record = k.archive([self.b], self.out, self.index)
+        before = self.index.read_bytes()
+        self.assertEqual(k.missing_archives(self.index), [])
+        self.out.unlink()
+        self.assertEqual(k.missing_archives(self.index), [record])
+        self.assertEqual(k.list_archives(self.index), [record])
+        self.assertEqual(self.index.read_bytes(), before)
+
+
 def selftest():
     """Tamam arzi imtehan chala kar PASS ka sach ya jhoot de."""
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(KhazanaTests)
