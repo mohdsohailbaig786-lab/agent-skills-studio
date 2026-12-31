@@ -350,3 +350,53 @@ Post-push release gate: require all four KHAZANA/DREAM Python rows PASS on
 the final documentation commit. Unrelated module failures must be reported,
 not repaired outside scope. Exact commits and Actions evidence accompany
 the final report; no future result is presumed here.
+
+
+## KHAZANA v8 / DREAM v7 — recovery itineraries and explicit tag pairs (2026-12-31)
+
+Changes are confined to the two module implementation files and this batch note.
+TEAM.md, workflows, other members' files and existing regression suites are untouched.
+
+- KHAZANA: recovery_plan(sources, index_path="khazana_index.json"), CLI
+  --index INDEX plan SOURCE [SOURCE ...]. Accepts 1..1000 explicit source
+  paths, normalizes/deduplicates them, and reuses source_coverage plus indexed
+  member metadata to produce a greedy multi-source recovery itinerary. Each step
+  chooses the present archive covering the most still-unassigned sources, with
+  absolute-path lexical tie-breaking. Each requested source is assigned at most
+  once. Unknown or unavailable sources are reported separately; complete
+  means path coverage only. Not an optimal set cover or latest-version selector.
+  Source files need not exist. No source/ZIP content reads, extraction, deletion
+  or index writes; corrupt-but-present ZIPs still count. content_verified=false
+  and planning_only=true; run existing verification before actual recovery.
+- DREAM: tag_cooccurrence(start, end, min_days=1), CLI --review-start DATE
+  --review-end DATE --review-tag-pairs [--pair-min-days N]. Reuses the bounded
+  1..366-day UTC calendar, latest-summary-per-date parser and existing Kohinoor
+  tag_rollup.transform without modifying that helper. Returns sorted explicit
+  tag frequencies and sorted tag pairs with overlap dates/counts. One day counts
+  once; normalized duplicate tags do not inflate counts. Positive integer
+  min_days filters pairs only. Untagged saved days and missing summary days
+  stay separate. No summary text, semantic associations, causality or productivity
+  claims. No log/memory writes. Pair reports reject tag filtering, gap/weekday
+  modes and saving flags; pair-min-days alone is invalid.
+
+Duplicate review: inspected current KHAZANA/DREAM code, READMEs, both regression
+suites, existing workflow, Studio INDEX/SKILLS and Kohinoor BATCHES/inventory,
+including tag_rollup implementation. Earlier coverage/impact/outage commands
+measure redundancy/loss, not a multi-source archive itinerary. DREAM search,
+recurrence, calendar/gaps/weekdays do not compute tag-pair intersections.
+Existing rollup/calendar/index logic is reused, not reimplemented. Novelty is
+relative to inspected repository features, not a worldwide invention claim.
+
+Both module --test entry points preserve their external regression suites
+and prior inline cases, then run new offline unittest fixtures and subprocess CLI
+checks. KHAZANA adds overlap/tie order, request-order/duplicate stability,
+missing/unknown sources, absent/corrupt index, invalid and symlink paths, CLI
+JSON and byte-preserving no-write cases. DREAM adds leap-day/tag normalization,
+latest duplicate-day replacement, date bounds, pair thresholds, Unicode,
+untagged/missing dates, strict CLI combinations and log/memory preservation.
+The two standalone selftest.py entry points remain intact and are also run by CI.
+
+Implementation commits: 0644f095edfea7663d578f2f8e3e1d79456dcab0 (KHAZANA),
+0979386065dec3f203513c3d70a02abc642d09b4 (DREAM). Post-push module PASS rows must be checked in Actions,
+including the run triggered by this documentation commit; results are reported
+in the task result rather than presumed here.
