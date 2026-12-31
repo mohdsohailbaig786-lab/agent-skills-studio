@@ -584,3 +584,96 @@ Selftests cover timezone-equivalent datelines, half-open/end boundaries, final p
 Code commits: 14cf136 (KHABAR), ff35d34 (TALASH), eeec2d5 (WATCH). Code-complete Skill selftests #870: Success, 1m 5s, source eeec2d5033460799cfad718a3dac4f3d0801dc20. All three new companion --test rows AND original KHABAR/TALASH/WATCH executable/selftest rows individually PASS; no FAIL table rows observed. Evidence: https://github.com/mohdsohailbaig786-lab/agent-skills-studio/actions/runs/53002354862
 
 This documentation push still requires its own final post-push Actions check before reporting completion. The current boss gate is the owned modules' PASS rows; unrelated failures must be noted separately, not used to block or edit other members' modules.
+
+
+## Next-level round — live quorum, fair fetch plans and byte budgets (2026-12-31)
+
+Three explicit companions in skills/toofan. Existing KHABAR/TALASH/WATCH core
+APIs in skills/vazir remain unchanged. No workflow, other member code, router
+or shared index changed. All process saved/caller-supplied input, offline.
+
+### Duplicate review and new contracts
+
+Reviewed the three core implementations, Toofan file inventory and companion
+usage contracts (including chronology, edition delta, time buckets, host balance,
+rank fusion/drift, excerpt packing, pagination overlap, redirect provenance,
+poll gaps, lifecycle/recreation and root overlap). Also checked repository paths
+for related health/budget/capacity tools and the source of link_health,
+claim_citations and Shaheen's manual quote-fidelity guard. These additions do
+not repeat HTTP-status labeling, article-host concentration, text budgets,
+generic batching or snapshot root-overlap detection. No upstream code copied.
+
+- [khabar_feed_quorum.py](khabar_feed_quorum.py): opt-in policy over saved
+  Khabar.read_many().feeds. One vote per exact feed URL. Explicit ok=true plus
+  source=network counts as live; cache success is degraded, ok=false failed,
+  other/missing source unknown. Separate one-based warning positions, live
+  count, positive quorum threshold and shortfall. Duplicate URLs reject as
+  ambiguous. Does not change core read_many.ok, fetch, assess truth, establish
+  cache age, or infer source completeness. Warning-bearing live results still
+  count as live; warnings remain visible. A successful empty feed can be live.
+- [talash_fetch_plan.py](talash_fetch_plan.py): pre-fetch request planner over
+  saved result URLs, exact URL dedupe then host-fair round-robin with total and
+  per-host request caps. Host order follows first appearance; input rank within
+  each host is preserved. Output execution positions/URLs and all omitted row
+  positions with reasons (duplicate_url before per_host_cap before total_limit).
+  Unlike rank fusion or excerpt packing, this allocates FUTURE page requests;
+  it does not fetch, score relevance, predict request success or change TALASH
+  caching/rate-guard behavior. Ports/schemes share lowercased hostname cap;
+  subdomains remain distinct, not proof of independent editorial ownership.
+- [watch_snapshot_budget.py](watch_snapshot_budget.py): inspect saved WATCH v1
+  [mtime_ns,size_bytes] metadata; per-root logical bytes, strict over-limit
+  excess, file count and top 10 largest paths (size descending, path tie-break).
+  Equal byte limit passes. Empty snapshots are zero; missing/invalid metadata
+  is an error, never zero. Nested roots are assessed independently, with NO
+  global byte sum (hardlinks/shared roots may double count). Not disk usage,
+  free capacity, compressed size, live state, polling, hooks or cleanup.
+
+### Input examples and limits
+
+All three expose analyze(data), selftest(), side-effect-free imports and
+JSON stdin/stdout CLIs; stdlib only; invalid JSON/input exits 2. Read at most
+2,000,000 characters. JSON duplicate object keys follow stdlib last-value
+behavior. Saved URLs and paths may be private: keep input/output out of git.
+
+    python3 skills/toofan/khabar_feed_quorum.py --test
+    python3 skills/toofan/talash_fetch_plan.py --test
+    python3 skills/toofan/watch_snapshot_budget.py --test
+
+KHABAR (<=1000 feeds, integer required_live 1..1000):
+
+    {"required_live":1,"feeds":[{"url":"https://a.example/feed","ok":true,"source":"network","warning":null},{"url":"https://b.example/feed","ok":true,"source":"cache"}]}
+
+TALASH (<=10000 results, integer limit/per_host 0..1000; zero disables selection):
+
+    {"limit":2,"per_host":1,"results":[{"url":"https://a.example/1"},{"url":"https://a.example/2"},{"url":"https://b.example/1"}]}
+
+Both require HTTP(S) URLs <=8000 characters, without credentials, whitespace,
+controls or invalid ports. Exact spellings remain distinct; syntax checks are
+not a URL safety check. Core saved SearchClient results can supply results.
+
+WATCH (<=200 roots, <=10000 files per root, <=50000 total entries):
+
+    {"byte_limit":100,"state":{"version":1,"watches":{"/demo":{"snapshot":{"/demo/a":[123,120]}}}}}
+
+Only normalized absolute POSIX paths <=4000 characters, within their root;
+no dot/empty components, controls, backslashes or trailing slash except /.
+Windows paths unsupported. Integer byte_limit and file sizes 0..10**18;
+mtime_ns can be a signed integer, booleans rejected. State history, patterns
+and commands are ignored, never executed. No filesystem/network/state writes.
+
+Selftests cover cache/failure/unknown/live separation, warning retention, exact
+quorum boundary, empty feeds, duplicate/invalid feed metadata; host fairness,
+ports/schemes, duplicate positions, both cap types, zero limits, empty inputs,
+immutability and malformed URLs; nested snapshots, equal-byte boundary, stable
+largest-file ties, empty watches, path-component containment, malformed metadata,
+negative sizes and boolean/type rejection. No local Python execution claimed.
+
+### Push and Actions gate
+
+Code commits: 67a0417 (KHABAR), da27d6a (TALASH), 71e4311 (WATCH).
+Code-complete Skill selftests #891:
+https://github.com/mohdsohailbaig786-lab/agent-skills-studio/actions/runs/53008899595
+The final documentation push must be checked in Actions for the three new
+companion --test rows AND original KHABAR/TALASH/WATCH executable/selftest rows.
+Unrelated failures are reported separately, not edited or used to block this
+round. Final verified gate outcome belongs in the completion report.
