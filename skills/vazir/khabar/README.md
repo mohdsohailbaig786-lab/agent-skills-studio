@@ -78,3 +78,17 @@ python skills/vazir/khabar/selftest.py --test
 
 Offline selftests mein filter_case, multi_feed_case, top_case aur legacy_case ke saath v1 RSS/Atom,
 cache restart, fallback, validation aur khaali feed ki jaanch bhi shamil hai.
+
+## Release ki tayyari: KHABAR v2
+
+Is release mein KHABAR v2 hai; WATCH v3 aur TALASH search v3 alag tools hain. KHABAR ka kaam RSS/Atom headlines, keyword chhanai, kai feeds ka majmua aur tareekh ke mutabiq top nateeje hai. Khabron ke links ko asal article ki tasdeeq na samjho.
+
+Repo root se pehle cache bharo, phir baghair network wahi feed parho:
+
+```sh
+python3 skills/vazir/khabar/vazir_khabar.py https://example.org/rss --refresh --limit 5
+python3 skills/vazir/khabar/vazir_khabar.py https://example.org/rss --offline --keyword science --limit 5
+python3 skills/vazir/khabar/selftest.py --test
+```
+
+`example.org/rss` sirf misaal hai; apna bharosemand RSS/Atom URL do. Offline cache maujood na ho to kamyabi ka dawa nahin hota. Push ke baad GitHub Actions ka **Skill selftests** poore suite samait PASS hona release ka gate hai; sirf KHABAR ka test kaafi nahin.
