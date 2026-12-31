@@ -74,3 +74,52 @@
 - v1-v2: Roman Urdu mein hissa dalne ki rehnumai aur skills ki gallery.
 
 Sab kuch offline stdlib-only, internet aur API keys optional
+
+## v1.0.0 — release tayyari (31 December 2026)
+
+Yeh release-level fehrist hai; component v-numbers alag hain. Upar ka 30 December snapshot tareekhi record hai, neeche 31 December main ki izafi tayyari hai. Koi code is documentation update mein nahin badla.
+
+### Zubaan aur profiles
+
+- **Language v3 milestone, maujooda v27:** `detect_sentiment`, analyze mein sentiment aur sentiment CLI; positive/negative/neutral lexical votes. Negation, weighted score, confidence hints, behtar lossy romanization, opt-in cleaning/redaction/template/typo/simplify/shorten/expand/title, sentences, word-frequency, stemming, n-grams, readability, tokenize, spelling normalization, formality, question check, sentence dedupe aur Roman Urdu/English mixing. Yeh andazay hain, tarjuma ya yaqini intent/emotion detector nahin. [Roman Urdu guide](skills/vazir/language/README.md).
+- **PROFILES v3:** naam ke mutabiq alag local memory/settings; switch/current/get/save/update/list, tags aur case-insensitive search; nested diff, right-wins recursive merge, tags ka majmua, JSON export/import, naya naam aur explicit overwrite. Schema version 1 rehta hai; data plaintext, trusted local folder aur single writer lazmi. [Roman Urdu guide](skills/vazir/profiles/README.md).
+
+### Bunyadi modules ki taza halat
+
+- **Knowledge v27:** source-line citations, lexical/fuzzy search, khulasa, bullets, entities, flashcards, quiz/true-false/fill-blanks, study plan, quotes, related paragraphs, suggested tags aur reading-time estimate. Generated facts ka daawa nahin.
+- **Memory v24:** purane save/recall/forget, tags, diary aur dated recall ke saath `(category, key)` IDs ka named bidirectional graph; `link` aur `related`, alag atomic graph JSON. Encryption nahin.
+- **Planner v22:** queue, recurring tasks, notes aur ICS ke saath labeled plan steps, priorities, dependencies aur estimates; tags, pending/done, progress aur JSON round-trip. Mashwara/plan apne aap execution ki ijazat nahin.
+- **Vision v18:** OCR matn/layout/confidence, deskew/contrast/sharpen/crop, handwriting warning, binarize/resize, document aur column handling. Asli OCR local optional runtime mangta hai.
+- **Voice v35:** local voice aur cue tools, delivery/pitch/speed/volume/cleanup; v34 mein kai lines ki alag WAV batch, v35 mein per-line speeds aur pause/gap options. Engine ke mutabiq optional local tools chahiye; test PASS asli awaaz ki quality ka certificate nahin.
+- **Talash v8:** URL/Wikipedia/DuckDuckGo, cited summaries, search history/cache, bounded requests aur research reports. Online fetch ko internet chahiye.
+- **Kaan v3:** local WAV aur caller ke Vosk model se Urdu/Hindi/English transcript; echo route existing voice ko plain transcript deta hai. Model accuracy auto-verify nahin hoti.
+- **Haath v3 / CHOR v3:** file rename/move/copy/ZIP aur declarative dry-run batch; apni clips ke measured edit-pattern reports aur apni doosri video par apply. Video ke liye ffmpeg/ffprobe, captions par libass lag sakta hai; footage ya caption alfaaz copy nahin hote.
+- **Dimaag v5 / Connecter v10:** default-off optional free-model companion, bounded RAM context aur skill suggestion; explicit owner-authorized platform adapters, multi-post, Gmail aur GitHub Actions/deploy status. Online kaam opt-in/credentials mangte hain; mashwara khud skill nahin chalata.
+- **Core v9 / plugin v4 / CLI v3 / API v4:** explicit routing/config, isolated module failures, bounded metadata logs, health/hooks/process stats/version; trusted local plugin install/list/run/uninstall; Roman Urdu CLI/history; local health/docs/module commands/JSON call API. Plugin sandbox nahin, local API ko untrusted network par expose na karein.
+
+### Izafi modules
+
+- **DHUN v4:** offline polyphonic PCM16 WAV, sa-re-ga aur letter notes, chords aur per-note volume.
+- **DREAM v3:** UTC din ki local memory/task summary, saved recap, search/tags aur recurring dream comparison; asal memory ko nahin badalta.
+- **KHABAR v2:** RSS/Atom khabrein; web search ka badal nahin.
+- **KHAZANA v4:** ZIP aur persistent JSON index, list/find; HAATH reuse, archive plaintext metadata hai, password vault nahin.
+- **LEARN v1:** caller ke matn se local facts note/recall, duplicate rokna.
+- **MOOD v3:** local JSON mein mustaqil mood aur style mashwara; khud jawab ya sleep nahin chalata.
+- **RANG v4:** palette schemes, hex/RGB aur readable text contrast.
+- **REMOTE v1:** apne trusted synced folder ke command jobs; module network call nahin karta, worker sandbox/distributed lock nahin.
+- **REPAIR v1:** trusted Python selftests aur mumkin fix ke notes, khud source patch nahin.
+- **SCHEDULER v2:** single-writer local timed commands.
+- **SHATRANJ v3:** offline chess aur ASCII board, move validation aur promotion.
+- **SKILLWRITER v1:** nayi offline Python skill ka dhaancha; existing output overwrite nahin.
+- **SOCH v2:** caller ke ghair-hassas progress events ka JSONL; andarooni soch ya raaz nahin.
+- **SPEED v1:** timings, slow call parts aur alag processes mein skills benchmark.
+- **UNDO v1:** trusted local JSON/text snapshots aur LIFO restore.
+- **VAULT v1:** password se band local secret store; profiles/memory ki plaintext files is se khud encrypt nahin hotin.
+- **WATCH v3:** local file/folder polling, added/deleted/modified events, trusted argv on-change commands, persistent state aur patterns/history; background thread nahin, caller `check()` bulata hai. Jaanch mtime/size se hai, content hash nahin. Mazeed limits ke liye [source](skills/vazir/watch/vazir_watch.py) dekhein.
+- **Docs v3 / community v2:** install, usage, offline examples, Roman Urdu contributing aur skill gallery; TEAM mein tamam maujooda versions.
+
+### Release ki shart aur hudood
+
+Bunyadi selftests stdlib/offline hain; optional OCR/speech/media engines aur online services ki alag dependencies rehti hain. Naye modules har legacy router route mein khud register nahin hote. Private JSON, history, profiles aur credentials Git mein na rakhein.
+
+**BOSS GATE:** push ke isi commit par [Skill selftests](.github/workflows/skill-selftests.yml) tamam `skills/**/*.py` ko `--test` se chalaye aur Vazir demo selftest bhi PASS ho. Sirf language/PROFILES ya purana green run qabool nahin. Markdown manual hai; executable PASS mein shamil nahin. Is changelog ko likhna tag/release publish ya gate PASS hone ka daawa nahin.
