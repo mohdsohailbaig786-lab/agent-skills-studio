@@ -1,4 +1,4 @@
-"""KHAZANA v2: files ke ZIP aur un ka mustaqil JSON index sambhale.
+"""KHAZANA v3: files ke ZIP aur un ka mustaqil JSON index sambhale.
 
 Misal: python vazir_khazana.py --index /tmp/index.json archive /tmp/a.zip a.txt
 List: python vazir_khazana.py --index /tmp/index.json list
@@ -13,6 +13,7 @@ Trusted local paths aur single writer zaroori hain; yeh sandbox nahin hai.
 """
 
 import argparse
+import hashlib
 import importlib.util
 import json
 import os
@@ -57,6 +58,10 @@ def _load(index):
                     or item["member"].casefold() in members
                     or type(item.get("size")) is not int or item["size"] < 0):
                 raise ValueError("invalid file record")
+            if "sha256" in item and (not isinstance(item["sha256"], str)
+                    or len(item["sha256"]) != 64
+                    or any(c not in "0123456789abcdef" for c in item["sha256"])):
+                raise ValueError("invalid SHA-256 checksum")
             members.add(item["member"].casefold())
     return data
 
@@ -107,9 +112,13 @@ def archive(files, destination, index_path="khazana_index.json"):
     _zip_files(sources, output)
     try:
         with zipfile.ZipFile(output) as zipped:
-            record = {"archive": str(output), "files": [
-                {"source": str(src), "member": info.filename, "size": info.file_size}
-                for src, info in zip(sources, zipped.infolist())]}
+            items = []
+            for src, info in zip(sources, zipped.infolist()):
+                with zipped.open(info) as incoming:
+                    digest = _checksum(incoming)
+                items.append({"source": str(src), "member": info.filename,
+                              "size": info.file_size, "sha256": digest})
+            record = {"archive": str(output), "files": items}
         data["archives"].append(record)
         _write_index(index, data)
     except BaseException:
@@ -129,6 +138,58 @@ def find_file(file, index_path="khazana_index.json"):
     return [{"archive": row["archive"], **item}
             for row in list_archives(index_path) for item in row["files"]
             if item["source"] == source]
+
+
+def _checksum(stream):
+    """Stream ke bytes ka SHA-256 tukron mein parh kar de."""
+    digest = hashlib.sha256()
+    for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+        digest.update(chunk)
+    return digest.hexdigest()
+
+
+def verify(archive_path, index_path="khazana_index.json"):
+    """ZIP ke asal bytes ko index se milaye; purane be-hash record ko fail kahe."""
+    path = _path(archive_path)
+    rows = [row for row in list_archives(index_path) if row["archive"] == str(path)]
+    if not rows:
+        raise ValueError("archive is not indexed")
+    issues = []
+    try:
+        with zipfile.ZipFile(path) as zipped:
+            infos = zipped.infolist()
+            expected = {item["member"] for item in rows[0]["files"]}
+            for info in infos:
+                if info.filename not in expected:
+                    issues.append({"member": info.filename, "reason": "unexpected member"})
+            for item in rows[0]["files"]:
+                name = item["member"]
+                matches = [info for info in infos if info.filename == name]
+                if len(matches) != 1 or matches[0].is_dir():
+                    issues.append({"member": name, "reason": "missing or repeated member"})
+                    continue
+                if "sha256" not in item:
+                    issues.append({"member": name, "reason": "checksum unavailable (legacy index)"})
+                    continue
+                with zipped.open(matches[0]) as incoming:
+                    actual = _checksum(incoming)
+                if actual != item["sha256"] or matches[0].file_size != item["size"]:
+                    issues.append({"member": name, "reason": "checksum or size mismatch",
+                                   "expected": item["sha256"], "actual": actual})
+    except (OSError, zipfile.BadZipFile, RuntimeError, NotImplementedError, EOFError) as exc:
+        issues.append({"reason": str(exc)})
+    return {"archive": str(path), "ok": not issues, "issues": issues}
+
+
+def duplicates(index_path="khazana_index.json"):
+    """Ek jaise content ko mukhtalif archives mein index ke hashes se dhoonde."""
+    groups = {}
+    for row in list_archives(index_path):
+        for item in row["files"]:
+            if "sha256" in item:
+                groups.setdefault(item["sha256"], []).append({"archive": row["archive"], **item})
+    return [{"sha256": digest, "files": files} for digest, files in groups.items()
+            if len({item["archive"] for item in files}) > 1]
 
 
 def check_integrity(archive_path):
@@ -207,6 +268,9 @@ def main(argv=None):
     verify = commands.add_parser("integrity")
     verify.add_argument("archive")
     commands.add_parser("missing")
+    hashes = commands.add_parser("verify")
+    hashes.add_argument("archive")
+    commands.add_parser("duplicates")
     args = parser.parse_args(argv)
     if args.test:
         return 0 if selftest() else 1
@@ -221,12 +285,16 @@ def main(argv=None):
             result = restore(args.archive, args.member, args.destination)
         elif args.command == "integrity":
             result = check_integrity(args.archive)
+        elif args.command == "verify":
+            result = verify(args.archive, args.index)
+        elif args.command == "duplicates":
+            result = duplicates(args.index)
         elif args.command == "missing":
             result = missing_archives(args.index)
         else:
-            parser.error("archive, list, find, restore, integrity, missing or --test required")
+            parser.error("archive, list, find, restore, integrity, missing, verify, duplicates or --test required")
         print(json.dumps(result, ensure_ascii=False, indent=2))
-        return 1 if args.command == "integrity" and not result["ok"] else 0
+        return 1 if args.command in ("integrity", "verify") and not result["ok"] else 0
     except (ValueError, OSError, zipfile.BadZipFile, RuntimeError, NotImplementedError, EOFError) as exc:
         print("KHAZANA: " + str(exc), file=sys.stderr)
         return 1
