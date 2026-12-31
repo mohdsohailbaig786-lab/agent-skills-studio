@@ -210,11 +210,74 @@ def _compare_runs_selftest():
     print('SPEED compare_runs selftest PASS')
 
 
+def aggregate_runs(runs):
+    """Summarize repeated benchmark() outputs, without running any work.
+
+    Each run is a list/tuple of benchmark rows; compare_runs validation applies.
+    Missing modules and non-PASS samples are counted, never fast timings.
+    Median/min/max use PASS samples only; no samples means None. This is
+    descriptive, not a significance test; use comparable machine conditions.
+    Inputs and the last profile are untouched. Empty runs list is allowed.
+    """
+    from statistics import median
+    if not isinstance(runs, (list, tuple)):
+        raise ValueError('runs must be a list or tuple')
+    groups = {}
+    for rows in runs:
+        compare_runs(rows, [])
+        for row in rows:
+            group = groups.setdefault(row['module'], {'samples': [], 'statuses': {}})
+            status = row['status']
+            group['statuses'][status] = group['statuses'].get(status, 0) + 1
+            if status == 'PASS':
+                group['samples'].append(row['seconds'])
+    result = []
+    for module, group in sorted(groups.items()):
+        samples, statuses = group['samples'], group['statuses']
+        result.append({'module': module, 'runs': len(runs),
+                       'missing': len(runs) - sum(statuses.values()),
+                       'status_counts': dict(statuses), 'pass_samples': len(samples),
+                       'median_seconds': median(samples) if samples else None,
+                       'min_seconds': min(samples) if samples else None,
+                       'max_seconds': max(samples) if samples else None})
+    return result
+
+
+def _aggregate_runs_selftest():
+    from copy import deepcopy
+    def row(name, seconds, status='PASS'):
+        return {'module': name, 'seconds': seconds, 'status': status}
+    runs = [[row('a', 1), row('b', 0, 'FAIL')],
+            [row('a', 100)], [row('a', 3), row('b', 0, 'TIMEOUT')], []]
+    before = deepcopy((runs, _last))
+    a, b = aggregate_runs(runs)
+    assert a == {'module': 'a', 'runs': 4, 'missing': 1,
+                 'status_counts': {'PASS': 3}, 'pass_samples': 3,
+                 'median_seconds': 3, 'min_seconds': 1, 'max_seconds': 100}
+    assert b['median_seconds'] is None and b['missing'] == 2
+    assert b['status_counts'] == {'FAIL': 1, 'TIMEOUT': 1}
+    assert aggregate_runs([[row('x', 0)], [row('x', 2)]])[0]['median_seconds'] == 1
+    assert aggregate_runs([]) == aggregate_runs([[]]) == []
+    a['status_counts']['PASS'] = 999
+    assert (runs, _last) == before
+    for bad in (None, 'runs', [None], [[row('x', -1)]],
+                [[row('x', 1), row('x', 2)]], [[row('x', True)]],
+                [[row('x', 0, 'UNKNOWN')]]):
+        try:
+            aggregate_runs(bad)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('invalid repeated runs accepted')
+    print('SPEED aggregate_runs selftest PASS')
+
+
 def selftest():
     """Alag selftest file se offline normal, adhure aur nakaam cases jaancho."""
     from selftest_speed import selftest as check_speed
     check_speed()
     _compare_runs_selftest()
+    _aggregate_runs_selftest()
 
 
 def main():
