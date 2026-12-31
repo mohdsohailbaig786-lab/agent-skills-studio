@@ -1,4 +1,4 @@
-"""PROFILES v2 ki offline jaanch: python selftest_profiles.py --test."""
+"""PROFILES v3 ki offline jaanch: python selftest_profiles.py --test."""
 import argparse
 import importlib.util
 import json
@@ -170,11 +170,81 @@ def run_tests():
             with self.assertRaises(TypeError):
                 p.search(None)
 
+
+        def test_diff_v3(self):
+            """Nested farq, null aur ghayab field alag dikhayein; files bachain."""
+            p = self.p
+            p.switch_user('A')
+            p.save_profile(memory={'nested': {'x': 1}, 'gone': None})
+            p.switch_user('B')
+            p.save_profile(memory={'nested': {'x': 2}, 'new': None})
+            before = {n: p.profile_path(n).read_bytes() for n in ['A', 'B']}
+            self.assertEqual(p.diff('A', 'B'), [
+                {'path': ['memory', 'gone'], 'kind': 'removed', 'before': None},
+                {'path': ['memory', 'nested', 'x'], 'kind': 'changed', 'before': 1, 'after': 2},
+                {'path': ['memory', 'new'], 'kind': 'added', 'after': None}])
+            self.assertEqual(p.diff('A', 'A'), [])
+            self.assertEqual(p.current_user(), 'B')
+            self.assertEqual(before, {n: p.profile_path(n).read_bytes() for n in before})
+            with self.assertRaises(FileNotFoundError):
+                p.diff('A', 'missing')
+
+        def test_merge_v3(self):
+            """Deep merge mein right jeete, tags jurein aur source mehfooz rahein."""
+            p = self.p
+            p.switch_user('A')
+            p.save_profile(memory={'nested': {'a': 1, 'x': 0}, 'items': [1]})
+            p.add_tag('A', 'one')
+            p.switch_user('B')
+            p.save_profile(memory={'nested': {'b': 2, 'x': 3}, 'items': [2]})
+            p.update('B', 'tags', ['two', 'one'])
+            before = {n: p.profile_path(n).read_bytes() for n in ['A', 'B']}
+            result = p.merge('A', 'B', 'C')
+            self.assertEqual(result['name'], 'C')
+            self.assertEqual(result['memory'], {'nested': {'a': 1, 'b': 2, 'x': 3}, 'items': [2]})
+            self.assertEqual(result['tags'], ['one', 'two'])
+            self.assertEqual(p.current_user(), 'B')
+            self.assertEqual(before, {n: p.profile_path(n).read_bytes() for n in before})
+            with self.assertRaises(FileExistsError):
+                p.merge('A', 'B', 'C')
+            p.merge('A', 'B', 'C', overwrite=True)
+            result['memory'].clear()
+            self.assertTrue(p.switch_user('C')['memory'])
+
+        def test_json_v3(self):
+            """Unicode JSON roundtrip, overwrite aur ghalat matn ki jaanch karein."""
+            p = self.p
+            p.switch_user('علی')
+            p.save_profile(memory={'city': 'لاہور'}, settings={'mode': 'quiet'})
+            p.update('علی', 'custom', {'keep': [1, None]})
+            p.add_tag('علی', 'dost')
+            text = p.export_json('علی')
+            self.assertIn('لاہور', text)
+            self.assertEqual(json.loads(text), p.get_profile())
+            result = p.import_json(text, naam='../Copy')
+            self.assertEqual(result['custom'], {'keep': [1, None]})
+            self.assertEqual(p.current_user(), 'علی')
+            self.assertEqual(p.profile_path('../Copy').parent, Path(self.tmp.name).resolve())
+            with self.assertRaises(FileExistsError):
+                p.import_json(text)
+            before = p.profile_path('علی').read_bytes()
+            for bad in ['{bad', '[]', '{}', text.replace('"version": 1', '"version": 2'),
+                        text.replace('"version": 1', '"version": true'),
+                        text.replace('"memory": {', '"memory": NaN, "old": {'),
+                        text.replace('"dost"', 'null')]:
+                with self.assertRaises((ValueError, TypeError)):
+                    p.import_json(bad, overwrite=True)
+                self.assertEqual(p.profile_path('علی').read_bytes(), before)
+            with self.assertRaises(TypeError):
+                p.import_json({})
+            self.assertEqual(p.import_json(text, overwrite=True), json.loads(text))
+            self.assertEqual(p.switch_user('../Copy')['memory'], {'city': 'لاہور'})
+
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(ProfilesTests)
     result = unittest.TextTestRunner(verbosity=2).run(suite)
     if not result.wasSuccessful():
         raise SystemExit(1)
-    print('PROFILES v1 selftests PASS')
+    print('PROFILES v1/v2/v3 selftests PASS')
 
 
 if __name__ == '__main__':
