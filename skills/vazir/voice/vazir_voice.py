@@ -14,6 +14,13 @@
 v21 adds [calm] line-local delivery; labels reset at newlines and compose
 with existing characters, emphasis and literal pauses. No demo renders.
 
+v34: batch mein kai lines alag WAV banti hain; purani raftaar aur rawayya wahi.
+Python: synthesize_batch(['hello', 'salaam'], speed='slow') -> WAV bytes ki list.
+CLI: batch '["hello", "salaam"]' nayi_directory --speed fast --tones
+1..32 items, kul 8,000 haroof; har item ki purani 1,000-haroof had barqarar.
+slow/normal/fast aur line-local tags wahi; chapter labels batch mein mana hain.
+Batch serial aur offline hai, parallel engine nahin; nayi directory lazmi hai.
+
 v33 adds polish INPUT.wav OUTPUT.wav: gentle smoothing/DC removal/soft limiting.
 Not neural restoration or a promise of human-like voice; listening check needed.
 
@@ -2881,6 +2888,7 @@ def _polish_selftest():
 
 
 def selftest():
+    _batch_selftest()
     _polish_selftest()
     _noise_cancel_selftest()
     _noise_detect_selftest()
@@ -3090,6 +3098,102 @@ def _pronunciation_selftest():
     print('vazir_voice v8: PASS (pronunciations, messy, incomplete, failures, speech, tones, characters, chapters, CLI)')
 
 
+def synthesize_batch(lines, *, voice=None, speed='normal', pronunciations=None):
+    """Kai lines ko tartib se alag WAV bytes mein badlo; raftaar sab par lage.
+
+    Sirf 1..32 strings aur kul 8,000 haroof qabool hain. Har item purane
+    synthesize ka rasta leta hai; [slow]/[fast] apne hisse ki raftaar rakhte hain.
+    Koi file nahin likhti; kisi item ki kharabi par natija wapas nahin aata.
+    """
+    if not isinstance(lines, (list, tuple)) or not 1 <= len(lines) <= 32:
+        raise ValueError('batch requires 1..32 text lines')
+    if any(not isinstance(line, str) for line in lines):
+        raise ValueError('batch items must be text strings')
+    if sum(map(len, lines)) > 8000:
+        raise ValueError('batch exceeds 8,000 characters')
+    _speed_value(speed)
+    _voice_for('', voice)
+    for line in lines:
+        _normalize(line)
+        if _has_chapters(line):
+            raise ValueError('batch items cannot contain chapter labels')
+    return [synthesize(line, voice=voice, speed=speed,
+                       pronunciations=pronunciations) for line in lines]
+
+
+def write_batch(lines, directory, *, voice=None, speed='normal', pronunciations=None):
+    """Har line ko nayi directory mein 001.wav se likho; purani jagah na chhero.
+
+    Tamam audio pehle banti hai, is liye ghalat text par directory nahin banti.
+    Disk ki kharabi par adhoori nayi directory reh sakti hai; dobara overwrite nahin.
+    """
+    root = Path(directory)
+    if root.exists():
+        raise FileExistsError(str(root))
+    clips = synthesize_batch(lines, voice=voice, speed=speed,
+                             pronunciations=pronunciations)
+    root.mkdir()
+    paths = []
+    for index, clip in enumerate(clips, 1):
+        path = root / ('%03d.wav' % index)
+        with path.open('xb') as output:
+            output.write(clip)
+        paths.append(path)
+    return paths
+
+
+def _batch_selftest():
+    """Raftaar, kai lines aur purana rawayya offline jaancho."""
+    from unittest.mock import patch
+
+    def frames(clip):
+        with wave.open(io.BytesIO(clip), 'rb') as wav:
+            assert (wav.getnchannels(), wav.getsampwidth(), wav.getframerate()) == (1, 2, RATE)
+            return wav.getnframes()
+
+    old = synthesize('a क्')
+    assert synthesize_batch(['a क्'])[0] == old
+    assert frames(old) == 2400
+    clips = [synthesize_batch(['hello'], speed=speed)[0]
+             for speed in ('slow', 'normal', 'fast')]
+    assert frames(clips[0]) > frames(clips[1]) > frames(clips[2])
+    lines = ['hello', 'नमस्ते', 'salaam [pause 250ms] dost']
+    assert synthesize_batch(lines, speed='fast') == [synthesize(line, speed='fast') for line in lines]
+    assert synthesize_batch(('[slow] hello',), speed='fast')[0] == synthesize('[slow] hello', speed='fast')
+    with TemporaryDirectory() as directory:
+        root = Path(directory)
+        paths = write_batch(lines, root / 'clips', speed='slow')
+        assert [p.name for p in paths] == ['001.wav', '002.wav', '003.wav']
+        assert [p.read_bytes() for p in paths] == synthesize_batch(lines, speed='slow')
+        try:
+            write_batch(['hello'], root / 'clips')
+        except FileExistsError:
+            pass
+        else:
+            raise AssertionError('batch overwrote a directory')
+        for bad in ([], 'hello', [None], ['hello', ''], ['a'] * 33,
+                    ['a' * 1001], ['a' * 1000] * 9, ['[chapter 1] hello']):
+            try:
+                write_batch(bad, root / 'bad')
+            except ValueError:
+                pass
+            else:
+                raise AssertionError('accepted invalid batch')
+            assert not (root / 'bad').exists()
+        for bad_speed in ('turbo', None, True):
+            try:
+                synthesize_batch(['hello'], speed=bad_speed)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError('accepted invalid batch speed')
+        with patch('sys.argv', ['vazir_voice.py', 'batch', json.dumps(lines),
+                               str(root / 'cli'), '--tones', '--speed', 'fast']):
+            main()
+        assert [p.read_bytes() for p in sorted((root / 'cli').glob('*.wav'))] == synthesize_batch(lines, speed='fast')
+    print('vazir_voice v34: PASS (speed, batch, legacy)')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--test', action='store_true')
@@ -3109,6 +3213,13 @@ def main():
     mode = wav.add_mutually_exclusive_group()
     mode.add_argument('--voice', choices=('auto', 'hi', 'ur', 'en'), default='auto')
     mode.add_argument('--tones', action='store_true')
+    batch = commands.add_parser('batch')
+    batch.add_argument('lines', help='JSON text strings ki list')
+    batch.add_argument('directory')
+    batch.add_argument('--speed', choices=('slow', 'normal', 'fast'), default='normal')
+    batch_mode = batch.add_mutually_exclusive_group()
+    batch_mode.add_argument('--voice', choices=('auto', 'hi', 'ur', 'en'), default='auto')
+    batch_mode.add_argument('--tones', action='store_true')
     ramp = commands.add_parser('ramp')
     ramp.add_argument('path')
     ramp.add_argument('output')
@@ -3162,6 +3273,9 @@ def main():
             print(json.dumps(guess_pronunciations(args.text, voice=args.voice), ensure_ascii=False))
         elif args.command == 'tokens':
             print(json.dumps(tokenize(args.text)))
+        elif args.command == 'batch':
+            write_batch(json.loads(args.lines), args.directory,
+                        voice=None if args.tones else args.voice, speed=args.speed)
         elif args.command in ('suno', 'analyze'):
             print(json.dumps(suno(args.path, silence_threshold=args.silence_threshold,
                                   min_silence=args.min_silence), allow_nan=False))
