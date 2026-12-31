@@ -566,10 +566,10 @@ def _threat_report_selftest():
     assert g.threat_report() == {'side': 'w', 'pieces': []}
     assert g.threat_report('b') == {'side': 'b', 'pieces': []}
     assert g.__dict__ == before
-    g = Chess.from_fen('4k3/8/8/8/8/2b5/8/R3K3 w - - 0 1')
+    g = Chess.from_fen('4k3/8/8/8/8/2b5/8/R6K w - - 0 1')
     before = copy.deepcopy(g.__dict__)
     assert g.threat_report()['pieces'] == [{'square': 'a1', 'piece': 'R', 'defended': False}]
-    defended = Chess.from_fen('4k3/8/8/8/8/2b5/8/RR2K3 w - - 0 1')
+    defended = Chess.from_fen('4k3/8/8/8/8/2b5/8/RR5K w - - 0 1')
     assert defended.threat_report()['pieces'] == [{'square': 'a1', 'piece': 'R', 'defended': True}]
     pawn = Chess.from_fen('4k3/8/8/8/8/2p5/1R6/4K3 w - - 0 1')
     assert pawn.threat_report()['pieces'][0]['square'] == 'b2'
