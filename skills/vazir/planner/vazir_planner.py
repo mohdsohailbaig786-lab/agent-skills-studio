@@ -1134,7 +1134,61 @@ def _prerequisite_closure_selftest():
     print('PLANNER prerequisite_closure selftest PASS')
 
 
+def tag_effort(value):
+    """Summarize labeled-plan work by tag, with a separate untagged bucket.
+
+    Tags overlap: a task contributes once to each of its normalized tags.
+    Therefore bucket totals are NOT additive. Counts/minutes split pending
+    and done work; these are effort estimates, not elapsed time or a schedule.
+    Validation uses _step_plan; no input mutation, execution or queue changes.
+    """
+    rows = _step_plan(value)['tasks']
+    def bucket():
+        return {'pending_count': 0, 'done_count': 0,
+                'pending_minutes': 0, 'done_minutes': 0}
+    tags, untagged, total = {}, bucket(), bucket()
+    for row in rows:
+        state = row['status']
+        targets = [tags.setdefault(tag, bucket()) for tag in sorted(set(row['tags']))]
+        for target in [total] + (targets if targets else [untagged]):
+            target[state + '_count'] += 1
+            target[state + '_minutes'] += row['estimated_minutes']
+    return {'total': total, 'untagged': untagged,
+            'tags': {tag: tags[tag] for tag in sorted(tags)}}
+
+
+def _tag_effort_selftest():
+    value = plan_steps('Release', [
+        {'id': 'a', 'title': 'Draft', 'tags': [' qa ', 'qa', 'docs'],
+         'estimated_minutes': 7},
+        {'id': 'b', 'title': 'Ship', 'tags': ['qa'], 'status': 'done',
+         'estimated_minutes': 3},
+        {'id': 'c', 'title': 'Note', 'estimated_minutes': 2}])
+    before = deepcopy(value)
+    report = tag_effort(value)
+    assert report['total'] == {'pending_count': 2, 'done_count': 1,
+                               'pending_minutes': 9, 'done_minutes': 3}
+    assert report['tags']['qa'] == {'pending_count': 1, 'done_count': 1,
+                                   'pending_minutes': 7, 'done_minutes': 3}
+    assert list(report['tags']) == ['docs', 'qa']
+    assert report['untagged']['pending_minutes'] == 2
+    report['tags']['qa']['pending_minutes'] = -1
+    assert value == before
+    assert tag_effort(plan_steps('Empty', []))['tags'] == {}
+    assert tag_effort(plan_steps('Unsplit goal'))['total']['pending_count'] == 0
+    for bad in (None, {}, {'goal': 'x', 'questions': [], 'tasks': [
+            {'id': 'a', 'title': 'A', 'tags': [1]}]}):
+        try:
+            tag_effort(bad)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('invalid tag effort input accepted')
+    print('PLANNER tag_effort selftest PASS')
+
+
 def selftest():
+    _tag_effort_selftest()
     _prerequisite_closure_selftest()
     """Run the offline planner tests and fail if any assertion fails."""
     _schedule_analysis_selftest()
