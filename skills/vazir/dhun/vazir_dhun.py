@@ -1,8 +1,10 @@
-"""DHUN v1: chhoti monophonic dhun ko offline PCM16 WAV mein banayein.
+"""DHUN v2: chhoti polyphonic dhun ko offline PCM16 WAV mein banayein.
 
 Misal: python vazir_dhun.py "sa re ga ma pa dha ni sa5" nayi.wav --tempo 120
 A-G (C4 pehle se), octave 3..6, sa/re/ga/ma/pa/dha/ni aur '-' waqfa.
-Har note aik beat; sa=C, re=D, ga=E, ma=F, pa=G, dha=A, ni=B.
+C# aur Bb bhi chalein; C4+E4+G4 aik chord, A4@0.5 aadha volume.
+Chord ke har sur par @volume lag sakta hai; 0 khamosh aur 1 poora.
+Har note ya chord aik beat; sa=C, re=D, ga=E, ma=F, pa=G, dha=A, ni=B.
 Yeh fixed C-major mapping hai, raag ya asli saaz/speech engine nahin.
 1..64 notes, tempo 30..300 BPM, kul 120 second tak. 22050 Hz mono,
 little-endian signed PCM16; sine ke dono siron par 5ms fade hai.
@@ -12,6 +14,7 @@ Sirf Python stdlib; koi network, API, model ya import-time kaam nahin.
 Selftest: python vazir_dhun.py --test (test_dhun.py saath rakhein).
 """
 import math
+import re
 import struct
 import wave
 
@@ -31,10 +34,44 @@ def frequency(note):
     if token and token[-1].isdigit():
         octave = int(token[-1])
         token = token[:-1]
+    accidental = 0
+    if len(token) == 2 and token[0] in 'abcdefg' and token[1] in '#b':
+        accidental = 1 if token[1] == '#' else -1
+        token = token[0]
     letter = ALIASES.get(token, token.upper())
     if letter not in SEMITONES or not 3 <= octave <= 6:
         raise ValueError('note A-G ya sa re ga ma pa dha ni, octave 3..6 chahiye')
-    return 440.0 * 2 ** ((SEMITONES[letter] + 12 * (octave - 4)) / 12)
+    return 440.0 * 2 ** ((SEMITONES[letter] + accidental + 12 * (octave - 4)) / 12)
+
+
+def event(note):
+    """C#4+E4@0.5 jaisa aik beat parhein; har sur ka volume 0..1 hai.
+
+    Plus se 1..16 sur aik saath bajte hain; @ ke baghair volume 1 hai.
+    Chord ka mix suron ki tadaad se taqseem hota hai taa-ke clipping na ho.
+    Saada v1 note ke liye purana float nateeja barqarar rehta hai.
+    """
+    if not isinstance(note, str):
+        raise ValueError('note matn hona chahiye')
+    if '+' not in note and '@' not in note:
+        return frequency(note)
+    parts = note.split('+')
+    if not 1 <= len(parts) <= 16:
+        raise ValueError('chord mein 1..16 sur chahiye')
+    voices = []
+    for part in parts:
+        fields = part.split('@')
+        if len(fields) > 2:
+            raise ValueError('har sur ka sirf aik volume chahiye')
+        volume = 1.0
+        if len(fields) == 2:
+            if not re.fullmatch(r'(?:[01](?:\.[0-9]+)?|\.[0-9]+)', fields[1]):
+                raise ValueError('volume 0..1 finite adad chahiye')
+            volume = float(fields[1])
+            if not 0 <= volume <= 1:
+                raise ValueError('volume 0..1 chahiye')
+        voices.append((frequency(fields[0]), volume))
+    return tuple(voices)
 
 
 def plan(notes, tempo=120):
@@ -45,7 +82,7 @@ def plan(notes, tempo=120):
         notes = notes.replace(',', ' ').split()
     if not isinstance(notes, (list, tuple)) or not 1 <= len(notes) <= 64:
         raise ValueError('1..64 notes chahiye')
-    hz = [frequency(n) for n in notes]
+    hz = [event(n) for n in notes]
     if len(hz) * 60 / tempo > 120:
         raise ValueError('dhun 120 second se bari hai')
     bounds = [math.floor(i * RATE * 60 / tempo + 0.5) for i in range(len(hz) + 1)]
@@ -65,7 +102,12 @@ def melody_wav(notes, output, tempo=120):
                 samples = bytearray()
                 for i in range(count):
                     gain = min(1.0, i / fade, (count - 1 - i) / fade)
-                    value = round(12000 * gain * math.sin(2 * math.pi * hz * i / RATE))
+                    if isinstance(hz, tuple):
+                        signal = sum(v * math.sin(2 * math.pi * f * i / RATE)
+                                     for f, v in hz) / len(hz)
+                    else:
+                        signal = math.sin(2 * math.pi * hz * i / RATE)
+                    value = round(12000 * gain * signal)
                     samples.extend(struct.pack('<h', value))
                 wav.writeframesraw(samples)
     return {'frames': sum(n for _, n in events), 'sample_rate': RATE, 'notes': len(events)}
@@ -88,7 +130,7 @@ def main():
     args = parser.parse_args()
     if args.test:
         selftest()
-        print('PASS: DHUN v1 selftests')
+        print('PASS: DHUN v2 selftests')
     elif args.notes is None or args.output is None:
         parser.error('notes aur nayi WAV ka path chahiye')
     else:
