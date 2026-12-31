@@ -313,3 +313,25 @@ python3 skills/sitara/mood_hour_profile.py --test
 Existing normal/messy/adhura tests retained. New tests cover zero/full/half opacity, alpha multiplication, 64 sub-byte-alpha layers (no premature rounding), input preservation, default equivalence, invalid/nonfinite/boolean/list-shape inputs, hidden-invalid colors and CLI exit 2. MOOD tests cover skewed sampling, within-day mixed moods, offset-local dates, weekday filtering, min_days, empty bins, order invariance, defensive input handling, strict booleans and CLI paths. Each selftest assertion fails nonzero. Existing workflow automatically runs both --test interfaces.
 
 Code commits: 965bbe6257ae53d6952bdd5770c3a10779ebc4ad (RANG), c35b2f3bec07869a51e81837fae2f331d2910266 (MOOD). Saved sources checked exactly against intended text via GitHub contents API. Gate is the final pushed revision's Actions summary: both upgraded companions and original RANG/MOOD selftests must PASS. This documentation commit needs its own post-push gate; final task report links that run. No prior green run is substituted. Other modules' failures, if present, are reported separately and do not block this scoped round.
+
+## Naya round: requirement headroom aur exact calendar lags — 2026-12-31
+
+Existing companions upgraded; koi duplicate module nahin banaya. Original RANG v4 / MOOD v3, router aur state storage unchanged. Sirf skills/sitara/ ki teen files badli hain.
+
+- rang_shared_foreground.py: optional ranking_mode="headroom" har surface ke contrast ratio ko us surface ke required AA/AAA normal/large threshold se divide karke minimum headroom maximize karta hai. Feasible candidates hamesha pehle, phir six-decimal minimum headroom, phir input order. minimum_headroom aur bottleneck_background_index milte hain. Is se mixed body/display requirements ke liye sirf raw worst ratio ke bajaye relative requirement margin chuna ja sakta hai. Omitted/default "worst_ratio" ka output unchanged. RANG ke rounded ratios reuse; full accessibility certification nahin.
+- mood_daily_transitions.py: optional comparison_lag_days integer 1..366 exact calendar distance par observed daily labels compare karta hai. lag_comparison mein counts, conditional row probabilities aur pair_count milte hain. Misal 7 din se week-apart observations; beech ki entries hon tab bhi exact pair count hota hai. Adjacent transitions aur max_gap_days unchanged, missing dates invent nahin hote. Existing latest-daily/tie/UTC versus naive-wall semantics reuse. Empty rows null. Yeh sampled associations hain, duration, diagnosis ya future prediction nahin; exports local/private rakho.
+
+Duplicate review: existing Sitara inventory, BATCHES history, original RANG/MOOD guides, shared-foreground and daily-transition sources plus workflow inspected. Existing shared ranking explicitly used raw worst ratio, not normalized headroom; existing daily transitions used adjacent observed dates only, not exact lag comparisons. Palettes, gradients, compositing, tag breakdown, hourly/day-balanced profiles and daily runs are not reimplemented. No third-party code copied, new dependencies, network calls, state writes or import-time I/O added.
+
+Run from repo root:
+
+```sh
+python3 skills/sitara/rang_shared_foreground.py --test
+python3 skills/sitara/mood_daily_transitions.py --test
+python3 skills/sitara/rang_shared_foreground.py --data '{"candidates":["#000","#fff"],"backgrounds":["#fff","#000"],"background_levels":["AAA_normal","AA_large"],"ranking_mode":"headroom"}'
+python3 skills/sitara/mood_daily_transitions.py --data '{"entries":[],"comparison_lag_days":7}'
+```
+
+Existing selftests retained. Added normalized bottleneck arithmetic, infeasible ranking, ties, default equivalence, invalid ranking modes; exact lag pairs despite intervening days, empty rows/input, UTC boundaries, year-9999 overflow guard, input preservation and invalid boolean/type/range tests. CLI dispatch continues to expose both via --data and rejects invalid input with exit 2; assertions fail nonzero.
+
+Code commits: 504f3c1a232dcbb17f493188be27379bcbeacb67 (RANG), 500e79e7303495dc6f0154fa65789d66b6e0e0a2 (MOOD). Saved source text checked exactly against intended source. Code run Skill selftests #916 succeeded; final documentation revision still needs its own post-push gate. Final task report links that final run and individual module PASS rows; other-module failures are reported separately, not used to block this scoped round.
