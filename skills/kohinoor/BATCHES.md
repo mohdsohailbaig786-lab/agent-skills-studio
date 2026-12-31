@@ -274,3 +274,31 @@ Release gate: inspect Skill selftests on the final documentation commit, and
 require all four module rows PASS. Other module failures are reported separately,
 not edited. Final task report records exact commits and Actions run evidence;
 this note does not assert a test result before that run completes.
+
+## KHAZANA v6 / DREAM v5 — loss and review planning (2026-12-31)
+
+Scope: only `skills/vazir/khazana/`, `skills/vazir/dream/` and this file.
+TEAM.md, shared indexes, workflow and all other modules remain untouched.
+
+- KHAZANA `removal_impact` / `impact`: simulate the loss of one indexed archive
+  path. Show before/after copies and shortfalls, remaining paths and newly
+  uncovered sources. Reuses v5 `source_coverage`; never deletes or verifies
+  bytes. Missing targets already count zero; unindexed targets are errors.
+- DREAM `review_gaps` / `--review-gaps`: inclusive missing-summary runs and
+  longest gap within a 1..366-day UTC review. Reuses v4 `review_calendar` and
+  existing `skills/kohinoor/sequence_gaps.py` without changing that helper.
+  Saved/tag-filtered days interrupt gaps; missing summary is not inactivity.
+
+Duplicate review: read current module implementations, both selftest suites,
+READMEs, workflow and Kohinoor inventory/sequence_gaps before implementation.
+Existing ZIP restore/verify/backup/rebuild/stats/coverage and DREAM priority,
+steps, recall/search/recurrence/calendar remain in place. The new APIs are
+domain-specific compositions, not replacement ZIP or date-gap engines.
+
+Regression additions cover last-copy versus already-missing archive loss,
+partial overlap, invalid input, absent indexes/logs, leap-day and boundary
+gaps, tag filtering, 366-day ranges, CLI output and no-write guarantees.
+Run both the module and selftest.py in each module folder with `--test`.
+The existing workflow discovers all four files; completion requires their
+post-push Actions rows to say PASS, independent of unrelated module failures.
+Actions results are reported with the final task result, not presumed here.
