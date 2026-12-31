@@ -540,3 +540,47 @@ Observed code-complete run #847: Success, 1m 1s. All three new companion
 individually PASS; no FAIL table rows observed. Source commit
 f76587c49300e48070792493475be03fe549f20d. Tests executed in GitHub Actions.
 Final documentation-only push still needs its own post-push verification.
+
+## Next-level round — publication buckets, pagination yield and nested roots (2026-12-31)
+
+Three explicit offline companions in skills/toofan; core KHABAR/TALASH/WATCH APIs in skills/vazir unchanged. No workflow, router, shared index or other member code edited.
+
+### Duplicate review
+
+Reviewed current core source/API outlines and KHABAR/TALASH/WATCH guides, current Toofan file inventory and this BATCHES history. Existing chronology audits adjacent date ordering, not an explicit interval histogram; edition delta compares revisions. Existing rank fusion/drift compares providers or time snapshots, not repeated results across numbered pages. Existing WATCH burst/lifecycle/recreation/poll-gap tools inspect events/observations, not saved watch-root and snapshot overlap. No matching specialized feature appeared in that reviewed scope; this is repository-scoped novelty, not a worldwide claim.
+
+### New companions and boundaries
+
+- [khabar_time_buckets.py](khabar_time_buckets.py): fixed-width UTC publication buckets anchored to explicit start, over [start,end). Includes zero-count buckets, final partial bucket, original one-based row positions and separate missing/invalid/before/at-or-after-end positions. Aware ISO/RFC datelines only; timezone offsets normalize. Counts supplied headline rows, not deduplicated stories. Empty bins are NOT proof of a news blackout, feed completeness or truth. Does not fetch, sort or mutate KHABAR output. Successful edition required (omitted ok accepted for legacy saved data; explicit non-true rejected).
+- [talash_page_overlap.py](talash_page_overlap.py): numbered saved pages of one explicitly labelled query/provider; sorts pages numerically, reports missing/failed pages, within-page duplicate positions, cross-page first occurrences, unique URLs and per-page new-URL fraction. Failed pages remain unknown, not empty. Fraction uses unique new URLs / unique page URLs; empty success gives null. Exact URL strings, no canonicalization or quality scoring. Caller supplies comparable externally recorded pages; existing SearchClient does not automatically emit this envelope. No pagination fetches or end-of-results inference.
+- [watch_root_overlap.py](watch_root_overlap.py): saved WATCH version-1 state, lexical ancestor/descendant root pairs and actual shared snapshot path keys. Component boundaries prevent /a matching /ab. Nested roots without shared keys are potential overlap only; snapshots do not establish live overlap or duplicate hook execution. Only normalized absolute POSIX paths; dot/empty components, trailing slash except /, controls and backslashes rejected. Windows paths unsupported. Patterns, commands, metadata values and history ignored; no filesystem/symlink checks, hook execution or state mutation.
+
+### Commands and examples
+
+All three: stdlib only, side-effect-free imports, analyze(data), selftest(), JSON stdin/stdout; invalid input exits 2; --test runs deterministic offline tests. CLI reads at most 2,000,000 characters. Use trusted saved inputs; outputs may contain private URLs/paths and must not be committed. Repeated JSON object keys use stdlib last-value behavior.
+
+    python3 skills/toofan/khabar_time_buckets.py --test
+    python3 skills/toofan/talash_page_overlap.py --test
+    python3 skills/toofan/watch_root_overlap.py --test
+
+Normal use: replace --test with stdin redirection from the matching saved envelope.
+
+KHABAR: <=10000 rows, <=1000 buckets, integer bucket_seconds 1..31536000 (boolean rejected):
+
+    {"edition":{"headlines":[{"published":"2026-12-31T00:00:00Z"}]},"start":"2026-12-31T00:00:00Z","end":"2026-12-31T02:30:00Z","bucket_seconds":3600}
+
+TALASH: <=100 pages (unique positive numbers <=10000), <=1000 result rows per successful page and <=10000 total; HTTP(S) URLs without credentials, bad ports, whitespace or controls, <=8000 characters:
+
+    {"query":"water","provider":"wikipedia","pages":[{"page":1,"ok":true,"results":[{"url":"https://example.org/a"}]},{"page":2,"ok":false},{"page":3,"ok":true,"results":[{"url":"https://example.org/a"}]}]}
+
+WATCH: <=200 roots, <=10000 snapshot files per root and <=50000 total; paths <=4000 characters; every snapshot key must be within its own root (or equal for a watched file). Saved state can be passed directly; snapshots' [mtime_ns,size] values are not interpreted:
+
+    {"version":1,"watches":{"/demo":{"snapshot":{"/demo/a":[1,2]}} ,"/demo/a":{"snapshot":{"/demo/a":[1,2]}}}}
+
+Selftests cover timezone-equivalent datelines, half-open/end boundaries, final partial/empty bins, unknown dates and malformed inputs; numeric pagination order, gap/failed pages, within/across-page repeats, exact spelling, empty ratios and URL validation; root/path boundary checks, /, watched files, no-overlap empty snapshots, outside-root rejection and input immutability. No local Python execution claimed: tests run in GitHub Actions.
+
+### Code-complete Actions gate
+
+Code commits: 14cf136 (KHABAR), ff35d34 (TALASH), eeec2d5 (WATCH). Code-complete Skill selftests #870: Success, 1m 5s, source eeec2d5033460799cfad718a3dac4f3d0801dc20. All three new companion --test rows AND original KHABAR/TALASH/WATCH executable/selftest rows individually PASS; no FAIL table rows observed. Evidence: https://github.com/mohdsohailbaig786-lab/agent-skills-studio/actions/runs/53002354862
+
+This documentation push still requires its own final post-push Actions check before reporting completion. The current boss gate is the owned modules' PASS rows; unrelated failures must be noted separately, not used to block or edit other members' modules.
