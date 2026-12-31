@@ -1,4 +1,5 @@
 """v22: tags, pending/done aur JSON round-trip ab dastiyab hain.
+Naya advisory API: schedule_analysis(plan_steps(...)): baseline CPM timings/slack; done tasks included.
 
 mark_step(plan, id, status), step_progress(plan), export_json(plan) aur
 load_json(text) labeled plans ke liye hain; purani queue joon ki toon hai.
@@ -893,8 +894,76 @@ def spawn_subagents(task, count, *, worker, enabled=False, max_workers=4):
     return run
 
 
+def schedule_analysis(value):
+    """Return CPM timings in minutes for a validated plan_steps() result.
+
+    Unlimited workers, zero handoff time, full baseline (done tasks included).
+    This is an advisory lower bound, not a resource schedule or deadline.
+    All zero-slack tasks are critical, including parallel tied paths.
+    Input is never mutated; existing graph/estimate validation is reused.
+    """
+    rows = _step_plan(value)["tasks"]
+    early, children = {}, {row["id"]: [] for row in rows}
+    for row in rows:
+        key = row["id"]
+        start = max((early[dep][1] for dep in row["depends_on"]), default=0)
+        early[key] = (start, start + row["estimated_minutes"])
+        for dep in row["depends_on"]:
+            children[dep].append(key)
+    duration = max((end for start, end in early.values()), default=0)
+    late = {}
+    for row in reversed(rows):
+        key = row["id"]
+        finish = min((late[child][0] for child in children[key]), default=duration)
+        late[key] = (finish - row["estimated_minutes"], finish)
+    timings = []
+    for row in rows:
+        key = row["id"]
+        timings.append({"id": key, "earliest_start": early[key][0],
+                        "earliest_finish": early[key][1],
+                        "latest_start": late[key][0], "latest_finish": late[key][1],
+                        "slack_minutes": late[key][0] - early[key][0]})
+    return {"duration_minutes": duration,
+            "work_minutes": sum(row["estimated_minutes"] for row in rows),
+            "critical_tasks": [row["id"] for row in timings if row["slack_minutes"] == 0],
+            "tasks": timings}
+
+
+def _schedule_analysis_selftest():
+    p = plan_steps("Release", [
+        {"id": "a", "title": "A", "estimated_minutes": 3},
+        {"id": "b", "title": "B", "estimated_minutes": 5, "depends_on": ["a"]},
+        {"id": "c", "title": "C", "estimated_minutes": 2, "depends_on": ["a"]},
+        {"id": "d", "title": "D", "estimated_minutes": 1, "depends_on": ["b", "c"]}])
+    before = deepcopy(p)
+    report = schedule_analysis(p)
+    assert p == before and report["duration_minutes"] == 9
+    assert report["work_minutes"] == 11 and report["critical_tasks"] == ["a", "b", "d"]
+    by_id = {row["id"]: row for row in report["tasks"]}
+    assert by_id["c"]["slack_minutes"] == 3
+    assert by_id["d"]["earliest_start"] == 8
+    assert schedule_analysis(mark_step(p, "a"))["duration_minutes"] == 9
+    tied = plan_steps("Parallel", [{"id": k, "title": k, "estimated_minutes": 2} for k in ("x", "y")])
+    assert schedule_analysis(tied)["critical_tasks"] == ["x", "y"]
+    empty = schedule_analysis(plan_steps("Clarify"))
+    assert empty == {"duration_minutes": 0, "work_minutes": 0, "critical_tasks": [], "tasks": []}
+    report["tasks"][0]["id"] = "changed"
+    assert p == before
+    for bad in (None, {}, {**p, "tasks": [{"id": "a", "title": "A", "depends_on": ["a"]}]},
+                {**p, "tasks": [{"id": "a", "title": "A", "estimated_minutes": True}]}):
+        try:
+            schedule_analysis(bad)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("invalid schedule accepted")
+    print("PLANNER schedule_analysis selftest PASS")
+
+
 def selftest():
     """Run the offline planner tests and fail if any assertion fails."""
+    _schedule_analysis_selftest()
+
     class PlannerTests(unittest.TestCase):
         def test_v22_tags(self):
             """Tags trim aur deduplicate hon; caller ki list mehfooz rahe."""
