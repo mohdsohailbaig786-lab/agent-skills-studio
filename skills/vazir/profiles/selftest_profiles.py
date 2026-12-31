@@ -1,4 +1,4 @@
-"""PROFILES v1 ki offline jaanch: python selftest_profiles.py --test."""
+"""PROFILES v2 ki offline jaanch: python selftest_profiles.py --test."""
 import argparse
 import importlib.util
 import json
@@ -102,6 +102,74 @@ def run_tests():
                                     capture_output=True, text=True, timeout=10)
             self.assertEqual(result.returncode, 0, result.stderr)
 
+
+        def test_update(self):
+            """Doosre user ko badlein magar active user aur purana data bachayein."""
+            p = self.p
+            p.switch_user('Ali')
+            p.save_profile(memory={'city': 'Lahore'})
+            p.switch_user('Sara')
+            value = {'chai': ['green']}
+            result = p.update('Ali', 'pasand', value)
+            value['chai'].append('black')
+            result['pasand']['chai'].append('red')
+            self.assertEqual(p.current_user(), 'Sara')
+            self.assertEqual(p.switch_user('Ali')['pasand'], {'chai': ['green']})
+            self.assertEqual(p.get_profile()['memory'], {'city': 'Lahore'})
+            p.update('Ali', 'settings', {'lang': 'ur'})
+            p.save_profile(memory={'city': 'Delhi'})
+            self.assertEqual(p.get_profile()['pasand'], {'chai': ['green']})
+            before = p.profile_path('Ali').read_bytes()
+            for field, bad, error in [('memory', [], TypeError), ('tags', 'x', TypeError),
+                                      ('name', 'X', ValueError), ('version', 2, ValueError),
+                                      ('', 1, ValueError), ('pasand', float('nan'), ValueError)]:
+                with self.assertRaises(error):
+                    p.update('Ali', field, bad)
+                self.assertEqual(p.profile_path('Ali').read_bytes(), before)
+            with self.assertRaises(FileNotFoundError):
+                p.update('missing', 'pasand', 'chai')
+
+        def test_tags(self):
+            """Tags bachain, dohrana na ho aur tag se sahi naam milen."""
+            p = self.p
+            p.switch_user('Ali')
+            p.switch_user('Sara')
+            p.add_tag('Ali', ' dost ')
+            p.add_tag('Ali', 'dost')
+            self.assertEqual(p.find_by_tag('DOST'), ['Ali'])
+            p.update('Sara', 'tags', ['dost', 'kaam'])
+            self.assertEqual(p.find_by_tag('dost'), ['Ali', 'Sara'])
+            self.assertEqual(p.switch_user('Ali')['tags'], ['dost'])
+            p.update('Ali', 'tags', [])
+            self.assertEqual(p.find_by_tag('dost'), ['Sara'])
+            self.assertEqual(p.find_by_tag('missing'), [])
+            self.assertEqual(p.current_user(), 'Ali')
+            code = "import vazir_profiles as p; assert p.find_by_tag('DOST') == ['Sara']"
+            result = subprocess.run([sys.executable, '-c', code], cwd=Path(__file__).parent,
+                                    capture_output=True, text=True, timeout=10)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+        def test_search_and_list(self):
+            """Naam aur pasand se dhoondein; list khaali ya mukammal ho."""
+            p = self.p
+            self.assertEqual(p.list(), [])
+            self.assertEqual(p.search('chai'), [])
+            self.assertFalse(p._root().joinpath('data').exists())
+            p.switch_user('Ali')
+            p.update('Ali', 'pasand', 'سبز chai')
+            p.switch_user('Sara')
+            p.save_profile(settings={'pasand': 'coffee'})
+            self.assertEqual(p.list(), ['Ali', 'Sara'])
+            self.assertEqual(p.search('ALI'), ['Ali'])
+            self.assertEqual(p.search('CHAI'), ['Ali'])
+            self.assertEqual(p.search('سبز'), ['Ali'])
+            self.assertEqual(p.search('coffee'), ['Sara'])
+            self.assertEqual(p.search('missing'), [])
+            self.assertEqual(p.search(''), p.list())
+            self.assertEqual(p.current_user(), 'Sara')
+            with self.assertRaises(TypeError):
+                p.search(None)
+
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(ProfilesTests)
     result = unittest.TextTestRunner(verbosity=2).run(suite)
     if not result.wasSuccessful():
@@ -117,3 +185,4 @@ if __name__ == '__main__':
         run_tests()
     else:
         parser.print_help()
+        
