@@ -292,3 +292,24 @@ python3 skills/sitara/mood_hour_profile.py --test
 Existing normal/messy/adhura tests retained. Added mixed requirement boundaries, invalid list lengths/levels, default equivalence, defensive copies, weekday/weekend boundaries, offset-local date, fully excluded input, invalid/duplicate weekdays, excluded-invalid record rejection and filtered CLI tests. Assertions fail nonzero; invalid CLI input exits 2.
 
 Code commits: c3c5a6b (RANG), 58cfc62 (MOOD). Saved Python sources checked exactly against intended source. Existing Skill selftests workflow discovers these --test entry points. Final release gate belongs to this documentation commit too: both upgraded companions plus original RANG/MOOD selftests must PASS on the pushed revision; final task report records that run. Other modules' failures, if any, are noted separately, not used to block this scoped round. No unobserved PASS claimed here.
+
+
+## Naya round: layer opacity aur balanced logging — 2026-12-31
+
+Existing companions upgraded, no duplicate module added:
+
+- **rang_layer_stack.py**: optional `opacities` list has one finite real number 0..1 per layer (booleans rejected). Multiplies that layer's stored alpha without intermediate byte quantization; canvas unchanged. Zero hides a layer but does not skip color validation. None means all 1; legacy output preserved. Useful for previewing translucent brand overlays without editing source colors. Not group opacity, artistic blend modes, image rendering or linear-light compositing.
+- **mood_hour_profile.py**: optional `balance_days=true` adds `day_balanced_percentages` per bucket: first compute each observed local date's mood proportions inside that bucket, then average those dates equally. Nine busy samples on one date and one khush sample on another yield 50/50 instead of raw 90/10. Raw counts, percentages, busiest bucket and min_days flags unchanged. Empty buckets have null balanced percentages; unlogged dates are not votes. Event-local date/weekday semantics and optional weekday filtering retained. These are sampled observations, not duration, diagnosis, causal claims or prediction.
+
+Duplicate review: recursive repo inventory, SKILLS.md, skills/INDEX.md, Sitara BATCHES, original RANG v4/MOOD v3 and existing layer/hour/gradient/daily-transition companions inspected. Watermark opacity concerns rendering a text watermark on image pixels; this feature scales alpha independently in the existing abstract color layer stack. Existing hour profile weights every event; equal-date weighting is new. Existing palette/contrast, gradients, tags, daily runs and state persistence are not reimplemented. Stdlib only, no network/state writes/import-time I/O added. Original modules unchanged.
+
+~~~sh
+python3 skills/sitara/rang_layer_stack.py --data '{"layers":["#f00","#00f"],"opacities":[1,0.5]}'
+python3 skills/sitara/mood_hour_profile.py --data '{"entries":[],"balance_days":true}'
+python3 skills/sitara/rang_layer_stack.py --test
+python3 skills/sitara/mood_hour_profile.py --test
+~~~
+
+Existing normal/messy/adhura tests retained. New tests cover zero/full/half opacity, alpha multiplication, 64 sub-byte-alpha layers (no premature rounding), input preservation, default equivalence, invalid/nonfinite/boolean/list-shape inputs, hidden-invalid colors and CLI exit 2. MOOD tests cover skewed sampling, within-day mixed moods, offset-local dates, weekday filtering, min_days, empty bins, order invariance, defensive input handling, strict booleans and CLI paths. Each selftest assertion fails nonzero. Existing workflow automatically runs both --test interfaces.
+
+Code commits: 965bbe6257ae53d6952bdd5770c3a10779ebc4ad (RANG), c35b2f3bec07869a51e81837fae2f331d2910266 (MOOD). Saved sources checked exactly against intended text via GitHub contents API. Gate is the final pushed revision's Actions summary: both upgraded companions and original RANG/MOOD selftests must PASS. This documentation commit needs its own post-push gate; final task report links that run. No prior green run is substituted. Other modules' failures, if present, are reported separately and do not block this scoped round.
