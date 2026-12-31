@@ -392,7 +392,66 @@ def _stability_gate_selftest():
     print('SPEED stability_gate selftest PASS')
 
 
+def elapsed_breakdown(rows):
+    """Attribute observed serial benchmark elapsed time, including failures.
+
+    Returns descending seconds (module-name ties), per-status totals and
+    cumulative percentages. Zero-total shares are None, not fabricated zero
+    measurements. This is attribution, not a speed ranking, correctness gate,
+    CPU profile, parallel makespan or an estimate of possible optimization.
+    Validates all benchmark rows; does not execute work or change _last.
+    """
+    compare_runs(rows, [])
+    try:
+        total = math.fsum(row['seconds'] for row in rows)
+        by_status = {status: math.fsum(row['seconds'] for row in rows
+                                      if row['status'] == status)
+                     for status in ('PASS', 'FAIL', 'TIMEOUT', 'ERROR')}
+    except OverflowError as exc:
+        raise ValueError('elapsed total is too large') from exc
+    modules, elapsed = [], []
+    for row in sorted(rows, key=lambda row: (-row['seconds'], row['module'])):
+        seconds = row['seconds']
+        elapsed.append(seconds)
+        modules.append({'module': row['module'], 'status': row['status'],
+                        'seconds': seconds,
+                        'percent': seconds / total * 100 if total else None,
+                        'cumulative_percent': math.fsum(elapsed) / total * 100 if total else None})
+    return {'total_seconds': total, 'seconds_by_status': by_status, 'modules': modules}
+
+
+def _elapsed_breakdown_selftest():
+    from copy import deepcopy
+    rows = [{'module': 'b', 'seconds': 1, 'status': 'FAIL'},
+            {'module': 'a', 'seconds': 1, 'status': 'PASS'},
+            {'module': 'c', 'seconds': 2, 'status': 'TIMEOUT'}]
+    before = deepcopy((rows, _last))
+    report = elapsed_breakdown(rows)
+    assert report['total_seconds'] == 4
+    assert report['seconds_by_status'] == {'PASS': 1, 'FAIL': 1, 'TIMEOUT': 2, 'ERROR': 0}
+    assert [r['module'] for r in report['modules']] == ['c', 'a', 'b']
+    assert [r['percent'] for r in report['modules']] == [50, 25, 25]
+    assert [r['cumulative_percent'] for r in report['modules']] == [50, 75, 100]
+    report['modules'][0]['module'] = 'changed'
+    assert (rows, _last) == before
+    assert elapsed_breakdown([])['modules'] == []
+    assert elapsed_breakdown([{'module': 'z', 'seconds': 0, 'status': 'ERROR'}])['modules'][0]['percent'] is None
+    for bad in (None, [rows[0], rows[0]], [{'module': 'x', 'seconds': -1, 'status': 'PASS'}],
+                [{'module': 'x', 'seconds': True, 'status': 'PASS'}],
+                [{'module': 'x', 'seconds': float('nan'), 'status': 'PASS'}],
+                [{'module': 'x', 'seconds': 1, 'status': 'UNKNOWN'}],
+                [{'module': str(i), 'seconds': 1e308, 'status': 'PASS'} for i in range(2)]):
+        try:
+            elapsed_breakdown(bad)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('invalid elapsed breakdown input accepted')
+    print('SPEED elapsed_breakdown selftest PASS')
+
+
 def selftest():
+    _elapsed_breakdown_selftest()
     _stability_gate_selftest()
     _budget_report_selftest()
     """Alag selftest file se offline normal, adhure aur nakaam cases jaancho."""
