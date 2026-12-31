@@ -1,5 +1,6 @@
 """KHAZANA ke offline imtehan; sirf arzi files aur koi asli archive nahin."""
 
+import hashlib
 import importlib.util
 import json
 import os
@@ -42,7 +43,8 @@ class KhazanaTests(unittest.TestCase):
         self.assertEqual(k.list_archives(self.index), [record])
         self.assertEqual(k.find_file(self.b, self.index), [
             {"archive": str(self.out), "source": str(self.b),
-             "member": self.b.name, "size": self.b.stat().st_size}])
+             "member": self.b.name, "size": self.b.stat().st_size,
+             "sha256": hashlib.sha256(self.b.read_bytes()).hexdigest()}])
         self.assertEqual(k.find_file(self.root / "absent", self.index), [])
 
     def test_multiple_archives_and_deleted_source(self):
@@ -199,6 +201,111 @@ class KhazanaTests(unittest.TestCase):
         self.assertEqual(k.missing_archives(self.index), [record])
         self.assertEqual(k.list_archives(self.index), [record])
         self.assertEqual(self.index.read_bytes(), before)
+
+
+    def test_checksum_case(self):
+        """Khali aur bhari file ke hashes ZIP ke bytes se milne chahiye."""
+        record = k.archive([self.a, self.b], self.out, self.index)
+        self.assertEqual([f["sha256"] for f in record["files"]],
+                         [hashlib.sha256(p.read_bytes()).hexdigest() for p in (self.a, self.b)])
+        self.assertEqual(k.list_archives(self.index), [record])
+        self.b.write_bytes(b"source changed")
+        self.assertTrue(k.verify(self.out, self.index)["ok"])
+
+    def test_verify_case(self):
+        """Sahi CRC wala badla content bhi SHA-256 se pakra jaye."""
+        k.archive([self.b], self.out, self.index)
+        before = self.index.read_bytes()
+        self.b.unlink()
+        self.assertTrue(k.verify(self.out, self.index)["ok"])
+        with zipfile.ZipFile(self.out, "w") as z:
+            z.writestr(self.b.name, b"SALAM DUNIYA")
+        self.assertTrue(k.check_integrity(self.out)["ok"])
+        self.assertFalse(k.verify(self.out, self.index)["ok"])
+        self.assertEqual(self.index.read_bytes(), before)
+        self.out.unlink()
+        self.assertFalse(k.verify(self.out, self.index)["ok"])
+
+    def test_verify_member_set(self):
+        """Ghayab, izafi aur dohray members ko bhi nakaam kahe."""
+        k.archive([self.b], self.out, self.index)
+        for names in ([], [self.b.name, "extra"], [self.b.name, self.b.name]):
+            with zipfile.ZipFile(self.out, "w") as z:
+                for name in names:
+                    z.writestr(name, b"salam duniya")
+            self.assertFalse(k.verify(self.out, self.index)["ok"])
+        self.out.write_bytes(b"broken")
+        self.assertFalse(k.verify(self.out, self.index)["ok"])
+        with self.assertRaises(ValueError):
+            k.verify(self.root / "unindexed.zip", self.index)
+
+    def test_duplicate_case(self):
+        """Badle naam ka wahi content do archives mein ek group banaye."""
+        other = self.root / "other.txt"
+        other.write_bytes(self.b.read_bytes())
+        k.archive([self.a, self.b, other], self.out, self.index)
+        self.assertEqual(k.duplicates(self.index), [])
+        second = self.root / "two.zip"
+        k.archive([other], second, self.index)
+        before = self.index.read_bytes()
+        groups = k.duplicates(self.index)
+        self.assertEqual(len(groups), 1)
+        self.assertEqual(groups[0]["sha256"], hashlib.sha256(b"salam duniya").hexdigest())
+        self.assertEqual(len(groups[0]["files"]), 3)
+        self.assertEqual({f["archive"] for f in groups[0]["files"]}, {str(self.out), str(second)})
+        self.assertEqual(self.index.read_bytes(), before)
+        other.write_bytes(b"different")
+        third = self.root / "three.zip"
+        k.archive([other], third, self.index)
+        self.assertEqual(len(k.duplicates(self.index)[0]["files"]), 3)
+
+    def test_legacy_case(self):
+        """Purana be-hash index list, find, restore aur integrity mein chale."""
+        record = k.archive([self.b], self.out, self.index)
+        del record["files"][0]["sha256"]
+        self.index.write_text(json.dumps({"version": 1, "archives": [record]}))
+        before = self.index.read_bytes()
+        self.assertEqual(k.list_archives(self.index), [record])
+        self.assertEqual(k.find_file(self.b, self.index)[0]["member"], self.b.name)
+        self.assertTrue(k.check_integrity(self.out)["ok"])
+        self.assertEqual(k.missing_archives(self.index), [])
+        target = self.root / "restored.txt"
+        k.restore(self.out, self.b.name, target)
+        self.assertEqual(target.read_bytes(), self.b.read_bytes())
+        result = k.verify(self.out, self.index)
+        self.assertFalse(result["ok"])
+        self.assertIn("legacy", result["issues"][0]["reason"])
+        self.assertEqual(k.duplicates(self.index), [])
+        self.assertEqual(self.index.read_bytes(), before)
+        k.archive([self.b], self.root / "new.zip", self.index)
+        self.assertEqual(k.list_archives(self.index)[0], record)
+
+    def test_invalid_checksum(self):
+        """Ghalat hash ki soorat index ko chhere baghair mana kare."""
+        record = k.archive([self.b], self.out, self.index)
+        for digest in (None, 12, "x" * 64, "a" * 63, "A" * 64):
+            record["files"][0]["sha256"] = digest
+            self.index.write_text(json.dumps({"version": 1, "archives": [record]}))
+            with self.assertRaises(ValueError):
+                k.list_archives(self.index)
+
+    def test_v3_cli(self):
+        """Naye CLI commands ka JSON aur nakaami exit status jaanche."""
+        def run(*args):
+            return subprocess.run([sys.executable, str(MODULE), "--index", str(self.index), *args],
+                                  cwd=self.root, capture_output=True, text=True)
+        k.archive([self.b], self.out, self.index)
+        k.archive([self.b], self.root / "two.zip", self.index)
+        result = run("verify", str(self.out))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(json.loads(result.stdout)["ok"])
+        result = run("duplicates")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(json.loads(result.stdout)), 1)
+        self.out.write_bytes(b"broken")
+        result = run("verify", str(self.out))
+        self.assertEqual(result.returncode, 1)
+        self.assertFalse(json.loads(result.stdout)["ok"])
 
 
 def selftest():
