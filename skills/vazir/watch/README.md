@@ -1,4 +1,4 @@
-# Vazir WATCH v2
+# Vazir WATCH v3
 
 Stdlib-only polling: `os.scandir`, `mtime_ns` aur file size. Third-party watchdog nahin.
 
@@ -52,3 +52,43 @@ python skills/vazir/watch/vazir_watch.py --state /tmp/watch.json history --limit
 ```
 
 Selftests mein pattern filter, add/change/delete, persistent history aur tamam purane regression cases hain.
+
+## v3: history filters aur CSV
+
+Purane `check()`, patterns aur hooks waise hi hain. Har naye changed-root record
+mein UTC ISO-8601 `timestamp` bhi hai; file events ka purana type/path format nahin badla.
+
+- `history(limit=None, event_type=None, since=None, until=None, patterns=None)`:
+  type `add`, `change` ya `delete` chuno. Ghalat type reject hota hai.
+- `patterns` basename ya root-relative glob/string-list hai; type aur glob dono
+  diye hon to dono milna zaroori hai. Chhante root ke events aur added/modified/deleted
+  ek doosre se milte hain; be-event root nikal jata hai.
+- `since` aur `until` ISO-8601 strings hain, dono hudood shamil hain. Date-only
+  ya timezone ke baghair waqt UTC hai; offsets aur Z qabool hain. Ulta range aur
+  ghalat waqt ValueError dete hain. Timestamp detection ka waqt hai, file mtime nahin.
+- Purani be-timestamp v2 history bina waqt filter waisi hi milti hai. Waqt filter
+  lagne par usay chhorte hain, koi farzi timestamp nahin lagate.
+- Limit filters ke baad changed-root records par lagti hai, file rows par nahin.
+  History read-only deep copy hai; hooks, snapshots ya state file nahin badalti.
+- `export_csv(...)` wohi filters leta hai, CSV string deta hai. Header
+  `timestamp,root,type,path` aur har file event ki ek row hai. Purane timestamp
+  ki jagah khaali cell; khaali result mein sirf header. csv.writer quoting se
+  comma, quote, Unicode aur newline wale paths round-trip hote hain.
+  API khud koi export file nahin likhti; caller UTF-8 aur newline="" ke saath likhe.
+- Module-level `history(...)` aur `export_csv(...)` bhi yehi arguments lete hain.
+
+```python
+recent = w.history(event_type="change", since="2026-01-01T00:00:00Z",
+                   until="2026-12-31T23:59:59Z", patterns="*.py")
+with open("events.csv", "w", encoding="utf-8", newline="") as out:
+    out.write(w.export_csv(event_type="add"))
+```
+
+```sh
+python skills/vazir/watch/vazir_watch.py --state /tmp/watch.json history --type change --since 2026-01-01 --until 2027-01-01 --pattern "*.py" --limit 5
+python skills/vazir/watch/vazir_watch.py --state /tmp/watch.json export --type add > events.csv
+```
+
+v3 selftests type/glob intersection, inclusive time bounds, timezone offsets,
+legacy history, CSV quoting/Unicode/newlines, CLI aur wrappers cover karte hain.
+Tamam 11 v2 regression tests bhi barqarar hain.
