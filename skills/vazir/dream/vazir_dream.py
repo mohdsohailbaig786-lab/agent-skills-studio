@@ -688,6 +688,90 @@ def _transitions_selftest():
         unittest.defaultTestLoader.loadTestsFromTestCase(TransitionTests)).wasSuccessful()
 
 
+def tag_changes(start, end, tag=None):
+    """Explicit tag deltas for consecutive calendar dates both saved in view.
+
+    Missing/filtered dates break adjacency; never bridge gaps or read memory.
+    Latest saved summary per day wins. No summary text or activity inference.
+    """
+    calendar = review_calendar(start, end, tag)
+    indexed = {item["date"]: item for item in _dreams()}
+    changes = []
+    for before, after in zip(calendar["days"], calendar["days"][1:]):
+        if before["status"] != "saved" or after["status"] != "saved":
+            continue
+        old = set(indexed[before["date"]]["tags"])
+        new = set(indexed[after["date"]]["tags"])
+        changes.append({"from": before["date"], "to": after["date"],
+            "added": sorted(new - old), "removed": sorted(old - new),
+            "retained": sorted(old & new), "changed": old != new})
+    return {"start": start, "end": end, "tags": calendar["tags"],
+            "changes": changes, "compared_pairs": len(changes),
+            "changed_pairs": sum(item["changed"] for item in changes),
+            "skipped_pairs": len(calendar["days"]) - 1 - len(changes)}
+
+
+def _tag_changes_selftest():
+    """Offline latest-tag deltas, gap separation, limits and CLI regression."""
+    import tempfile
+    import unittest
+    import subprocess
+    from unittest.mock import patch
+
+    class TagChangeTests(unittest.TestCase):
+        def test_deltas_and_cli(self):
+            with tempfile.TemporaryDirectory() as tmp:
+                log, memory = Path(tmp) / "log.md", Path(tmp) / "memory.json"
+                log.write_text('## 2024-02-28 | Raat ka khulasa\nprivate text\nTags: ["work", "old"]\n\n'
+                    '## 2024-02-29 | Raat ka khulasa\nsecret text\nTags: ["stale"]\n\n'
+                    '## 2024-02-29 | Raat ka khulasa\nlatest text\nTags: ["WORK", "new", "new"]\n\n'
+                    '## 2024-03-01 | Raat ka khulasa\nnext text\nTags: ["work", "new"]\n\n'
+                    '## 2024-03-03 | Raat ka khulasa\nafter gap\nTags: ["home"]\n\n', encoding="utf-8")
+                before = log.read_bytes()
+                with patch.dict(os.environ, {"VAZIR_DREAM_LOG": str(log),
+                                             "VAZIR_DREAM_MEMORY": str(memory)}):
+                    result = tag_changes("2024-02-28", "2024-03-03")
+                    self.assertEqual(result["compared_pairs"], 2)
+                    self.assertEqual(result["skipped_pairs"], 2)
+                    self.assertEqual(result["changed_pairs"], 1)
+                    self.assertEqual(result["changes"][0], {"from": "2024-02-28", "to": "2024-02-29",
+                        "added": ["new"], "removed": ["old"], "retained": ["work"], "changed": True})
+                    filtered = tag_changes("2024-02-28", "2024-03-03", "new")
+                    self.assertEqual(filtered["compared_pairs"], 1)
+                    self.assertEqual(filtered["changed_pairs"], 0)
+                    self.assertNotIn("private text", json.dumps(result))
+                    self.assertNotIn("secret text", json.dumps(result))
+                    cli = subprocess.run([sys.executable, __file__, "--review-start", "2024-02-28",
+                        "--review-end", "2024-03-03", "--tag-changes"], capture_output=True, text=True)
+                    self.assertEqual(cli.returncode, 0, cli.stderr)
+                    self.assertEqual(json.loads(cli.stdout), result)
+                self.assertEqual(log.read_bytes(), before)
+                self.assertFalse(memory.exists())
+
+        def test_bounds_missing_and_conflicts(self):
+            with tempfile.TemporaryDirectory() as tmp:
+                log = Path(tmp) / "absent.md"
+                with patch.dict(os.environ, {"VAZIR_DREAM_LOG": str(log)}):
+                    self.assertEqual(tag_changes("2024-01-01", "2024-01-01")["changes"], [])
+                    self.assertEqual(tag_changes("2024-01-01", "2024-12-31")["skipped_pairs"], 365)
+                    for start, end in (("bad", "2024-01-01"), ("2024-01-02", "2024-01-01"),
+                                       ("2024-01-01", "2025-01-01")):
+                        with self.assertRaises(ValueError):
+                            tag_changes(start, end)
+                    with self.assertRaises(ValueError):
+                        tag_changes("2024-01-01", "2024-01-01", True)
+                    cmd = [sys.executable, __file__, "--tag-changes"]
+                    self.assertNotEqual(subprocess.run(cmd, capture_output=True).returncode, 0)
+                    cmd += ["--review-start", "2024-01-01", "--review-end", "2024-01-01"]
+                    for flag in ("--review-gaps", "--review-weekdays", "--review-compare",
+                                 "--review-transitions", "--review-tag-pairs", "--improve"):
+                        self.assertNotEqual(subprocess.run(cmd + [flag], capture_output=True).returncode, 0)
+                    self.assertFalse(log.exists())
+
+    return unittest.TextTestRunner(verbosity=2).run(
+        unittest.defaultTestLoader.loadTestsFromTestCase(TagChangeTests)).wasSuccessful()
+
+
 def main(argv=None):
     """CLI ya alag selftest chalaye; import par kuch na likhe."""
     parser = argparse.ArgumentParser(description=__doc__)
@@ -700,6 +784,7 @@ def main(argv=None):
     parser.add_argument("--review-gaps", action="store_true")
     parser.add_argument("--review-weekdays", action="store_true")
     parser.add_argument("--review-transitions", action="store_true")
+    parser.add_argument("--tag-changes", action="store_true")
     parser.add_argument("--review-compare", action="store_true")
     parser.add_argument("--review-tag-pairs", action="store_true")
     parser.add_argument("--pair-min-days", type=int)
@@ -709,13 +794,13 @@ def main(argv=None):
         spec = importlib.util.spec_from_file_location("dream_selftest", Path(__file__).with_name("selftest.py"))
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
-        return 0 if module.selftest() and _weekdays_selftest() and _pairs_selftest() and _compare_selftest() and _transitions_selftest() else 1
+        return 0 if module.selftest() and _weekdays_selftest() and _pairs_selftest() and _compare_selftest() and _transitions_selftest() and _tag_changes_selftest() else 1
     if args.pair_min_days is not None and not args.review_tag_pairs:
         parser.error("pair-min-days requires review-tag-pairs")
-    if args.review_start or args.review_end or args.review_tag is not None or args.review_gaps or args.review_weekdays or args.review_tag_pairs or args.review_compare or args.review_transitions:
+    if args.review_start or args.review_end or args.review_tag is not None or args.review_gaps or args.review_weekdays or args.review_tag_pairs or args.review_compare or args.review_transitions or args.tag_changes:
         if not args.review_start or not args.review_end or args.date or args.improve:
             parser.error("review requires start/end and cannot save date/improve")
-        if sum((args.review_gaps, args.review_weekdays, args.review_tag_pairs, args.review_compare, args.review_transitions)) > 1:
+        if sum((args.review_gaps, args.review_weekdays, args.review_tag_pairs, args.review_compare, args.review_transitions, args.tag_changes)) > 1:
             parser.error("choose one review report")
         if args.review_tag_pairs and args.review_tag is not None:
             parser.error("tag pairs cannot use review-tag")
@@ -725,7 +810,7 @@ def main(argv=None):
                                           1 if args.pair_min_days is None else args.pair_min_days)
                 print(json.dumps(result, ensure_ascii=False))
                 return 0
-            reader = review_transitions if args.review_transitions else review_compare if args.review_compare else (review_weekdays if args.review_weekdays else (review_gaps if args.review_gaps else review_calendar))
+            reader = tag_changes if args.tag_changes else review_transitions if args.review_transitions else review_compare if args.review_compare else (review_weekdays if args.review_weekdays else (review_gaps if args.review_gaps else review_calendar))
             print(json.dumps(reader(args.review_start, args.review_end, args.review_tag), ensure_ascii=False))
         except (ValueError, OSError) as exc:
             print("DREAM: " + str(exc), file=sys.stderr)
