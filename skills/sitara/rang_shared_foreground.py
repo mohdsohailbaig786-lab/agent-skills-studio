@@ -5,7 +5,10 @@ Tests: python3 skills/sitara/rang_shared_foreground.py --test
 Optional background_levels: one AA/AAA normal/large level per surface, in order.
 Example: add "background_levels":["AA_large","AA_normal"] to --data.
 Mixed display/body surfaces use different requirements; legacy output unchanged
-when omitted. Ranking still uses raw worst ratio, not normalized headroom.
+when omitted. Optional ranking_mode="headroom" ranks by minimum ratio / required
+threshold, feasible first; returns minimum_headroom and bottleneck surface.
+Default worst_ratio ranking and output remain unchanged. Headroom uses RANG
+six-decimal ratios, not an unrounded compliance certification.
 Inputs: 1..64 candidates, 1..64 backgrounds; level AA_normal (default),
 AA_large, AAA_normal, AAA_large. RANG ke hex/RGB/alpha inputs reuse hote hain.
 Output: worst-surface contrast ranking, selected input index, per-surface
@@ -37,7 +40,9 @@ def _rang():
     return _RANG
 
 
-def compute(candidates, backgrounds, level="AA_normal", background_levels=None):
+def compute(candidates, backgrounds, level="AA_normal", background_levels=None, ranking_mode="worst_ratio"):
+    if ranking_mode not in ("worst_ratio", "headroom"):
+        raise ValueError("ranking_mode must be worst_ratio or headroom")
     if not isinstance(level, str) or level not in _LEVELS:
         raise ValueError("unknown WCAG level")
     for values in (candidates, backgrounds):
@@ -61,13 +66,22 @@ def compute(candidates, backgrounds, level="AA_normal", background_levels=None):
                         "worst_background_index": worst,
                         "failed_background_indices": failed,
                         "feasible": not failed})
-    ranking.sort(key=lambda row: (not row["feasible"], -row["worst_ratio"], row["candidate_index"]))
+        if ranking_mode == "headroom":
+            thresholds = {"AA_normal": 4.5, "AA_large": 3, "AAA_normal": 7, "AAA_large": 4.5}
+            margins = [report["ratio"] / thresholds[levels[i]] for i, report in enumerate(reports)]
+            bottleneck = min(range(len(margins)), key=lambda i: margins[i])
+            ranking[-1]["minimum_headroom"] = round(margins[bottleneck], 6)
+            ranking[-1]["bottleneck_background_index"] = bottleneck
+    ranking.sort(key=lambda row: (not row["feasible"], -(row["minimum_headroom"] if ranking_mode == "headroom" else row["worst_ratio"]), row["candidate_index"]))
     result = {"level": level, "backgrounds": backgrounds,
             "selected": dict(ranking[0]), "ranking": ranking,
             "ratio_precision": 6, "tie_break": "input order after rounded worst ratio"}
 
     if background_levels is not None:
         result["background_levels"] = levels
+    if ranking_mode == "headroom":
+        result["ranking_mode"] = "headroom"
+        result["tie_break"] = "input order after rounded minimum headroom"
     return result
 
 
@@ -112,6 +126,23 @@ def selftest():
             legacy = compute(colors, surfaces)
             uniform.pop("background_levels")
             self.assertEqual(uniform, legacy)
+
+        def test_headroom(self):
+            levels = ["AAA_normal", "AA_large"]
+            r = compute(["#000", "#fff"], ["#fff", "#000"], background_levels=levels, ranking_mode="headroom")
+            self.assertFalse(r["selected"]["feasible"])
+            self.assertEqual(r["selected"]["candidate_index"], 0)
+            self.assertEqual(r["selected"]["minimum_headroom"], round(1 / 3, 6))
+            self.assertEqual(r["selected"]["bottleneck_background_index"], 1)
+            tie = compute(["#000", "#000"], ["#fff"], ranking_mode="headroom")
+            self.assertEqual(tie["selected"]["candidate_index"], 0)
+            self.assertEqual(tie["selected"]["minimum_headroom"], round(21 / 4.5, 6))
+            legacy = compute(["#000"], ["#fff"])
+            self.assertNotIn("minimum_headroom", legacy["selected"])
+            self.assertEqual(legacy, compute(["#000"], ["#fff"], ranking_mode="worst_ratio"))
+            for bad in (None, True, [], {}, "margin"):
+                with self.assertRaises(ValueError):
+                    compute(["#000"], ["#fff"], ranking_mode=bad)
 
         def test_adhura(self):
             for args in (([], ["#fff"]), (["#000"], []), ("#000", ["#fff"]),
