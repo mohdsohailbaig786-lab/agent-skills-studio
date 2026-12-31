@@ -280,3 +280,73 @@ lists voice_duck_envelope.py, dhun_tempo_map.py and kaan_word_error.py as **PASS
 as well as every pre-existing Bijli module. No unrelated failing Python row was
 reported. The final documentation-push run is independently checked and linked
 in the release handoff; no unobserved future run is claimed here.
+
+## Round 10 — Cue budgets, cyclic grooves aur revisable listening (2026-12-31)
+
+Teen naye offline stdlib companions; existing VOICE v35 / DHUN v4 / KAAN v3
+interfaces aur router ko tabdeel nahin kiya. Asal modules ki replacement ya
+speech-quality improvement ka dawa nahin.
+
+| Module | Naya kaam | Hudood |
+|---|---|---|
+| [voice_cue_fit](voice_cue_fit.py) | Narration cues ke liye whitespace word count, constant-WPM duration estimate, required WPM, slack aur over-budget flags. | Actual synthesis/duration measurement nahin; punctuation/pause allowance nahin. Urdu/Hindi whitespace tokenization heuristic hai. |
+| [dhun_euclidean_rhythm](dhun_euclidean_rhythm.py) | Cyclic step grid par pulses ki even distribution, right rotation, onset indices aur wrap-around gaps. | Modular-accumulator convention; doosre Euclidean renderers se rotation mukhtalif ho sakti hai. Tempo/audio rendering nahin. |
+| [kaan_partial_stability](kaan_partial_stability.py) | Supplied ASR partial hypotheses ke rolling window ka exact common token prefix aur display ke liye retract/append events. | Stable prefix bhi revise ho sakta hai; final transcript/confidence/recognition nahin. No case/punctuation normalization. |
+
+### Pehle duplicate review
+
+Repo SKILLS.md, Bijli inventory aur puri BATCHES history, aur existing
+VOICE/DHUN/KAAN source/README dekhe. Existing voice batches/speeds/pauses audio
+banate hain, cue-fit timing budget estimate nahin. SRT validator ordering aur
+syntax check karta hai, speaking-rate feasibility nahin. Existing beat_grid
+constant tempo markers aur dhun_tempo_map piecewise timing deta hai; naya rhythm
+planner pulses choose karta hai. KAAN local Vosk recognition/echo karta hai aur
+kaan_word_error reference ke saath WER; naya companion recognition ke baghair
+partial hypotheses ki revisable display stability deta hai. Prior ducking,
+tempo-map aur WER features dobara nahin banaye. No existing code copied.
+
+### Istemal aur contract
+
+Har script ka selftest() aur --test entry hai:
+
+~~~sh
+python3 skills/bijli/voice_cue_fit.py --test
+python3 skills/bijli/dhun_euclidean_rhythm.py --test
+python3 skills/bijli/kaan_partial_stability.py --test
+# --test ki jagah UTF-8 input.json dein; result JSON stdout par aata hai.
+~~~
+
+Input examples (har object apni file mein):
+
+~~~json
+{"cues":[{"start":0,"end":1,"text":"hello world"}],"wpm":120}
+{"steps":8,"pulses":3,"rotation":1}
+{"partials":["salaam","salaam duniya","salaam dost"],"window":2}
+~~~
+
+VOICE: <=512 ordered positive-duration non-overlapping cues, endpoints
+0..86400 seconds, WPM 30..600, <=20000 total text characters. Empty list/text
+allowed; actual vocal pace may differ. DHUN: integer steps 1..1024, pulses
+0..steps, rotation -1000000..1000000; positive rotation means right. Zero pulses
+returns no onsets/gaps; one pulse has a full-cycle gap. KAAN: <=256 partials,
+window integer 2..32, <=512 tokens each and <=20000 total characters. No stable
+prefix before a full window. Apply each event by deleting retract tokens from
+the previous stable display then appending append tokens; final is always false.
+
+Each CLI reads at most 1000001 characters and rejects >1000000. Invalid,
+missing, boolean-as-number, nonfinite/out-of-range inputs and I/O failures exit
+2 with stderr. No dependency, network, secret, paid route, output-file write or
+import-time I/O. Normal, messy/Unicode/empty, adhura/invalid tests included;
+DHUN also exhaustively checks pulse counts and balanced cyclic gaps on grids
+1..32, KAAN reconstructs displays from events. Existing modules/workflow and
+other member folders untouched; this round changes only skills/bijli/.
+
+### Code commits aur release gate
+
+- a3ecc34 — VOICE cue fit.
+- ff01975 — DHUN cyclic pulse planner.
+- 4e3f059 — KAAN partial stability.
+
+Existing Skill selftests workflow discovers all Python files and invokes each
+with --test after push. The final handoff records the observed run/commit and
+these three PASS rows; a queued or unobserved run is not a completed gate.
