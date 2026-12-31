@@ -308,6 +308,80 @@ class KhazanaTests(unittest.TestCase):
         self.assertFalse(json.loads(result.stdout)["ok"])
 
 
+    def test_backup_case(self):
+        """Nayi copy ke bytes aur record milaye; overwrite aur rollback jaanche."""
+        original = k.archive([self.a, self.b], self.out, self.index)
+        target = self.root / "backup.zip"
+        copied = k.backup(self.out, target, self.index)
+        self.assertEqual(target.read_bytes(), self.out.read_bytes())
+        self.assertEqual(copied["files"], original["files"])
+        self.assertTrue(k.verify(target, self.index)["ok"])
+        with self.assertRaises(FileExistsError):
+            k.backup(self.out, target, self.index)
+        before = self.index.read_bytes()
+        failed = self.root / "failed.zip"
+        with patch.object(k, "_write_index", side_effect=OSError("disk")):
+            with self.assertRaises(OSError):
+                k.backup(self.out, failed, self.index)
+        self.assertFalse(failed.exists())
+        self.assertEqual(self.index.read_bytes(), before)
+
+    def test_rebuild_case(self):
+        """Purane aur badle hashes dobara banaye; nakaami par index na badle."""
+        k.archive([self.a, self.b], self.out, self.index)
+        data = json.loads(self.index.read_text())
+        for item in data["archives"][0]["files"]:
+            item.pop("sha256")
+        self.index.write_text(json.dumps(data))
+        self.b.unlink()
+        k.rebuild(self.index)
+        self.assertTrue(k.verify(self.out, self.index)["ok"])
+        with zipfile.ZipFile(self.out, "w") as z:
+            z.writestr(self.a.name, b"")
+            z.writestr(self.b.name, b"nayi yaad")
+        self.assertFalse(k.verify(self.out, self.index)["ok"])
+        rebuilt = k.rebuild(self.index)
+        self.assertEqual(rebuilt[0]["files"][1]["size"], len(b"nayi yaad"))
+        self.assertTrue(k.verify(self.out, self.index)["ok"])
+        before = self.index.read_bytes()
+        self.out.write_bytes(b"broken")
+        with self.assertRaises(zipfile.BadZipFile):
+            k.rebuild(self.index)
+        self.assertEqual(self.index.read_bytes(), before)
+
+    def test_stats_case(self):
+        """Khali, bhare aur missing storage ki ginti bina likhe jaanche."""
+        self.assertEqual(k.stats(self.index), {"archives": 0, "files": 0,
+                         "total_size": 0, "archive_bytes": 0, "missing_archives": 0})
+        self.assertFalse(self.index.exists())
+        k.archive([self.a, self.b], self.out, self.index)
+        size = self.b.stat().st_size
+        self.assertEqual(k.stats(self.index)["files"], 2)
+        self.assertEqual(k.stats(self.index)["total_size"], size)
+        self.assertEqual(k.stats(self.index)["archive_bytes"], self.out.stat().st_size)
+        before = self.index.read_bytes()
+        self.out.unlink()
+        self.assertEqual(k.stats(self.index)["missing_archives"], 1)
+        self.assertEqual(k.stats(self.index)["files"], 2)
+        self.assertEqual(self.index.read_bytes(), before)
+
+    def test_v4_cli_and_old_case(self):
+        """Naye CLI aur purane archive find restore verify rawayye saath jaanche."""
+        k.archive([self.b], self.out, self.index)
+        target = self.root / "cli.zip"
+        for args in (("backup", str(self.out), str(target)),
+                     ("rebuild",), ("index-rebuild",), ("stats",),
+                     ("list",), ("find", str(self.b)), ("verify", str(self.out))):
+            result = subprocess.run([sys.executable, str(MODULE), "--index",
+                                     str(self.index), *args], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            json.loads(result.stdout)
+        self.assertEqual(len(k.find_file(self.b, self.index)), 2)
+        restored = self.root / "old.txt"
+        k.restore(target, self.b.name, restored)
+        self.assertEqual(restored.read_bytes(), self.b.read_bytes())
+
+
 def selftest():
     """Tamam arzi imtehan chala kar PASS ka sach ya jhoot de."""
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(KhazanaTests)
