@@ -239,3 +239,51 @@ https://github.com/mohdsohailbaig786-lab/agent-skills-studio/actions/runs/529899
 
 This evidence is for the code push; the documentation-only push is checked
 separately before final handoff.
+
+
+## Next-level round — prerequisite closure, piece threats, stability gate (2026-12-31)
+
+Reviewed the existing module source, READMEs and this batch log before choosing
+these additions. Existing CPM, downstream impact, readiness audit, material,
+SAN, perft, mobility, comparison, aggregation and absolute budget APIs remain
+unchanged; these new reports serve different questions.
+
+- PLANNER: prerequisite_closure(plan, task_ids) collects transitive upstream
+  prerequisites in validated plan order. Shared ancestors count once; selected
+  roots are excluded. Done ancestors remain visible, while pending IDs and
+  pending_work_minutes describe only unfinished prerequisite effort. Empty
+  selections work; unknown/duplicate/untrimmed IDs are rejected. No execution,
+  reopening, deadline forecast or downstream retest calculation is performed.
+- SHATRANJ: Chess().threat_report(side=None) inventories attacked pieces of the
+  current turn or explicit w/b side, with square, piece and geometric defended
+  flag. Includes kings and pinned attackers/defenders, using attacked(). This
+  is not a legal-capture or hanging-piece verdict. Results are algebraically
+  sorted; board, clocks, history and undo remain untouched.
+- SPEED: stability_gate(runs, modules, consecutive=3) requires trailing PASS
+  observations in oldest-first run order. Missing rows and all non-PASS states
+  reset streaks. Empty policies fail closed; invalid inputs are rejected.
+  Reports readiness per configured module without running work or evaluating
+  speed, statistical confidence or future reliability.
+
+All additions are offline stdlib-only and include normal, edge, invalid-input
+and nonmutation selftest assertions called from the existing --test entrypoints:
+
+    python3 skills/vazir/planner/vazir_planner.py --test
+    python3 skills/vazir/shatranj/vazir_shatranj.py --test
+    python3 skills/vazir/speed/vazir_speed.py --test
+
+Only these three source files and this log were edited. TEAM.md, workflows,
+router and all other members' files were not edited by this round.
+
+Code commits:
+- SPEED d076dba4a7e59b04ce29c0dcf6c938068a11a2db
+- PLANNER 2669c0a340f2c7287b73876791573a13b966338e
+- SHATRANJ 3032c9c5ecb261eab8cbc61585e5dbdb8a880da9
+- SHATRANJ fixture correction 7d40fe06483ee2addd2a8a29a9081f4f5900e7e5
+- SHATRANJ isolated-rook fixture 3817b8322eac65c07d3bc2375dc351b897fd15ea
+
+The first SHATRANJ gate (#857) exposed an incorrect knight fixture; the
+correction uses the intended diagonal bishop attack. The next gate (#858)
+revealed that the bishop also checked the fixture king; the isolated-rook
+fixture moves that king to h1. PLANNER and SPEED passed both runs. Full source readback at the exact committed SHAs matches the intended
+source for all three modules. Final gate evidence is recorded in the handoff.
