@@ -172,3 +172,24 @@ MOOD export_text() ka har nonempty JSON line json.loads se decode karke entries 
 
 Code commits: [0b90e4b](https://github.com/mohdsohailbaig786-lab/agent-skills-studio/commit/0b90e4be3fd516e6e013f3a2c026cb24f2e16210), [29abf9a](https://github.com/mohdsohailbaig786-lab/agent-skills-studio/commit/29abf9a254c7a23da49af0629ceba185a4efabc2).
 Verified code gate: [Skill selftests #772](https://github.com/mohdsohailbaig786-lab/agent-skills-studio/actions/runs/52968442764), pushed commit 29abf9a, SUCCESS on 2026-12-31. Summary individually lists both new companions and original skills/vazir/rang/vazir_rang.py plus skills/vazir/mood/vazir_mood.py PASS; Run every Python skill and Run Vazir demo selftest steps both SUCCESS. No FAIL row in the inspected summary. Documentation commit needs its own pushed-run gate too; no old green run is substituted for it.
+
+
+## Naya round: positioned RANG + daily MOOD — 2026-12-31
+
+Sirf skills/sitara/ mein do opt-in companions; RANG v4 / MOOD v3 ki APIs aur storage untouched. Vazir router mein automatic registration nahin.
+
+- **rang_gradient_stops.py**: nonuniform, explicitly positioned 2..64 color stops se 1..4096 arbitrary sample positions. Stops 0 se 1 tak strictly increasing; repeated sample positions aur caller order preserved. RANG normalize_color/hex helpers reuse. Encoded-sRGB byte interpolation, round-half-up, straight alpha (any alpha stop means RGBA output); linear-light/premultiplied interpolation ya accessibility audit nahin. Named presets, two-endpoint gradient, duotone LUT ya shared foreground ranking ka duplicate nahin.
+- **mood_daily_transitions.py**: exported events ko sort/collapse karke har din ka latest mood, phir daily transition counts aur conditional row probabilities. Equal timestamp par last input wins. Default max_gap_days=1 missing-day gaps ko skip karta hai; 1..366 allowed. Aware datetimes UTC calendar par normalize hote hain; naive wall dates retain, mixed awareness reject. Empty rows ki probabilities null. Missing days invent nahin hote. Tags ignored; yeh tag breakdown, total/streak, allowed-status-edge audit, duration, diagnosis ya prediction nahin. MOOD_FILE kabhi nahin khulta; supplied export aur report private/local rakho.
+
+Duplicate review: current recursive repo filenames, SKILLS.md, skills/INDEX.md, Sitara BATCHES, RANG/MOOD source and guides, earlier rang_shared_foreground.py / mood_tag_breakdown.py, and Kohinoor transition_audit.py inspected. Existing duotone_lut is a two-color table; this adds positioned multi-stop sampling. Existing transition_audit validates allowed status edges; this adds calendar-day representatives and gap-aware empirical counts. No third-party code copied, dependencies, network or import-time I/O; no user-state writes.
+
+~~~sh
+python3 skills/sitara/rang_gradient_stops.py --test
+python3 skills/sitara/mood_daily_transitions.py --test
+python3 skills/sitara/rang_gradient_stops.py --data '{"stops":[[0,"#000"],[0.25,"#f00"],[1,"#fff"]],"positions":[0,0.25,0.625,1]}'
+python3 skills/sitara/mood_daily_transitions.py --data '{"entries":[{"at":"2026-12-30T18:00:00","mood":"busy"},{"at":"2026-12-31T18:00:00","mood":"khush"}]}'
+~~~
+
+Each exposes compute(), selftest(), --test (normal, messy, adhura) and --data JSON; invalid/missing/unknown inputs exit 2. Tests include boundaries, malformed values, input preservation, alpha/order/repeated samples, UTC day boundaries, timestamp ties, empty/single-day data and missing-day gaps. Assertions fail nonzero. Existing workflow discovers both companions automatically.
+
+Code commits: dce00033edf1c7ca441db2a3f921b01bccd0b40c (RANG), f73eb4f2c36d95d98da94d6c2197bde773615c58 (MOOD). Release gate is the pushed revision's Actions summary: both companions and original RANG/MOOD --test must PASS. Other modules' failures are reported separately, not used to block this scoped round. No unobserved green gate is claimed here; final task report links the verified run, including this documentation update.
