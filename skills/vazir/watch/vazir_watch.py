@@ -1,4 +1,4 @@
-"""WATCH v2: local file/folder ki polling se nigrani karo.
+"""WATCH v3: local file/folder ki polling se nigrani karo.
 
 watch(path, on_change=["program", "arg"]) se baseline aur command save hoti hai.
 check() har root ke liye added/deleted/modified aur command ka natija deta hai.
@@ -10,6 +10,9 @@ Yeh single-writer module hai; mtime_ns + size se jaanch hai, content hash nahin.
 
 import argparse
 import copy
+import csv
+from datetime import datetime, timezone
+import io
 import fnmatch
 import json
 import os
@@ -161,6 +164,7 @@ class Watcher:
             if added or deleted or modified:
                 changes.append({"path": root, "added": added, "deleted": deleted,
                                 "modified": modified, "command": None,
+                                "timestamp": datetime.now(timezone.utc).isoformat(),
                                 "events": [{"type": kind, "path": p}
                                            for kind, paths in (("add", added), ("change", modified),
                                                                ("delete", deleted)) for p in paths]})
@@ -187,12 +191,64 @@ class Watcher:
             self._save(data)
         return changes
 
-    def history(self, limit=None):
-        """Pichle root events purane se naye do; limit aakhri natije chunta hai."""
+    @staticmethod
+    def _time(value):
+        """ISO waqt parho; timezone na ho to UTC samjho."""
+        if value is None:
+            return None
+        if not isinstance(value, str):
+            raise ValueError("Waqt ISO string hona chahiye")
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        return parsed.replace(tzinfo=timezone.utc) if parsed.tzinfo is None else parsed
+
+    def history(self, limit=None, event_type=None, since=None, until=None, patterns=None):
+        """Type, glob aur shamil waqt ki hudood se purani history chhanto.
+
+        Filter ke baad limit lagti hai; be-waqt purane records sirf waqt
+        ke filter mein chhorte hain. Asal state aur commands nahin badalte.
+        """
         if limit is not None and (type(limit) is not int or limit < 0):
             raise ValueError("limit ghair manfi integer hona chahiye")
-        events = self._load().get("history", [])
-        return copy.deepcopy(events if limit is None else events[-limit:] if limit else [])
+        if event_type is not None and event_type not in ("add", "change", "delete"):
+            raise ValueError("event_type add, change ya delete hona chahiye")
+        lower, upper = self._time(since), self._time(until)
+        if lower is not None and upper is not None and lower > upper:
+            raise ValueError("since ko until se aage nahin hona chahiye")
+        patterns = self._patterns(patterns)
+        results = []
+        for original in self._load().get("history", []):
+            item = copy.deepcopy(original)
+            if lower is not None or upper is not None:
+                stamp = self._time(item.get("timestamp"))
+                if (stamp is None or (lower is not None and stamp < lower)
+                        or (upper is not None and stamp > upper)):
+                    continue
+            if event_type is not None or patterns is not None:
+                selected = []
+                for event in item.get("events", []):
+                    relative = os.path.relpath(event["path"], item["path"]).replace(os.sep, "/")
+                    if ((event_type is None or event["type"] == event_type)
+                            and (patterns is None or any(
+                                fnmatch.fnmatchcase(os.path.basename(event["path"]), p)
+                                or fnmatch.fnmatchcase(relative, p) for p in patterns))):
+                        selected.append(event)
+                if not selected:
+                    continue
+                item["events"] = selected
+                for key, kind in (("added", "add"), ("modified", "change"), ("deleted", "delete")):
+                    item[key] = [e["path"] for e in selected if e["type"] == kind]
+            results.append(item)
+        return results if limit is None else results[-limit:] if limit else []
+
+    def export_csv(self, limit=None, event_type=None, since=None, until=None, patterns=None):
+        """Chhanti history ka har file event CSV ki ek saf mein do; state na chhero."""
+        output = io.StringIO(newline="")
+        writer = csv.writer(output)
+        writer.writerow(["timestamp", "root", "type", "path"])
+        for item in self.history(limit, event_type, since, until, patterns):
+            for event in item.get("events", []):
+                writer.writerow([item.get("timestamp", ""), item["path"], event["type"], event["path"]])
+        return output.getvalue()
 
 
 def watch(path, on_change=None, patterns=None):
@@ -205,9 +261,14 @@ def check():
     return Watcher().check()
 
 
-def history(limit=None):
+def history(limit=None, event_type=None, since=None, until=None, patterns=None):
     """Default JSON ke pichle events dikhao; koi command na chalao."""
-    return Watcher().history(limit)
+    return Watcher().history(limit, event_type, since, until, patterns)
+
+
+def export_csv(limit=None, event_type=None, since=None, until=None, patterns=None):
+    """Default history ki CSV string do; file likhne ka faisla caller kare."""
+    return Watcher().export_csv(limit, event_type, since, until, patterns)
 
 
 def on_change(path, command):
@@ -217,13 +278,16 @@ def on_change(path, command):
 
 def main():
     """CLI se register/check karo ya offline selftests chalao."""
-    parser = argparse.ArgumentParser(description="Vazir WATCH v2")
+    parser = argparse.ArgumentParser(description="Vazir WATCH v3")
     parser.add_argument("--test", action="store_true")
     parser.add_argument("--state")
-    parser.add_argument("action", nargs="?", choices=["watch", "check", "history"])
+    parser.add_argument("action", nargs="?", choices=["watch", "check", "history", "export"])
     parser.add_argument("path", nargs="?")
     parser.add_argument("--pattern", action="append", dest="patterns")
     parser.add_argument("--limit", type=int)
+    parser.add_argument("--type", dest="event_type", choices=["add", "change", "delete"])
+    parser.add_argument("--since")
+    parser.add_argument("--until")
     parser.add_argument("--on-change", nargs=argparse.REMAINDER,
                         help="Bharosemand program aur us ke arguments, aakhir mein")
     args = parser.parse_args()
@@ -235,10 +299,18 @@ def main():
         result = engine.watch(args.path, args.on_change, args.patterns)
     elif args.action == "check" and not args.path and args.on_change is None:
         result = engine.check()
-    elif args.action == "history" and not args.path and args.on_change is None:
-        result = engine.history(args.limit)
+    elif args.action in ("history", "export") and not args.path and args.on_change is None:
+        query = dict(limit=args.limit, event_type=args.event_type, since=args.since,
+                     until=args.until, patterns=args.patterns)
+        try:
+            result = engine.export_csv(**query) if args.action == "export" else engine.history(**query)
+        except ValueError as error:
+            parser.error(str(error))
+        if args.action == "export":
+            print(result, end="")
+            return
     else:
-        parser.error("watch PATH, check ya history do")
+        parser.error("watch PATH, check, history ya export do")
     print(json.dumps(result, ensure_ascii=False, indent=2))
 
 
