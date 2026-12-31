@@ -148,3 +148,27 @@ Usage: run any file as `python3 skills/sitara/<name>.py --test`; real usage is `
 Duplicate review: checked Batches 1–7 and current Sitara inventory plus Signal Desk's full Python inventory, SKILLS.md, SKILLS-2.md and relevant image/graphics/materials/game-math/edit/video/photo source entry points. These additions compute cumulative raster sums, tonal entropy, segment-distance path simplification, quadratic path subdivision, global histogram thresholding and mask central moments. They do not repeat prior resize/border/convert/watermark/contact-sheet/palette work, contrast ratios, pixel differences/encoding, radial placement or creative production planners. Signal Desk draws shapes/textures, renders videos, handles game geometry and describes/generates images; it has no matching numerical helpers in the inspected entry points. No Signal Desk code copied.
 
 Verification: all six present at [collection code commit 29d4f76](https://github.com/mohdsohailbaig786-lab/agent-skills-studio/commit/29d4f76823ee56febeacd2977498e09d455b417a); [skill-selftests.yml PASS](https://github.com/mohdsohailbaig786-lab/agent-skills-studio/actions/runs/52461754169), checked 2026-12-29. Existing workflow discovers and executes every Python module with --test. Only skills/sitara changed; root README, TEAM.md, workflow and other members' folders remain untouched by this collection.
+
+
+## Post-release RANG / MOOD companions — 2026-12-31
+
+Scope: sirf skills/sitara/ badla. Asal RANG v4 aur MOOD v3 skills/vazir/ mein hain; folder restriction ki wajah se unhein edit/version-bump nahin kiya. Yeh opt-in companions hain, Vazir router mein khud register nahin hote. TEAM.md, workflows aur doosre members ki files untouched hain.
+
+- **rang_shared_foreground.py**: aik hi foreground ko tamam supplied backgrounds ke liye chuno. Har candidate ka worst-surface ratio, failing background indices, selected original index aur explicit feasible flag milta hai. Feasible candidates pehle; phir highest worst ratio; six-decimal tie par input order. Agar koi pass na ho, best effort ko feasible=false hi rakhta hai. RANG normalize_color/contrast_check reuse hote hain, contrast formula dobara nahin likha. 1..64 candidates aur surfaces; AA/AAA normal/large supported. Alpha white canvas convention RANG wali hai. Sirf supplied colors; gradient interiors ya full accessibility proof nahin.
+- **mood_tag_breakdown.py**: MOOD export ke decoded entries se per-tag khush/busy/thaka counts, percentages, distinct event-local dates aur untagged count. min_entries filter chhote groups chhupa sakta hai, excluded_tags report hota hai. Whitespace trim, per-entry duplicate tags once, case-sensitive names, legacy missing tags accepted. 0..10000 events, 64 tags/event, 128 characters/tag. MOOD_FILE kabhi nahin kholta, original entries nahin badalta. Tags overlap karte hain; yeh records ki association hai, duration, causation, diagnosis ya prediction nahin. Personal tags waale exports/aggregates local rakho.
+
+Duplicate review: repo tree, Sitara Batches 1–7 and collection, RANG v4 source/guide and MOOD v3 source/guide checked. RANG already generates harmony/gradients, simulations, pair contrast reports and CSS; this companion adds shared-foreground constrained selection, not another palette/report implementation. MOOD already stores tags, timelines, totals/streaks and export; this adds tag-by-mood cross-tabs, not another state store or weekly summary. Kohinoor transition_audit.py checks allowed status edges; it is not this tag aggregation. No copied third-party code or new dependency.
+
+Run from repository root:
+
+~~~sh
+python3 skills/sitara/rang_shared_foreground.py --test
+python3 skills/sitara/mood_tag_breakdown.py --test
+python3 skills/sitara/rang_shared_foreground.py --data '{"candidates":["#000","#fff"],"backgrounds":["#fff","#eee"]}'
+python3 skills/sitara/mood_tag_breakdown.py --data '{"entries":[{"at":"2026-12-31T09:00:00","mood":"busy","tags":["studio"]}]}'
+~~~
+
+MOOD export_text() ka har nonempty JSON line json.loads se decode karke entries list do; JSONL string seedha entries nahin hai. Both modules expose compute(), selftest() and --test with normal, messy and adhura unittest cases. CLI invalid/missing/unknown inputs exit 2; assertions exit nonzero. Stdlib/offline only, no user-state writes, imports without I/O. Tests cover ties/infeasibility, alpha, bounds, input preservation, legacy tags, duplicate/case-sensitive tags, offset-local dates, filtering and malformed/incomplete data. No visual or medical proof claimed.
+
+Code commits: [0b90e4b](https://github.com/mohdsohailbaig786-lab/agent-skills-studio/commit/0b90e4be3fd516e6e013f3a2c026cb24f2e16210), [29abf9a](https://github.com/mohdsohailbaig786-lab/agent-skills-studio/commit/29abf9a254c7a23da49af0629ceba185a4efabc2).
+Verified code gate: [Skill selftests #772](https://github.com/mohdsohailbaig786-lab/agent-skills-studio/actions/runs/52968442764), pushed commit 29abf9a, SUCCESS on 2026-12-31. Summary individually lists both new companions and original skills/vazir/rang/vazir_rang.py plus skills/vazir/mood/vazir_mood.py PASS; Run every Python skill and Run Vazir demo selftest steps both SUCCESS. No FAIL row in the inspected summary. Documentation commit needs its own pushed-run gate too; no old green run is substituted for it.
