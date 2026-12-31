@@ -408,3 +408,13 @@ numeric inputs. The existing push workflow runs every script with --test.
 A queued or unobserved run is not a completed gate: the final handoff records
 the actual commit/run and PASS rows after push. Other members' failures are
 reported separately without changing their modules.
+
+### Observed code-push gate
+
+Code commits: 6522171 (VOICE pickups), 0eb6845 (DHUN swing), 610d6c1 (KAAN
+confidence). [Skill selftests #814](https://github.com/mohdsohailbaig786-lab/agent-skills-studio/actions/runs/52987732551)
+on code commit 610d6c1 completed **Success** in **1m 3s**. The summary explicitly
+shows all three new companions **PASS**, plus core vazir_voice.py,
+vazir_dhun.py, test_dhun.py and vazir_kaan.py **PASS**. No unrelated Python
+failure row was observed. This is an observed code-push result; the final
+index-push workflow is verified separately in the handoff.
