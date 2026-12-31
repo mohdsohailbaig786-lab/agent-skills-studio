@@ -1,4 +1,4 @@
-"""RANG v2: base rang ki palette, hex/RGB tabdeeli aur parhne layak matn.
+"""RANG v3: base rang ki palette, hex/RGB tabdeeli aur parhne layak matn.
 
 Misaal: python3 skills/vazir/rang/vazir_rang.py --data '{"base":"#369"}'
 Jaanch: python3 skills/vazir/rang/vazir_rang.py --test
@@ -13,6 +13,9 @@ Alpha contrast safed canvas par composite hota hai; audit mukammal nahin.
 hex_to_rgb RGB hi deta hai; alpha ke liye hex_to_rgba istemal karo.
 Duplicate jaanch: img_palette.py tasveer ke rang ginta hai, base palette nahin.
 color_contrast.py ka WCAG hisaab dobara likhne ke bajaye yahan reuse hota hai.
+V3: compute(base, simulation="protanopia", report=True) se badle hex rang aur
+har jore ka AA/AAA normal/large report milta hai; default nateeja purana hai.
+Simulation andazati hai; report mein zyada se zyada 256 rang qabool hain.
 """
 
 import argparse
@@ -22,7 +25,7 @@ import json
 from pathlib import Path
 import re
 
-__version__ = "2.0.0"
+__version__ = "3.0.0"
 _CONTRAST = None
 
 
@@ -116,7 +119,9 @@ def contrast_check(foreground, background):
         _CONTRAST = module.compute
     bg = composite(bg)
     fg = composite(fg, bg)
-    return _CONTRAST(fg, bg)
+    result = dict(_CONTRAST(fg, bg))
+    result["AAA_large"] = result["AA_normal"]
+    return result
 
 
 def text_color(background):
@@ -152,8 +157,72 @@ def palette(base, scheme="complementary"):
     return colors
 
 
-def compute(base, scheme="complementary", end=None, steps=5):
-    """Purani palette ya end ke saath gradient aur rang ki garmi JSON mein do."""
+
+# Machado, Oliveira aur Fernandes (2009), severity 1.0; linear sRGB matrices.
+_CVD = {
+    "protanopia": ((.152286, 1.052583, -.204868),
+                   (.114503, .786281, .099216),
+                   (-.003882, -.048116, 1.051998)),
+    "deuteranopia": ((.367322, .860646, -.227968),
+                     (.280085, .672501, .047413),
+                     (-.011820, .042940, .968881)),
+    "tritanopia": ((1.255528, -.076749, -.178779),
+                   (-.078411, .930809, .147602),
+                   (.004733, .691367, .303900)),
+}
+
+
+def simulate_colorblind(color, mode="protanopia"):
+    """Linear sRGB mein andazati badla rang do; alpha mehfooz, tibbi tashkhees nahin.
+
+    Machado 2009 ki severity 1.0 matrices lagti hain; gamut bahar clamp hota hai.
+    Protanopia, deuteranopia aur tritanopia qabool hain; asal rang nahin badalta.
+    """
+    if not isinstance(mode, str) or mode not in _CVD:
+        raise ValueError("mode protanopia/deuteranopia/tritanopia chahiye")
+    color = normalize_color(color)
+    rgb = [v / 255 for v in hex_to_rgb(color)]
+    linear = [v / 12.92 if v <= .04045 else ((v + .055) / 1.055) ** 2.4
+              for v in rgb]
+    transformed = [max(0., min(1., sum(a * b for a, b in zip(row, linear))))
+                   for row in _CVD[mode]]
+    encoded = [12.92 * v if v <= .0031308 else 1.055 * v ** (1 / 2.4) - .055
+               for v in transformed]
+    return rgb_to_hex(tuple(round(v * 255) for v in encoded)) + (
+        color[-2:] if len(color) == 9 else "")
+
+
+def palette_contrast_report(colors):
+    """Har alag index ka foreground/background jora aur AA/AAA pass/fail do.
+
+    Dono simtein shamil hain kyun ke alpha ka contrast simt se badalta hai.
+    Ek rang ya khali list ke zero jore hain; duplicate indices nahin mitate.
+    Bari report se bachne ke liye zyada se zyada 256 rang qabool hain.
+    """
+    if not isinstance(colors, (list, tuple)) or len(colors) > 256:
+        raise ValueError("report ke liye zyada se zyada 256 rang ki list chahiye")
+    colors = [normalize_color(c) for c in colors]
+    pairs = []
+    keys = ("AA_normal", "AA_large", "AAA_normal", "AAA_large")
+    for i, fg in enumerate(colors):
+        for j, bg in enumerate(colors):
+            if i == j:
+                continue
+            result = contrast_check(fg, bg)
+            pairs.append({"foreground_index": i, "background_index": j,
+                          "foreground": fg, "background": bg, **result,
+                          "status": {k: "pass" if result[k] else "fail" for k in keys}})
+    return {"colors": colors, "pair_count": len(pairs), "pairs": pairs,
+            "summary": {k: {"pass": sum(p[k] for p in pairs),
+                            "fail": sum(not p[k] for p in pairs)} for k in keys}}
+
+
+def compute(base, scheme="complementary", end=None, steps=5, simulation=None, report=False):
+    """Purani palette/gradient do; ikhtiyari simulation aur report alag keys mein do."""
+    if type(report) is not bool:
+        raise ValueError("report boolean chahiye")
+    if simulation is not None:
+        simulate_colorblind(base, simulation)
     colors = palette(base, scheme) if end is None else gradient(base, end, steps)
     rows = []
     for c in colors:
@@ -163,8 +232,16 @@ def compute(base, scheme="complementary", end=None, steps=5):
             row["alpha"] = hex_to_rgba(c)[3] / 255
             row["rgba"] = list(hex_to_rgba(c))
         rows.append(row)
-    return {"version": __version__, "base": colors[0],
-            "scheme": scheme if end is None else "gradient", "colors": rows}
+    result = {"version": __version__, "base": colors[0],
+              "scheme": scheme if end is None else "gradient", "colors": rows}
+    if report:
+        result["contrast_report"] = palette_contrast_report(colors)
+    if simulation is not None:
+        simulated = [simulate_colorblind(c, simulation) for c in colors]
+        result["simulation"] = {"mode": simulation, "colors": simulated}
+        if report:
+            result["simulation"]["contrast_report"] = palette_contrast_report(simulated)
+    return result
 
 
 def selftest():
@@ -172,6 +249,72 @@ def selftest():
     import unittest
 
     class Cases(unittest.TestCase):
+        def test_v3_levels(self):
+            """AA aur AAA ke normal/large pass, fail aur darmiyani cases jaancho."""
+            for key in ("AA_normal", "AA_large", "AAA_normal", "AAA_large"):
+                self.assertTrue(contrast_check("#000", "#fff")[key])
+                self.assertFalse(contrast_check("#fff", "#fff")[key])
+            mid = contrast_check("#777", "#fff")
+            self.assertTrue(mid["AA_large"])
+            self.assertFalse(mid["AA_normal"])
+            self.assertFalse(mid["AAA_large"])
+            mid = contrast_check("#767676", "#fff")
+            self.assertTrue(mid["AA_normal"])
+            self.assertTrue(mid["AAA_large"])
+            self.assertFalse(mid["AAA_normal"])
+
+        def test_v3_colorblind(self):
+            """Teen simulations ke maloom surkh nateeje aur alpha jaancho."""
+            expected = {"protanopia": "#6d5f00", "deuteranopia": "#a39000",
+                        "tritanopia": "#ff000f"}
+            for mode, red in expected.items():
+                self.assertEqual(simulate_colorblind("#f00", mode), red)
+                self.assertEqual(simulate_colorblind("#ff000080", mode), red + "80")
+                for neutral in ("#000000", "#ffffff", "#888888"):
+                    self.assertEqual(simulate_colorblind(neutral, mode), neutral)
+                result = compute("#f00", simulation=mode)
+                self.assertEqual(result["simulation"]["colors"][0], red)
+                self.assertEqual(result["colors"][0]["hex"], "#ff0000")
+            for mode in (None, [], "unknown", 1):
+                with self.assertRaises(ValueError):
+                    simulate_colorblind("#f00", mode)
+            with self.assertRaises(ValueError):
+                simulate_colorblind("bad")
+
+        def test_v3_report(self):
+            """Har jore ke index, pass/fail, alpha simt aur CLI dakhle jaancho."""
+            result = palette_contrast_report(["#000", "#fff", "#fff"])
+            self.assertEqual(result["pair_count"], 6)
+            self.assertEqual(result["summary"]["AAA_normal"], {"pass": 4, "fail": 2})
+            self.assertEqual(result["pairs"][0]["status"]["AA_normal"], "pass")
+            self.assertEqual(result["pairs"][-1]["status"]["AA_normal"], "fail")
+            self.assertEqual(palette_contrast_report([])["pair_count"], 0)
+            self.assertEqual(palette_contrast_report(["#000"])["pair_count"], 0)
+            alpha = palette_contrast_report(["#00000000", "#000"])["pairs"]
+            self.assertEqual([p["ratio"] for p in alpha], [1, 21])
+            result = compute("#f00", simulation="tritanopia", report=True)
+            self.assertEqual(result["contrast_report"]["pair_count"], 2)
+            self.assertEqual(result["simulation"]["contrast_report"]["pair_count"], 2)
+            for bad in ("#fff", None, ["bad"], ["#fff"] * 257):
+                with self.assertRaises(ValueError):
+                    palette_contrast_report(bad)
+            for bad in (1, "yes", None):
+                with self.assertRaises(ValueError):
+                    compute("#fff", report=bad)
+            import contextlib
+            import io
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(main(["--data", '{"base":"#f00","simulation":"protanopia","report":true}']), 0)
+            self.assertEqual(json.loads(out.getvalue())["simulation"]["colors"][0], "#6d5f00")
+
+        def test_v3_legacy_shape(self):
+            """Purane default keys, gradient aur alpha ka rawayya mehfooz rakho."""
+            data = compute("#369")
+            self.assertEqual(set(data), {"version", "base", "scheme", "colors"})
+            self.assertEqual([r["hex"] for r in data["colors"]], palette("#369"))
+            self.assertEqual(gradient("#00000000", "#ffffffff", 3)[1], "#80808080")
+
         def test_conversion(self):
             self.assertEqual(hex_to_rgb(" #aBc "), (170, 187, 204))
             for rgb in ((0, 0, 0), (255, 255, 255), (1, 128, 254)):
