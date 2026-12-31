@@ -11,10 +11,13 @@ gaps and daily representatives, not time spent or predictions/diagnoses.
 Opt-in include_runs=true reports consecutive same-mood daily representatives
 and longest_run_days per mood. Missing days always break runs, independently
 of max_gap_days. These are observed daily labels, not continuous mood duration.
+Optional comparison_lag_days=1..366 adds an exact calendar-lag matrix: only
+observed day pairs exactly that many days apart count, regardless of adjacent
+transition max_gap_days. No missing labels are invented, no prediction implied.
 No network, dependencies, writes or import-time I/O. Personal data stays local.
 """
 import argparse
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 import json
 import unittest
 
@@ -24,7 +27,9 @@ _MOODS = ("khush", "busy", "thaka")
 
 
 
-def compute(entries, max_gap_days=1, include_runs=False):
+def compute(entries, max_gap_days=1, include_runs=False, comparison_lag_days=None):
+    if comparison_lag_days is not None and (type(comparison_lag_days) is not int or not 1 <= comparison_lag_days <= 366):
+        raise ValueError("comparison_lag_days integer 1..366 required")
     if type(include_runs) is not bool:
         raise ValueError("include_runs must be boolean")
     if not isinstance(entries, list) or len(entries) > 10000:
@@ -82,6 +87,21 @@ def compute(entries, max_gap_days=1, include_runs=False):
             previous = day
         result["runs"] = runs
         result["longest_run_days"] = {m: max((r["days"] for r in runs if r["mood"] == m), default=0) for m in _MOODS}
+    if comparison_lag_days is not None:
+        lag_counts = {a: {b: 0 for b in _MOODS} for a in _MOODS}
+        for day in days:
+            # Ordinals avoid datetime overflow near year 9999.
+            target_ordinal = day.toordinal() + comparison_lag_days
+            if target_ordinal <= datetime.max.date().toordinal():
+                target = day.fromordinal(target_ordinal)
+                if target in daily:
+                    lag_counts[daily[day][1]][daily[target][1]] += 1
+        result["lag_comparison"] = {
+            "lag_days": comparison_lag_days,
+            "counts": lag_counts,
+            "pair_count": sum(sum(row.values()) for row in lag_counts.values()),
+            "probabilities": {a: {b: lag_counts[a][b] / sum(lag_counts[a].values())
+                if sum(lag_counts[a].values()) else None for b in _MOODS} for a in _MOODS}}
     return result
 
 
@@ -133,6 +153,27 @@ def selftest():
             for bad in (0, 1, None, "true", []):
                 with self.assertRaises(ValueError):
                     compute([], include_runs=bad)
+        def test_exact_lag(self):
+            entries = [event("2026-12-01T09:00", "busy"), event("2026-12-02T09:00", "thaka"),
+                       event("2026-12-08T09:00", "khush"), event("2026-12-15T09:00", "busy")]
+            before = json.dumps(entries)
+            r = compute(entries, comparison_lag_days=7)
+            lag = r.pop("lag_comparison")
+            self.assertEqual(r, compute(entries))
+            self.assertEqual(lag["pair_count"], 2)
+            self.assertEqual(lag["counts"]["busy"]["khush"], 1)
+            self.assertEqual(lag["probabilities"]["busy"]["khush"], 1)
+            self.assertIsNone(lag["probabilities"]["thaka"]["busy"])
+            self.assertEqual(json.dumps(entries), before)
+            self.assertEqual(compute([], comparison_lag_days=1)["lag_comparison"]["pair_count"], 0)
+            edge = [event("9999-12-31T09:00", "busy")]
+            self.assertEqual(compute(edge, comparison_lag_days=366)["lag_comparison"]["pair_count"], 0)
+            aware = [event("2026-12-02T01:00+02:00", "busy"), event("2026-12-08T23:00Z", "khush")]
+            self.assertEqual(compute(aware, comparison_lag_days=7)["lag_comparison"]["pair_count"], 1)
+            for bad in (0, 367, True, 1.5, "7", []):
+                with self.assertRaises(ValueError):
+                    compute([], comparison_lag_days=bad)
+
         def test_adhura(self):
             for entries, gap in [(None, 1), ([{}], 1), ([event("2026-12-31", "busy")], 1),
                                  ([event("not T date", "busy")], 1), ([event("2026-12-31T01:00", "sad")], 1),
