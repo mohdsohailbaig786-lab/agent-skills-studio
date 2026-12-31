@@ -327,7 +327,73 @@ def _budget_report_selftest():
         raise AssertionError('duplicate module accepted')
 
 
+
+def stability_gate(runs, modules, *, consecutive=3):
+    """Require trailing consecutive PASS observations for explicit modules.
+
+    Runs are oldest first. Missing, FAIL, TIMEOUT and ERROR reset the streak.
+    All rows are validated, including unconfigured modules. Empty policies
+    fail closed. No timings, executions or statistical confidence are implied.
+    """
+    if not isinstance(runs, (list, tuple)):
+        raise ValueError('runs must be a list or tuple')
+    if not isinstance(modules, (list, tuple)) or any(
+            not isinstance(m, str) or not m.strip() or m != m.strip() for m in modules):
+        raise ValueError('modules must be trimmed nonempty names')
+    if len(set(modules)) != len(modules):
+        raise ValueError('duplicate module')
+    if isinstance(consecutive, bool) or not isinstance(consecutive, int) or consecutive < 1:
+        raise ValueError('consecutive must be a positive integer')
+    streaks = dict.fromkeys(modules, 0)
+    for rows in runs:
+        compare_runs(rows, [])
+        statuses = {r['module']: r['status'] for r in rows}
+        for module in streaks:
+            streaks[module] = streaks[module] + 1 if statuses.get(module) == 'PASS' else 0
+    reports = [{'module': m, 'trailing_passes': streaks[m],
+                'ready': streaks[m] >= consecutive} for m in sorted(streaks)]
+    return {'ok': bool(reports) and all(r['ready'] for r in reports),
+            'required_passes': consecutive, 'modules': reports}
+
+
+def _stability_gate_selftest():
+    from copy import deepcopy
+    def row(status='PASS'):
+        return {'module': 'a', 'seconds': 1, 'status': status}
+    runs = [[row()], [row('FAIL')], [row()], [row()]]
+    before = deepcopy((runs, _last))
+    report = stability_gate(runs, ['a'], consecutive=2)
+    assert report['ok'] and report['modules'][0]['trailing_passes'] == 2
+    assert not stability_gate(runs, ['a'])['ok']
+    for status in ('FAIL', 'TIMEOUT', 'ERROR'):
+        assert not stability_gate([[row()], [row(status)]], ['a'], consecutive=1)['ok']
+    assert not stability_gate(runs + [[]], ['a'], consecutive=1)['ok']
+    assert not stability_gate([], ['a'], consecutive=1)['ok']
+    assert not stability_gate(runs, [], consecutive=1)['ok']
+    assert not stability_gate(runs, ['a', 'missing'], consecutive=1)['ok']
+    report['modules'][0]['module'] = 'changed'
+    assert (runs, _last) == before
+    for bad in (True, 0, -1, 1.5, '2'):
+        try:
+            stability_gate(runs, ['a'], consecutive=bad)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('invalid streak size accepted')
+    for bad_runs, bad_modules in ((None, ['a']), ([None], ['a']),
+            ([[row(), row()]], ['a']), (runs, 'a'), (runs, ['a', 'a']),
+            (runs, [' a']), (runs, [True])):
+        try:
+            stability_gate(bad_runs, bad_modules)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('invalid stability input accepted')
+    print('SPEED stability_gate selftest PASS')
+
+
 def selftest():
+    _stability_gate_selftest()
     _budget_report_selftest()
     """Alag selftest file se offline normal, adhure aur nakaam cases jaancho."""
     from selftest_speed import selftest as check_speed
