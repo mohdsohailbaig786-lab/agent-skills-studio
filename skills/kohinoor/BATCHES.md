@@ -447,3 +447,54 @@ log/memory preservation. Existing standalone selftest.py files are unchanged.
 Post-push gate: all four module Python rows must PASS on the final commit's
 Actions run. Unrelated failures are reported, not repaired outside scope.
 Exact commit/run results belong in the task report after observation.
+
+
+## Round: historical overlap and review transitions (2026-12-31)
+
+Duplicate review: inspected both module implementations/READMEs, the repository
+tree, Kohinoor inventory and BATCHES history, and existing CI workflow. Existing
+versions/duplicates/coverage/recovery and gaps/weekdays/tag-pairs/window-compare
+features remain unchanged. Novelty is relative to this inspected repository.
+
+### KHAZANA
+
+API: archive_overlap(archive_path, index_path="khazana_index.json").
+CLI: python skills/vazir/khazana/vazir_khazana.py --index /tmp/index.json overlap /tmp/a.zip
+
+Compares one indexed archive against every other archive, sorted by exact path.
+Returns shared_sources, target_only, candidate_only, intersection_count,
+union_count and same_membership. Reuses validated index loading. Source paths
+are historical identities, not content versions; missing ZIPs remain candidates.
+Does not read ZIP/source bytes, verify hashes, infer redundancy safety, delete
+or write anything. Unknown target is a ValueError. Distinct from content
+duplicates and source-version reports: this compares complete membership sets.
+
+### DREAM
+
+API: review_transitions(start, end, tag=None).
+CLI: python skills/vazir/dream/vazir_dream.py --review-start 2024-02-28 --review-end 2024-03-02 --review-tag work --review-transitions
+
+Reuses review_calendar's inclusive 1..366-day UTC range, latest summary and
+normalized tag policy. Counts all nine ordered saved/missing/filtered pairs
+between adjacent dates, including zero pairs. Sum of counts is days minus one;
+a one-day window has no transitions. Returns no summary text. Filters remain
+separate from missing dates. This describes log coverage, not inactivity, task
+failure, productivity, causation or prediction. Other review modes and saving
+flags cannot be combined. No log/memory writes or task execution.
+
+### Regression and gate
+
+Each implementation --test retains all prior suites and adds two offline tests
+with CLI subprocess checks. KHAZANA: partial/identical/disjoint membership,
+missing ZIPs, stable order, unknown target, absent/corrupt index, invalid path
+and no writes. DREAM: leap-day adjacency, normalized tags, nine pairs, filtered
+boundaries, no text disclosure, 1/366-day limits, absent log, invalid dates and
+CLI conflicts, log preservation and no memory file creation.
+
+python skills/vazir/khazana/vazir_khazana.py --test
+python skills/vazir/dream/vazir_dream.py --test
+
+Existing standalone selftest.py files and workflow unchanged. Final-commit
+Actions must show PASS for both module implementations and both standalone
+selftests before completion; unrelated failures are reported, not edited.
+Exact observed commit and Actions results are in the task report.
