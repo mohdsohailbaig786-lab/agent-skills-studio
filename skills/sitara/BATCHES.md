@@ -273,3 +273,22 @@ Actions summary: both new companions and original RANG/MOOD modules must PASS.
 Other module failures are reported separately, not used to block this scoped
 round. Final task report links the verified post-documentation run; no older
 or unobserved PASS is claimed in these notes.
+
+## Naya round: mixed-surface RANG aur weekday MOOD — 2026-12-31
+
+Existing companions extend kiye; koi naya duplicate module nahin. Asal RANG v4 / MOOD v3 APIs, router aur storage untouched. Sirf skills/sitara/ ki teen files badli hain.
+
+rang_shared_foreground.py: optional background_levels har supplied background ke liye alag AA_normal, AA_large, AAA_normal ya AAA_large requirement leta hai. List length surfaces ke barabar; invalid names/types reject. Misal: --data '{"candidates":["#777"],"backgrounds":["#fff","#fff"],"background_levels":["AA_large","AA_normal"]}'. Is mein display surface pass aur body-text surface fail hota hai. Feasibility aur failed indices per-surface requirements se; ranking ab bhi raw worst contrast ratio aur input-order tie break hai, normalized headroom nahin. Omitted option se purana output unchanged. RANG normalize/contrast reuse, white-canvas alpha convention unchanged; full accessibility proof nahin.
+
+mood_hour_profile.py: optional include_weekdays distinct 0..6 integers (Monday=0, Sunday=6), 1..7 items. Workweek ya weekend ke hour profiles alag dekho; misal --data '{"entries":[],"include_weekdays":[5,6]}'. Har timestamp ka OWN local weekday use hota hai, UTC conversion nahin. Excluded records bhi fully validate hote hain; total/days/busiest included events ke hain, sorted include_weekdays aur excluded_entries bhi milte hain. Sab exclude hon to empty counts/null busiest. Default payload unchanged. Yeh sampled records hain, duration, cause, diagnosis ya prediction nahin. Private exports local rakho; MOOD_FILE nahin parhta.
+
+Duplicate review: repo Sitara inventory, BATCHES, SKILLS.md, skills/INDEX.md, RANG/MOOD source aur guides, shared-foreground aur hour-profile source inspect kiye. Existing shared selection aik uniform requirement rakhti thi; existing clock profile weekday selection nahin deta tha. Existing palette generation, gradients, layers, tag summaries aur daily transitions duplicate nahin kiye. No dependency/network/state writes/import-time I/O.
+
+Tests:
+
+python3 skills/sitara/rang_shared_foreground.py --test
+python3 skills/sitara/mood_hour_profile.py --test
+
+Existing normal/messy/adhura tests retained. Added mixed requirement boundaries, invalid list lengths/levels, default equivalence, defensive copies, weekday/weekend boundaries, offset-local date, fully excluded input, invalid/duplicate weekdays, excluded-invalid record rejection and filtered CLI tests. Assertions fail nonzero; invalid CLI input exits 2.
+
+Code commits: c3c5a6b (RANG), 58cfc62 (MOOD). Saved Python sources checked exactly against intended source. Existing Skill selftests workflow discovers these --test entry points. Final release gate belongs to this documentation commit too: both upgraded companions plus original RANG/MOOD selftests must PASS on the pushed revision; final task report records that run. Other modules' failures, if any, are noted separately, not used to block this scoped round. No unobserved PASS claimed here.
