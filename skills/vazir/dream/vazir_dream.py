@@ -1,4 +1,4 @@
-"""DREAM v4: raat ka offline khulasa; sirf apna log likhta hai.
+"""DREAM v5: raat ka offline khulasa; sirf apna log likhta hai.
 
 
 VAZIR_DREAM_MEMORY se Memory JSON snapshot ka rasta dein; default
@@ -261,6 +261,31 @@ def review_calendar(start, end, tag=None):
             "filtered_days": sum(item["status"] == "filtered" for item in days)}
 
 
+def review_gaps(start, end, tag=None):
+    """Report contiguous unsaved UTC dates; filtered days are not gaps.
+
+    Reuse the bounded latest-summary calendar and Kohinoor sequence_gaps.
+    Missing summaries never imply failed tasks or absence of real activity.
+    """
+    import importlib.util
+    calendar = review_calendar(start, end, tag)
+    helper_path = Path(__file__).resolve().parents[2] / "kohinoor" / "sequence_gaps.py"
+    spec = importlib.util.spec_from_file_location("_dream_sequence_gaps", helper_path)
+    helper = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(helper)
+    first = date.fromisoformat(calendar["start"]).toordinal()
+    last = date.fromisoformat(calendar["end"]).toordinal()
+    observed = [date.fromisoformat(item["date"]).toordinal()
+                for item in calendar["days"] if item["status"] != "missing"]
+    gaps = [{"start": date.fromordinal(a).isoformat(),
+             "end": date.fromordinal(b).isoformat(), "days": b - a + 1}
+            for a, b in helper.run({"start": first, "end": last, "observed": observed})]
+    return {"start": start, "end": end, "tags": calendar["tags"], "gaps": gaps,
+            "missing_days": calendar["missing_days"],
+            "saved_days": calendar["saved_days"], "filtered_days": calendar["filtered_days"],
+            "longest_gap": max((item["days"] for item in gaps), default=0)}
+
+
 def summarize_day(tareekh, tags=None):
     """Us UTC din ki yaadon aur kaamon ka chhota khulasa log mein de."""
     labels = _tags(tags)
@@ -320,6 +345,7 @@ def main(argv=None):
     parser.add_argument("--review-start")
     parser.add_argument("--review-end")
     parser.add_argument("--review-tag")
+    parser.add_argument("--review-gaps", action="store_true")
     args = parser.parse_args(argv)
     if args.test:
         import importlib.util
@@ -327,11 +353,12 @@ def main(argv=None):
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         return 0 if module.selftest() else 1
-    if args.review_start or args.review_end or args.review_tag is not None:
+    if args.review_start or args.review_end or args.review_tag is not None or args.review_gaps:
         if not args.review_start or not args.review_end or args.date or args.improve:
             parser.error("review requires start/end and cannot save date/improve")
         try:
-            print(json.dumps(review_calendar(args.review_start, args.review_end, args.review_tag), ensure_ascii=False))
+            reader = review_gaps if args.review_gaps else review_calendar
+            print(json.dumps(reader(args.review_start, args.review_end, args.review_tag), ensure_ascii=False))
         except (ValueError, OSError) as exc:
             print("DREAM: " + str(exc), file=sys.stderr)
             return 1
