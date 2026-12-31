@@ -1,0 +1,82 @@
+# KHAZANA v1 — files ka archive aur index
+
+Kohinoor ka file-organization module. ZIP banao, JSON index sambhalo aur dekho ke
+kaunsi source file kaunse archive mein rakhi gayi thi. **VAULT passwords ka hai;
+KHAZANA files ka hai.** Password ya encryption ka koi naya nizam nahin hai.
+ZIP aur index plaintext hain; sensitive files ke liye munasib private storage rakhein.
+
+## Duplicate check aur reuse
+
+Naya folder banane se pehle main ka repository tree, Studio catalog aur Vazir ke
+modules dekhe gaye. KHAZANA/indexed file archive module maujood nahin tha.
+HAATH mein pehle se zip_files(sources, destination) tha: yeh module usi helper ko
+lazy-load karke reuse karta hai, jo Python stdlib zipfile se archive banata hai.
+ZIP writer ya extractor dobara nahin banaya. KHAZANA ka naya hissa persistent
+archive index aur source-to-archive lookup hai. HAATH aur VAULT badle nahin gaye.
+
+## CLI
+
+Repository root se (output aur index ke parent folders pehle bana lein):
+
+~~~sh
+python skills/vazir/khazana/vazir_khazana.py --index /tmp/khazana.json archive /tmp/notes.zip notes.txt report.txt
+python skills/vazir/khazana/vazir_khazana.py --index /tmp/khazana.json list
+python skills/vazir/khazana/vazir_khazana.py --index /tmp/khazana.json find notes.txt
+python skills/vazir/khazana/vazir_khazana.py --test
+python skills/vazir/khazana/selftest.py --test
+~~~
+
+--index subcommand se pehle dein. Default khazana_index.json current directory
+mein hai; explicit path behtar hai. CLI JSON likhta hai; ghalti stderr aur nonzero
+status deti hai. Import data files nahin banata aur network nahin istemal karta.
+Existing Skill selftests workflow har Python file ko --test ke saath chalata hai,
+is liye dono entry points bina workflow badle discover hote hain.
+
+## Python interface
+
+- archive(files, destination, index_path="khazana_index.json"): record deta hai.
+- list_archives(index_path="khazana_index.json"): insertion-order records deta hai.
+- find_file(file, index_path="khazana_index.json"): exact absolute source path ke
+  tamam matches deta hai; ek file kai archives mein ho sakti hai.
+- selftest(): temporary-file imtehan chala kar bool deta hai.
+
+Version 1 JSON ka shape:
+
+~~~json
+{"version": 1, "archives": [{"archive": "/tmp/notes.zip", "files": [
+  {"source": "/work/notes.txt", "member": "notes.txt", "size": 123}
+]}]}
+~~~
+
+Source aur archive paths absolute store hote hain; member basename hota hai aur
+size uncompressed bytes hain. Relative lookup current directory se resolve hota
+hai. Yeh historical inventory hai: list/find ZIP ya source ko khol kar dobara
+verify nahin karte. Source delete hone ke baad bhi record milta hai. Archive move,
+delete ya bahar se change ho to index khud update nahin hota. Missing index par
+khaali list milti hai aur koi file nahin banti; corrupt/unsupported index par
+error aata hai, usay silently reset nahin kiya jata.
+
+## Hifazat aur hudood
+
+- 1..1000 explicit regular files; recursive directories aur symlinks nahin.
+- HAATH basename policy: case-insensitive duplicates, backslash/colon wale naam
+  aur existing destination reject. Alag folders ke ek jaise basenames bhi reject.
+- ZIP ke liye .zip extension; archive, index aur sources alag hone chahiye.
+- Original files sirf parhi jati hain; overwrite aur automatic source deletion nahin.
+- Index same-directory temporary file, flush/fsync aur os.replace se update hota hai.
+  Index update fail ho to is call ka naya ZIP hata diya jata hai aur purana index
+  salamat rehta hai. Error cleanup bhi fail ho sakta hai to disk error propagate hota hai.
+- Single writer aur trusted, non-concurrently-mutated local paths zaroori hain.
+  ZIP + JSON do-file crash transaction nahin: process/power loss se orphan ZIP reh
+  sakta hai. Locking, crash recovery, extraction, metadata preservation, live ZIP
+  integrity monitoring, encryption aur password storage v1 ka hissa nahin hain.
+- Runtime archives/index ko Git mein commit na karein. Sirf is folder ke source,
+  selftests aur documentation add kiye gaye; router/catalog/workflow untouched hain.
+
+## Selftest coverage
+
+14 offline tests: byte roundtrip aur empty file, memberships, multiple archives,
+missing/deleted source lookup, fresh-process persistence, CLI success/failure,
+corrupt index preservation, no overwrite, indexed destination reuse, bad inputs,
+basename collision, missing parent, source/index symlink rejection, simulated
+index-write rollback, helper failure aur import-without-data-side-effects.
