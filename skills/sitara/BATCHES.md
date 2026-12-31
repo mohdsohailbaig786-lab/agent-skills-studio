@@ -216,3 +216,60 @@ python3 skills/sitara/mood_daily_transitions.py --data '{"entries":[{"at":"2026-
 Both expose compute(), selftest(), --test and --data. Existing normal/messy/adhura cases retained; added tests cover linear midpoint, premultiplied transparent boundaries/interior, invalid modes, daily run boundaries, UTC normalization, empty data, gap splitting even with relaxed transition gaps, flag validation and input preservation. CLI bad input exits 2; assertion failures exit nonzero.
 
 Code commits: 770e5a6 (RANG), 89f2960 (MOOD), bb1bba9 (RANG editor-header repair plus exact legacy rounding), 8e9b4e0 (MOOD editor-header repair). Initial editor duplication caused failed runs and was repaired; saved raw source was checked against intended code. Verified code gate: [Skill selftests #831](https://github.com/mohdsohailbaig786-lab/agent-skills-studio/actions/runs/52989443422), pushed commit 8e9b4e0, SUCCESS. Both upgraded companions plus original RANG/MOOD modules and their standalone selftests individually PASS; no FAIL row in that summary. This documentation commit still needs its own post-push gate: final task report links that final run, not merely the earlier green code run. Other modules' failures, if any, are reported separately and do not block this scoped round.
+
+
+## Naya round: RANG layers aur MOOD clock profile — 2026-12-31
+
+Do naye opt-in companions skills/sitara/ mein hain. Original RANG v4 / MOOD v3,
+Vazir router, storage aur pehle companions unchanged hain.
+
+- **rang_layer_stack.py**: bottom-to-top source-over compositing of 0..64
+  colors over optional canvas (default transparent black). RANG normalize_color,
+  hex_to_rgba aur rgba_to_hex reuse hote hain. Encoded-sRGB premultiplied
+  accumulator mein intermediate rounding nahin; har stage/final output bytes
+  round-half-up hain. Final rgba/hex aur cumulative stages milte hain. Zero alpha
+  ka hidden RGB canonical black hai. Yeh positioned gradient interpolation,
+  duotone LUT, shared-foreground selection ya artistic blend-mode renderer nahin.
+  No image decoding, ICC management, linear-light mixing or accessibility proof.
+- **mood_hour_profile.py**: decoded MOOD export entries ko clock-hour bins mein
+  count karo. bin_hours positive divisor of 24 (default 6); min_days 1..10000
+  sirf distinct-date sufficiency flag deta hai, rows chhupata nahin. 0..10000
+  events. Har event ka apna local hour/date use hota hai, aware offsets bhi;
+  UTC conversion nahin. Mixed naive/aware allowed: travel exports ko aik zone
+  mein chahiye to pehle externally normalize karo. Half-open bins, counts,
+  percentages, unique local-date counts, enough_days aur busiest start hour
+  milte hain. Ties earliest bin; empty percentages null aur busiest null.
+  Multiple logs are samples, NOT time spent, causation, prediction or diagnosis.
+  Tags ignored; no MOOD_FILE reads. Personal exports aur reports local rakho.
+
+Duplicate review: recursive repository inventory, Sitara BATCHES and existing
+RANG/MOOD source/guides/companions checked before implementation. Current
+RANG handles harmonies, gradients/premultiplied interpolation, simulations,
+contrast and CSS; source-over stacking of independent layers is distinct.
+MOOD stores tags/timelines/stats; existing companions group tags or daily
+transitions/runs, not within-day clock bins and sample-day coverage. Generic
+histogram/contingency helpers are not duplicated; this adds MOOD ISO timestamp
+validation, event-local bins and explicit sampling limitations. No copied
+third-party source or new dependencies. Only skills/sitara/ changed.
+
+~~~sh
+python3 skills/sitara/rang_layer_stack.py --test
+python3 skills/sitara/mood_hour_profile.py --test
+python3 skills/sitara/rang_layer_stack.py --data '{"layers":["#f00","#0000ff80"]}'
+python3 skills/sitara/mood_hour_profile.py --data '{"entries":[{"at":"2026-12-31T09:00:00","mood":"busy"}],"bin_hours":6,"min_days":2}'
+~~~
+
+Both expose compute(), selftest(), --test and --data JSON. Exactly three named
+cases normal/messy/adhura cover output arithmetic/boundaries, transparent and
+ordered layers, offsets and midnight, empty/tied/sparse samples, limits,
+input preservation, CLI dispatch and malformed/missing/unknown fields.
+Bad CLI input exits 2; failed tests exit nonzero. Stdlib only, no network,
+user-state writes or import-time I/O. RANG source loads lazily on compute.
+
+Code commits: be85bc8 (RANG), a796455 (MOOD). Saved raw sources were checked
+byte-for-byte against intended source. Existing skill-selftests.yml discovers
+both files and runs --test. Release gate is the final pushed revision's
+Actions summary: both new companions and original RANG/MOOD modules must PASS.
+Other module failures are reported separately, not used to block this scoped
+round. Final task report links the verified post-documentation run; no older
+or unobserved PASS is claimed in these notes.
