@@ -603,3 +603,49 @@ numeric/nonfinite inputs. Existing Skill selftests workflow invokes each
 Python file with --test after push. Actual commits, final run and explicit
 PASS rows are recorded in the release handoff after inspection; no queued or
 unobserved run is counted as passing the BOSS gate.
+
+
+## Round 15 — Speech packet deadline audit (2026-12-31)
+
+One original stdlib/offline companion: [kaan_packet_playout](kaan_packet_playout.py).
+Audits fixed-frame speech packet arrivals against explicit playout deadlines;
+reports on-time/late/missing frames, per-frame slack, duplicate arrivals,
+concealment milliseconds, loss fraction and longest consecutive loss burst.
+Earliest duplicate wins regardless of input order; deadline equality is on time.
+Empty stream returns null loss fraction. No mutation of caller input.
+
+### Duplicate review and scope
+Inspected Bijli's inventory and BATCHES history plus core KAAN source and
+VOICE/DHUN feature documentation before implementation. Existing clock
+calibration estimates an affine mapping from paired anchors; this tool assumes
+one supplied clock and audits fixed playout deadlines. WER, confidence, partial
+stability, phrase location and speaker occupancy do not model packet delivery.
+No existing implementation copied. Core interfaces and versions unchanged.
+Only skills/bijli/kaan_packet_playout.py and this BATCHES.md changed;
+TEAM.md, workflows and all other files intentionally untouched.
+
+### Usage and limitations
+~~~sh
+python3 skills/bijli/kaan_packet_playout.py --test
+python3 skills/bijli/kaan_packet_playout.py input.json
+~~~
+~~~json
+{"count":3,"frame_ms":20,"delay_ms":30,"packets":[{"seq":0,"arrival_ms":12}]}
+~~~
+API run(data) returns a JSON-compatible dict. count 0..4096; frame_ms
+0.001..1000; delay_ms 0..60000; <=8192 arrivals in 0..86400000 ms.
+seq is an integer 0..count-1 and arrival cannot precede seq*frame_ms.
+Booleans, nonfinite numbers, invalid objects and missing fields rejected.
+CLI UTF-8 JSON <=1,000,000 chars; invalid input/I/O exits 2. Unknown keys ignored.
+selftest() covers normal, boundary/deadline equality, unsorted duplicates,
+empty/all-lost/max-size streams, nonmutation and malformed/invalid inputs.
+No dependencies, network, keys, writes or import-time I/O. This is not a live
+receiver, adaptive jitter buffer, clock estimator, audio decoder or actual
+concealment. No sequence wrapping or audio/ASR quality guarantee; float times
+have approximate binary arithmetic. Generated deadlines include all expected
+frames, even when no packet arrived. Source generation starts at time zero.
+
+### Release gate
+Code and documentation are pushed to main; the post-push Skill selftests run
+and this module's explicit PASS row are verified separately in the release
+handoff. No unobserved future PASS is claimed here.
