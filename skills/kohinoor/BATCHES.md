@@ -400,3 +400,50 @@ Implementation commits: 0644f095edfea7663d578f2f8e3e1d79456dcab0 (KHAZANA),
 0979386065dec3f203513c3d70a02abc642d09b4 (DREAM). Post-push module PASS rows must be checked in Actions,
 including the run triggered by this documentation commit; results are reported
 in the task result rather than presumed here.
+
+
+## KHAZANA v9 / DREAM adjacent-window review (2026-12-31)
+
+Scope: only the two module implementation files and this BATCHES note.
+TEAM.md, workflows, other modules and standalone regression suites stay untouched.
+
+- KHAZANA source_versions(source, index_path="khazana_index.json"), CLI
+  --index INDEX versions SOURCE, reuses find_file and validated index loading.
+  It groups one exact source's historical (SHA-256, size) variants with sorted
+  archive/member locations. Legacy checksum-less locations remain unknown;
+  has_known_divergence is true only for multiple known variants. Missing ZIPs
+  remain historical locations. No ZIP/source contents are read or verified,
+  no index writes, no latest/version chronology or recoverability claim.
+  This is distinct from duplicates (same content across archives), source
+  coverage (present path counts), outage simulation and recovery itineraries.
+- DREAM review_compare(start, end, tag=None), CLI --review-start DATE
+  --review-end DATE --review-compare [--review-tag TAG], compares that inclusive
+  1..366-day UTC window with the immediately preceding equal-length window.
+  Both reuse review_calendar, latest-summary-per-day parsing and tag policy.
+  Results contain counts and current-minus-previous deltas separately for
+  saved, missing and filtered days. No summary text, productivity score,
+  causal inference, activity claim, log/memory writes or task execution.
+  Year-1 underflow is a ValueError. Other review modes and saving flags are
+  mutually exclusive with comparison. Missing log yields zero deltas without
+  creating files. This is not weekday aggregation, gaps or tag co-occurrence.
+
+Duplicate review: read current module implementations and READMEs, Kohinoor
+folder inventory and BATCHES history plus existing CI workflow. Reused existing
+index/calendar logic rather than creating another grouping or date engine.
+Novelty is relative to the inspected repository, not worldwide invention.
+
+Both implementation --test entry points retain previous external/inline suites
+and add two new offline unittest cases each, with CLI subprocess checks.
+KHAZANA: repeated variants, size separation, legacy/unknown sources, missing
+archives and sources, deterministic input-order independence, invalid paths,
+absent/corrupt index and byte-preserving reads. DREAM: leap-day/equal-window
+bounds, latest same-day tags, normalized filtering, 1/366-day windows, absent
+log, invalid bounds/year-1 underflow, CLI conflicts, no summary disclosure and
+log/memory preservation. Existing standalone selftest.py files are unchanged.
+
+    python skills/vazir/khazana/vazir_khazana.py --test
+    python skills/vazir/dream/vazir_dream.py --test
+
+Post-push gate: all four module Python rows must PASS on the final commit's
+Actions run. Unrelated failures are reported, not repaired outside scope.
+Exact commit/run results belong in the task report after observation.
