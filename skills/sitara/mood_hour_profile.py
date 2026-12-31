@@ -15,6 +15,10 @@ Buckets are half-open [start_hour,end_hour); 24 closes the last bucket.
 Output: every bucket's event counts, mood percentages, distinct local dates,
 minimum-day sufficiency flag, and busiest bucket (earliest hour breaks ties).
 Empty buckets have null percentages; empty input has no busiest bucket.
+Optional balance_days=true adds day_balanced_percentages per bucket:
+each observed local date contributes equal weight, averaging that date own
+mood proportions. Empty buckets yield nulls; dates without logs are not votes.
+Raw counts/percentages/busiest and min_days semantics remain unchanged.
 Counts describe logged samples, not time spent, causality, diagnoses or advice.
 Tags/extra fields are ignored. Never reads MOOD_FILE or writes private state.
 Stdlib/offline; imports have no I/O. Invalid input -> ValueError / CLI exit 2.
@@ -28,7 +32,9 @@ import unittest
 _MOODS = ("khush", "busy", "thaka")
 
 
-def compute(entries, bin_hours=6, min_days=1, include_weekdays=None):
+def compute(entries, bin_hours=6, min_days=1, include_weekdays=None, balance_days=False):
+    if type(balance_days) is not bool:
+        raise ValueError("balance_days must be boolean")
     if not isinstance(entries, list) or len(entries) > 10000:
         raise ValueError("entries must be a list of 0..10000 events")
     if type(bin_hours) is not int or bin_hours <= 0 or 24 % bin_hours:
@@ -44,6 +50,7 @@ def compute(entries, bin_hours=6, min_days=1, include_weekdays=None):
     buckets = [{"start_hour": h, "end_hour": h + bin_hours,
                 "counts": {m: 0 for m in _MOODS}, "days": set()}
                for h in range(0, 24, bin_hours)]
+    day_counts = [{} for _ in buckets]
     all_days = set()
     for event in entries:
         if not isinstance(event, dict):
@@ -64,6 +71,10 @@ def compute(entries, bin_hours=6, min_days=1, include_weekdays=None):
         bucket["counts"][mood] += 1
         bucket["days"].add(stamp.date())
         all_days.add(stamp.date())
+        if balance_days:
+            counts = day_counts[stamp.hour // bin_hours].setdefault(
+                stamp.date(), {m: 0 for m in _MOODS})
+            counts[mood] += 1
     for bucket in buckets:
         total = sum(bucket["counts"].values())
         bucket["total"] = total
@@ -71,12 +82,20 @@ def compute(entries, bin_hours=6, min_days=1, include_weekdays=None):
         bucket["enough_days"] = bucket["days_recorded"] >= min_days
         bucket["percentages"] = {m: (100 * n / total if total else None)
                                  for m, n in bucket["counts"].items()}
+    if balance_days:
+        for bucket, dates in zip(buckets, day_counts):
+            bucket["day_balanced_percentages"] = {
+                m: (100 * sum(counts[m] / sum(counts.values())
+                              for _, counts in sorted(dates.items())) / len(dates)
+                    if dates else None) for m in _MOODS}
     busiest = max(buckets, key=lambda b: b["total"]) if included else None
     result = {"total": included, "days_recorded": len(all_days),
             "bin_hours": bin_hours, "min_days": min_days,
             "time_basis": "event-local wall clock", "buckets": buckets,
             "busiest_start_hour": busiest["start_hour"] if busiest else None}
 
+    if balance_days:
+        result["balance_days"] = True
     if include_weekdays is not None:
         result["include_weekdays"] = sorted(include_weekdays)
         result["excluded_entries"] = len(entries) - included
@@ -160,6 +179,46 @@ def selftest():
             with contextlib.redirect_stdout(out):
                 self.assertEqual(main(["--data", '{"entries":[],"include_weekdays":[5,6]}']), 0)
             self.assertEqual(json.loads(out.getvalue())["excluded_entries"], 0)
+
+        def test_day_balance(self):
+            import copy
+            entries = ([event("2026-12-30T09:00:00", "busy")] * 9
+                       + [event("2026-12-31T09:00:00", "khush")])
+            before = copy.deepcopy(entries)
+            result = compute(entries, balance_days=True)
+            bucket = result["buckets"][1]
+            self.assertEqual(bucket["percentages"]["busy"], 90)
+            self.assertEqual(bucket["day_balanced_percentages"],
+                             {"khush": 50, "busy": 50, "thaka": 0})
+            self.assertEqual(entries, before)
+            self.assertEqual(compute(entries[::-1], balance_days=True), result)
+            self.assertEqual(compute(entries, balance_days=False), compute(entries))
+            self.assertIsNone(result["buckets"][0]["day_balanced_percentages"]["busy"])
+            mixed = [event("2026-12-31T09:00:00", "busy"),
+                     event("2026-12-31T10:00:00", "khush"),
+                     event("2027-01-01T09:00:00+14:00", "thaka")]
+            b = compute(mixed, balance_days=True)["buckets"][1]
+            self.assertEqual(b["day_balanced_percentages"],
+                             {"khush": 25, "busy": 25, "thaka": 50})
+            filtered = compute(mixed, include_weekdays=[3], balance_days=True, min_days=2)
+            self.assertEqual(filtered["excluded_entries"], 1)
+            self.assertEqual(filtered["buckets"][1]["day_balanced_percentages"]["busy"], 50)
+            self.assertFalse(filtered["buckets"][1]["enough_days"])
+            self.assertTrue(all(b["day_balanced_percentages"]["busy"] is None
+                                for b in compute([], balance_days=True)["buckets"]))
+            for bad in (None, 0, 1, "true", [], {}):
+                with self.assertRaises(ValueError):
+                    compute([], balance_days=bad)
+            with self.assertRaises(ValueError):
+                compute([event("2027-01-02T08:00:00", "bad")],
+                        include_weekdays=[0], balance_days=True)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(main(["--data", '{"entries":[],"balance_days":true}']), 0)
+            self.assertTrue(json.loads(out.getvalue())["balance_days"])
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as cm:
+                main(["--data", '{"entries":[],"balance_days":1}'])
+            self.assertEqual(cm.exception.code, 2)
 
         def test_adhura(self):
             for bad in (None, {}, "[]", [None], [{}], [event("2026-12-31")],
