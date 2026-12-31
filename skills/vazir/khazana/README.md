@@ -103,3 +103,18 @@ python skills/vazir/khazana/vazir_khazana.py --index /tmp/khazana.json missing
 Restore trusted local ZIP ke liye hai; untrusted compressed data ke liye resource
 sandbox ya decompression quota nahin. Existing files overwrite nahin hotin.
 Selftests mein restore, integrity, missing aur tamam v1 regression cases shamil hain.
+
+## v3: SHA-256, verify aur duplicates
+
+Har naye archive ke har file record mein lowercase 64-hex `sha256` save hota hai. Hash source ke bajaye ZIP member ke asal uncompressed bytes se 1 MiB chunks mein nikalta hai; khali file bhi shamil hai. Python stdlib hashlib reuse hota hai. Version 1 index shape, HAATH helper aur v2 commands barqarar hain; kisi doosre module ko nahin badla.
+
+```sh
+python skills/vazir/khazana/vazir_khazana.py --index /tmp/khazana.json verify /tmp/notes.zip
+python skills/vazir/khazana/vazir_khazana.py --index /tmp/khazana.json duplicates
+```
+
+- `verify(archive_path, index_path="khazana_index.json")`: indexed ZIP ke tamam members ka size aur SHA-256 milaye. JSON mein archive, ok aur issues milte hain; mismatch, missing/repeated/extra member, corrupt ya missing ZIP par ok false aur CLI exit 1. Unindexed archive error hai. Source files ki zaroorat nahin; verify disk ya index nahin badalta.
+- `duplicates(index_path="khazana_index.json")`: ek SHA-256 ke records ko group kare jab content kam az kam do mukhtalif archives mein ho. Naam/path alag ho sakte hain; sirf ek archive ke do members group nahin banate. JSON groups mein sha256 aur files (archive/source/member/size/sha256) hain. Yeh historical index report hai, live verification nahin: har ZIP ke liye verify chalayein.
+- Purane be-hash records list/find/restore/integrity/missing mein waise hi chalte hain; koi khamosh migration nahin. Verify unhein checksum unavailable (legacy index) ke saath fail karta hai, duplicates unhein skip karta hai. Nayi archive creation purane records ko preserve karti hai. Baseline chahiye to naya destination archive banayein.
+- SHA-256 accidental tabdeeli ka pata deta hai; signed/authenticated manifest nahin. Agar ZIP aur index dono badal diye jayein to authenticity ki guarantee nahin. Index ko trusted/private rakhein.
+- Selftests mein checksum (khali/nonempty), valid-CRC tampering, deleted source, verify CLI/status, missing/corrupt ZIP, member set, duplicate content/renamed file, distinct content, malformed hashes aur legacy compatibility shamil hain. Purane tamam regression cases barqarar hain.
