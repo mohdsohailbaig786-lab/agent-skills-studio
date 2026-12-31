@@ -93,6 +93,146 @@ class Tests(unittest.TestCase):
     def test_undo(self):
         """Undo se board, ghariyan, baari aur history bilkul wapas aayen."""
         g = Chess()
+Sirf stdlib chahiye; nakaami par nonzero exit milta hai, network nahin.
+"""
+import copy
+import unittest
+from vazir_shatranj import Chess, square, selftest as basic_test
+
+
+def position(pieces, turn='w', rights=''):
+    """Chhoti test position banao; har rang ka badshah dena lazmi hai."""
+    g = Chess()
+    g.board = [['.'] * 8 for _ in range(8)]
+    for s,p in pieces.items():
+        r,c = square(s)
+        g.board[r][c] = p
+    g.turn, g.rights, g.ep = turn, set(rights), None
+    return g
+
+
+def perft(g, depth):
+    """Legal move tree ki ginti se move generator jaancho."""
+    if depth == 0:
+        return 1
+    total = 0
+    for m in g.legal_moves():
+        h = copy.deepcopy(g)
+        h.move(m)
+        total += perft(h, depth-1)
+    return total
+
+
+class Tests(unittest.TestCase):
+    """Normal, kinare aur nakaam input ke qawaid jaancho."""
+    def test_san_v3(self):
+        """SAN mein capture, castling, promotion aur ambiguity jaancho."""
+        g = Chess()
+        self.assertEqual(g.san('g1 f3'), 'Nf3')
+        g.move('e2 e4').move('d7 d5')
+        self.assertEqual(g.san('e4 d5'), 'exd5')
+        g.move('e4 d5')
+        self.assertEqual(g.export_san_history(), '1. e4 d5 2. exd5')
+        self.assertEqual(g.export_history(), '1. e2e4 d7d5 2. e4d5')
+        h = Chess.from_fen('r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1')
+        self.assertEqual(h.san('e1 g1'), 'O-O')
+        self.assertEqual(h.san('e1 c1'), 'O-O-O')
+        h = position({'a1':'K','h8':'k','b1':'N','f1':'N'})
+        self.assertEqual(h.san('b1 d2'), 'Nbd2')
+        h = Chess.from_fen('7k/4P3/8/8/8/8/8/K7 w - - 0 1')
+        self.assertEqual(h.san('e7 e8'), 'e8=Q+')
+        h = Chess.from_fen('k7/8/8/3pP3/8/8/8/K7 w - d6 0 2')
+        self.assertEqual(h.san('e5 d6'), 'exd6')
+
+    def test_check_marker_v3(self):
+        """Check aur mate ke nishan sahi hon aur jaanch halat na badle."""
+        g = position({'a1':'K','h8':'k','a2':'R'})
+        before = copy.deepcopy(g.__dict__)
+        self.assertEqual(g.san('a2 h2'), 'Rh2+')
+        self.assertEqual(g.__dict__, before)
+        g = Chess()
+        for m in ('f2 f3', 'e7 e5', 'g2 g4'):
+            g.move(m)
+        self.assertEqual(g.san('d8 h4'), 'Qh4#')
+        g.move('d8 h4')
+        self.assertTrue(g.export_san_history().endswith('Qh4#'))
+
+    def test_suggest_v3(self):
+        """Suggestion qanooni aur be-asar ho; mate aur stalemate mein None ho."""
+        g = Chess()
+        before = copy.deepcopy(g.__dict__)
+        move = g.suggest()
+        self.assertTrue(g.is_legal(*move.split()))
+        self.assertEqual(g.suggest(), move)
+        self.assertEqual(g.__dict__, before)
+        for m in ('f2 f3', 'e7 e5', 'g2 g4', 'd8 h4'):
+            g.move(m)
+        self.assertIsNone(g.suggest())
+        g = position({'a8':'k','c6':'K','b6':'Q'}, 'b')
+        self.assertIsNone(g.suggest())
+
+    def test_fen_roundtrip(self):
+        """Shuru aur darmiyani FEN ke chhe hisse wapas milne chahiye."""
+        initial = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1'
+        self.assertEqual(Chess().to_fen(), initial)
+        g = Chess().move('e2 e4')
+        self.assertEqual(g.to_fen(),
+            'rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 1')
+        h = Chess.from_fen(g.to_fen())
+        self.assertEqual(h.to_fen(), g.to_fen())
+        self.assertEqual(h.legal_moves(), g.legal_moves())
+        self.assertEqual(h.export_history(), '')
+        g.move('g8 f6').move('g1 f3')
+        self.assertEqual((g.halfmove, g.fullmove, g.turn), (2, 2, 'b'))
+        h.load_fen(initial)
+        self.assertEqual(h.to_fen(), initial)
+
+    def test_fen_invalid_atomic(self):
+        """Ghalat FEN purana board, history aur undo na badle."""
+        g = Chess().move('e2 e4')
+        before = copy.deepcopy(g.__dict__)
+        bad = [None, '', '8/8/8/8/8/8/8/8 w - - 0 1',
+               '4k3/8/8/8/8/8/8/4K3 x - - 0 1',
+               '4k3/8/8/8/8/8/8/4K3 w KK - 0 1',
+               '4k3/8/8/8/8/8/8/4K3 w K - 0 1',
+               '4k3/8/8/8/8/8/8/4K3 w - a9 0 1',
+               '4k3/8/8/8/8/8/8/4K3 w - e6 0 1',
+               '4k3/8/8/8/8/8/8/4K3 w - - -1 1',
+               '4k3/8/8/8/8/8/8/4K3 w - - 0 0',
+               '4k3/8/8/8/8/8/8/4K3 w - - 0.5 1',
+               '4k3/8/8/8/8/8/8/4K3 w - - 0 1 extra',
+               '4k3/8/8/8/8/8/8/4K2X w - - 0 1',
+               '4k3/8/8/8/8/8/8/4K2P w - - 0 1',
+               '4k3/8/8/8/8/8/8/4K11 w - - 0 1',
+               '4k3/8/8/8/8/8/8/4K4 w - - 0 1']
+        for fen in bad:
+            with self.subTest(fen=fen):
+                with self.assertRaises(ValueError):
+                    g.load_fen(fen)
+                self.assertEqual(g.__dict__, before)
+
+    def test_history(self):
+        """Number, siyah shuruat, promotion aur najaiz move ki history jaancho."""
+        g = Chess()
+        self.assertEqual(g.export_history(), '')
+        g.move(' E2 E4 ').move('e7 e5').move('g1 f3')
+        self.assertEqual(g.export_history(), '1. e2e4 e7e5 2. g1f3')
+        before = g.export_history()
+        with self.assertRaises(ValueError):
+            g.move('e2 e5')
+        g.legal_moves()
+        g.status()
+        self.assertEqual(g.export_history(), before)
+        h = Chess.from_fen('4k3/8/8/8/8/8/8/4K3 b - - 7 12')
+        h.move('e8 d8').move('e1 d1')
+        self.assertEqual(h.export_history(), '12... e8d8 13. e1d1')
+        h = Chess.from_fen('7k/4P3/8/8/8/8/8/K7 w - - 0 1')
+        h.move('e7 e8')
+        self.assertEqual(h.export_history(), '1. e7e8q')
+
+    def test_undo(self):
+        """Undo se board, ghariyan, baari aur history bilkul wapas aayen."""
+        g = Chess()
         before = copy.deepcopy(g.__dict__)
         with self.assertRaises(ValueError):
             g.undo()
@@ -277,3 +417,4 @@ def selftest():
 
 if __name__ == '__main__':
     selftest()
+    
