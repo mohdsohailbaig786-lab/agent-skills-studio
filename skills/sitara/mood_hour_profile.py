@@ -1,6 +1,11 @@
 """MOOD companion: observed mood counts by local clock-hour bucket.
 Usage: python3 skills/sitara/mood_hour_profile.py --data '{"entries":[{"at":"2026-12-31T09:00:00","mood":"busy"}],"bin_hours":6}'
 Tests: python3 skills/sitara/mood_hour_profile.py --test
+Optional include_weekdays: 1..7 distinct integers, Monday=0 through Sunday=6.
+Example: add "include_weekdays":[5,6] to --data for weekends only.
+Uses each timestamp own local date; excluded records are still validated.
+With a filter total/days/busiest refer to included events; excluded_entries
+and sorted include_weekdays are added. Omitted filter keeps legacy output.
 Input: 0..10000 decoded MOOD export entries; bin_hours divides 24, min_days
 is 1..10000 (default 1). Each timestamp uses its OWN wall-clock hour and date,
 including aware offsets: no UTC conversion or cross-entry ordering. Mixed
@@ -23,13 +28,19 @@ import unittest
 _MOODS = ("khush", "busy", "thaka")
 
 
-def compute(entries, bin_hours=6, min_days=1):
+def compute(entries, bin_hours=6, min_days=1, include_weekdays=None):
     if not isinstance(entries, list) or len(entries) > 10000:
         raise ValueError("entries must be a list of 0..10000 events")
     if type(bin_hours) is not int or bin_hours <= 0 or 24 % bin_hours:
         raise ValueError("bin_hours must be a positive integer divisor of 24")
     if type(min_days) is not int or not 1 <= min_days <= 10000:
         raise ValueError("min_days must be an integer 1..10000")
+    if include_weekdays is not None:
+        if (not isinstance(include_weekdays, list) or not 1 <= len(include_weekdays) <= 7
+                or any(type(d) is not int or not 0 <= d <= 6 for d in include_weekdays)
+                or len(set(include_weekdays)) != len(include_weekdays)):
+            raise ValueError("include_weekdays must be 1..7 distinct integers: Monday=0, Sunday=6")
+    included = 0
     buckets = [{"start_hour": h, "end_hour": h + bin_hours,
                 "counts": {m: 0 for m in _MOODS}, "days": set()}
                for h in range(0, 24, bin_hours)]
@@ -46,6 +57,9 @@ def compute(entries, bin_hours=6, min_days=1):
             raise ValueError("invalid ISO datetime") from exc
         if not isinstance(mood, str) or mood not in _MOODS:
             raise ValueError("mood must be khush, busy or thaka")
+        if include_weekdays is not None and stamp.weekday() not in include_weekdays:
+            continue
+        included += 1
         bucket = buckets[stamp.hour // bin_hours]
         bucket["counts"][mood] += 1
         bucket["days"].add(stamp.date())
@@ -57,11 +71,16 @@ def compute(entries, bin_hours=6, min_days=1):
         bucket["enough_days"] = bucket["days_recorded"] >= min_days
         bucket["percentages"] = {m: (100 * n / total if total else None)
                                  for m, n in bucket["counts"].items()}
-    busiest = max(buckets, key=lambda b: b["total"]) if entries else None
-    return {"total": len(entries), "days_recorded": len(all_days),
+    busiest = max(buckets, key=lambda b: b["total"]) if included else None
+    result = {"total": included, "days_recorded": len(all_days),
             "bin_hours": bin_hours, "min_days": min_days,
             "time_basis": "event-local wall clock", "buckets": buckets,
             "busiest_start_hour": busiest["start_hour"] if busiest else None}
+
+    if include_weekdays is not None:
+        result["include_weekdays"] = sorted(include_weekdays)
+        result["excluded_entries"] = len(entries) - included
+    return result
 
 
 def selftest():
@@ -108,6 +127,39 @@ def selftest():
             many = compute([event("2026-12-31T09:00:00")] * 10000)
             self.assertEqual(many["buckets"][1]["days_recorded"], 1)
             self.assertEqual(many["total"], 10000)
+
+        def test_weekdays(self):
+            import copy
+            entries = [event("2026-12-31T23:30:00-05:00"),
+                       event("2027-01-02T08:00:00", "thaka"),
+                       event("2027-01-03T09:00:00", "khush")]
+            before = copy.deepcopy(entries)
+            result = compute(entries, include_weekdays=[6, 5])
+            self.assertEqual(result["total"], 2)
+            self.assertEqual(result["days_recorded"], 2)
+            self.assertEqual(result["excluded_entries"], 1)
+            self.assertEqual(result["include_weekdays"], [5, 6])
+            self.assertEqual(result["busiest_start_hour"], 6)
+            self.assertEqual(entries, before)
+            local = compute(entries, include_weekdays=[3])
+            self.assertEqual(local["total"], 1)
+            self.assertEqual(local["busiest_start_hour"], 18)
+            empty = compute(entries, include_weekdays=[0])
+            self.assertIsNone(empty["busiest_start_hour"])
+            self.assertTrue(all(b["total"] == 0 for b in empty["buckets"]))
+            all_days = compute(entries, include_weekdays=list(range(7)))
+            all_days.pop("include_weekdays")
+            all_days.pop("excluded_entries")
+            self.assertEqual(all_days, compute(entries))
+            for bad in ([], [0, 0], [7], [-1], [True], [1.0], "5", {}):
+                with self.assertRaises(ValueError):
+                    compute(entries, include_weekdays=bad)
+            with self.assertRaises(ValueError):
+                compute([event("2027-01-02T08:00:00", "bad")], include_weekdays=[0])
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(main(["--data", '{"entries":[],"include_weekdays":[5,6]}']), 0)
+            self.assertEqual(json.loads(out.getvalue())["excluded_entries"], 0)
 
         def test_adhura(self):
             for bad in (None, {}, "[]", [None], [{}], [event("2026-12-31")],
