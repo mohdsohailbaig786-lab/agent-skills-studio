@@ -238,3 +238,39 @@ differ from field renaming, exact text-span location and alias traversal. No
 Signal Desk provider, reminder, calendar, status, media or research skill is copied.
 Only skills/kohinoor/ changed; shared README, TEAM, workflows and other member
 folders are untouched. This BATCHES section is the folder-local collection index.
+
+
+## Post-v1.0.0 — KHAZANA v5 / DREAM v4 (2026-12-31)
+
+Owner-approved scope: skills/vazir/khazana/, skills/vazir/dream/ and this file.
+TEAM.md, shared catalogs, workflows and other members' code remain untouched.
+
+- KHAZANA source_coverage(): read-only exact source-path copy counts, missing
+  archive paths and configurable positive min_copies shortfall. CLI coverage.
+  Counts regular archive paths, not verified bytes, independent devices or
+  current source content; content_verified=false. No backup/deletion triggered.
+- DREAM review_calendar(): inclusive bounded 1..366-day saved-summary calendar,
+  latest entry per day, normalized tag filter, explicit saved/missing/filtered
+  days and counts. CLI --review-start/--review-end/--review-tag never saves.
+  Missing summary is not evidence of failed tasks or absent activity.
+
+Duplicate review: read existing Kohinoor inventory/BATCHES, root SKILLS catalog,
+KHAZANA v1-v4 code/guide and DREAM v1-v3 code/guide. Reused list_archives/_path
+and _dreams/_tags/_day respectively. Source redundancy is distinct from hash
+content duplicates and aggregate stats; gap calendar is distinct from summary
+search and recurring-text detection. No claim of worldwide feature novelty.
+
+Regression tests added to each existing selftest.py; both module --test and
+selftest.py --test discover them alongside all prior cases. Deterministic offline
+fixtures cover normal, boundary, invalid inputs, CLI and read-only preservation.
+Run:
+
+    python skills/vazir/khazana/vazir_khazana.py --test
+    python skills/vazir/khazana/selftest.py --test
+    python skills/vazir/dream/vazir_dream.py --test
+    python skills/vazir/dream/selftest.py --test
+
+Release gate: inspect Skill selftests on the final documentation commit, and
+require all four module rows PASS. Other module failures are reported separately,
+not edited. Final task report records exact commits and Actions run evidence;
+this note does not assert a test result before that run completes.
