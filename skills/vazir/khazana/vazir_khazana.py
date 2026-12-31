@@ -1,4 +1,4 @@
-"""KHAZANA v7: files ke ZIP aur un ka mustaqil JSON index sambhale.
+"""KHAZANA v8: files ke ZIP aur un ka mustaqil JSON index sambhale.
 
 Misal: python vazir_khazana.py --index /tmp/index.json archive /tmp/a.zip a.txt
 List: python vazir_khazana.py --index /tmp/index.json list
@@ -451,13 +451,112 @@ def _outage_selftest():
         unittest.defaultTestLoader.loadTestsFromTestCase(OutageTests)).wasSuccessful()
 
 
+def recovery_plan(sources, index_path="khazana_index.json"):
+    """Read-only greedy restore itinerary for 1..1000 explicit source paths.
+
+    CLI: --index INDEX plan SOURCE [SOURCE ...]. Reuses source_coverage.
+    Pick the present archive covering most still-unassigned sources; break ties
+    by absolute archive path. Not an optimal set cover, content/version check,
+    extraction, deletion permission or guarantee of recoverability. Unknown
+    and unavailable sources are explicit. No source/ZIP bytes are opened.
+    """
+    if not isinstance(sources, (list, tuple)) or not 1 <= len(sources) <= 1000:
+        raise ValueError("sources must contain 1..1000 paths")
+    wanted = {str(_path(source)) for source in sources}
+    coverage = source_coverage(index_path)
+    candidates = {}
+    for row in coverage["files"]:
+        if row["source"] in wanted:
+            for path in row["available_paths"]:
+                candidates.setdefault(path, set()).add(row["source"])
+    members = {row["archive"]: {f["source"]: f["member"] for f in row["files"]}
+               for row in list_archives(index_path)}
+    remaining, selected = set(wanted), []
+    while candidates:
+        path = min(candidates, key=lambda p: (-len(candidates[p] & remaining), p))
+        assigned = sorted(candidates.pop(path) & remaining)
+        if not assigned:
+            break
+        selected.append({"archive": path, "files": [
+            {"source": source, "member": members[path][source]} for source in assigned]})
+        remaining.difference_update(assigned)
+    return {"sources": sorted(wanted), "archives": selected,
+            "unavailable_sources": sorted(remaining), "complete": not remaining,
+            "strategy": "greedy-most-unassigned-then-path", "content_verified": False,
+            "planning_only": True}
+
+
+def _plan_selftest():
+    """Offline fixtures: overlap/ties, missing and unknown sources, CLI, no writes."""
+    import unittest
+    import subprocess
+
+    class PlanTests(unittest.TestCase):
+        def test_itinerary_and_no_writes(self):
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                index = root / "index.json"
+                a, b, c = [root / name for name in ("a.txt", "b.txt", "c.txt")]
+                one, two, gone = [root / name for name in ("a.zip", "b.zip", "gone.zip")]
+                one.write_bytes(b"present but not verified")
+                two.write_bytes(b"present but not verified")
+                rows = [{"archive": str(path), "files": [
+                    {"source": str(s), "member": s.name, "size": 1} for s in files]}
+                    for path, files in ((one, [a, b]), (two, [b, c]), (gone, [c]))]
+                index.write_text(json.dumps({"version": 1, "archives": rows}))
+                before = {p: p.read_bytes() for p in (index, one, two)}
+                result = recovery_plan([c, b, a, a], index)
+                self.assertTrue(result["complete"])
+                self.assertFalse(result["content_verified"])
+                self.assertEqual([r["archive"] for r in result["archives"]], [str(one), str(two)])
+                self.assertEqual(result["archives"][0]["files"], [
+                    {"source": str(s), "member": s.name} for s in (a, b)])
+                self.assertEqual(result["archives"][1]["files"], [
+                    {"source": str(c), "member": c.name}])
+                self.assertEqual(result, recovery_plan([a, b, c], index))
+                for p, data in before.items():
+                    self.assertEqual(p.read_bytes(), data)
+                one.unlink()
+                result = recovery_plan([a, c, root / "unknown"], index)
+                self.assertFalse(result["complete"])
+                self.assertEqual(result["unavailable_sources"], sorted([str(a), str(root / "unknown")]))
+                self.assertEqual(result["archives"][0]["archive"], str(two))
+
+        def test_validation_and_cli(self):
+            with tempfile.TemporaryDirectory() as tmp:
+                index = Path(tmp) / "absent.json"
+                source = Path(tmp) / "not-created"
+                result = recovery_plan([source], index)
+                self.assertEqual(result["unavailable_sources"], [str(source)])
+                self.assertFalse(index.exists())
+                for bad in ([], "file", [True], [""], [source] * 1001):
+                    with self.assertRaises(ValueError):
+                        recovery_plan(bad, index)
+                cli = subprocess.run([sys.executable, __file__, "--index", str(index),
+                                      "plan", str(source)], capture_output=True, text=True)
+                self.assertEqual(cli.returncode, 0, cli.stderr)
+                self.assertEqual(json.loads(cli.stdout), result)
+                self.assertFalse(index.exists())
+                index.write_text("broken")
+                with self.assertRaises(ValueError):
+                    recovery_plan([source], index)
+                self.assertEqual(index.read_text(), "broken")
+                link = Path(tmp) / "link"
+                link.symlink_to(source)
+                with self.assertRaises(ValueError):
+                    recovery_plan([link], index)
+
+    return unittest.TextTestRunner(verbosity=2).run(
+        unittest.defaultTestLoader.loadTestsFromTestCase(PlanTests)).wasSuccessful()
+
+
 def selftest():
     """Alag selftest file ke offline imtehan chala kar natija de."""
     spec = importlib.util.spec_from_file_location(
         "_khazana_selftest", Path(__file__).with_name("selftest.py"))
     tests = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(tests)
-    return tests.selftest() and _outage_selftest()
+    return tests.selftest() and _outage_selftest() and _plan_selftest()
 
 
 def main(argv=None):
@@ -495,11 +594,15 @@ def main(argv=None):
     outage = commands.add_parser("outage", help="simulate loss of an archive directory")
     outage.add_argument("directory")
     outage.add_argument("--min-copies", type=int, default=2)
+    plan = commands.add_parser("plan", help="read-only greedy multi-source recovery itinerary")
+    plan.add_argument("sources", nargs="+")
     args = parser.parse_args(argv)
     if args.test:
         return 0 if selftest() else 1
     try:
-        if args.command == "outage":
+        if args.command == "plan":
+            result = recovery_plan(args.sources, args.index)
+        elif args.command == "outage":
             result = directory_outage(args.directory, args.index, args.min_copies)
         elif args.command == "archive":
             result = archive(args.files, args.destination, args.index)
