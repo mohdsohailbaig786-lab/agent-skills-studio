@@ -455,3 +455,59 @@ complete only when both companions AND original LANGUAGE/PROFILES PASS on the
 final pushed commit in Actions. Unrelated failures are noted, not repaired in
 other members' files. This entry specifies tests, not unobserved PASS results;
 exact commit and verified Actions results are recorded in the final report.
+
+
+## Next-level round — Unicode equivalence collisions (2026-12-31)
+
+Scope: one original opt-in text/language companion, language_unicode_collisions.py,
+and this batch log only. No TEAM.md, core, workflow, README or sibling edits.
+
+Novelty review: checked the repository skill catalog, all six member inventories,
+current LANGUAGE v27 function inventory/source, Shaheen BATCHES and existing
+companions, and Kohinoor label_slug_plan source. Slug planning lowercases and
+replaces non-ASCII runs; mnemonic auditing compares explicit ampersand markers
+within menu labels. Neither audits arbitrary labels under selectable Unicode
+canonical/compatibility equivalence. Existing text cleaning is lossy rewriting;
+this companion is a read-only preflight and does not duplicate that behavior.
+
+API: audit(labels, form="NFC", casefold=False); run(payload) accepts the same
+fields in a JSON object. NFC/NFD canonical equivalence is distinct from optional
+NFKC/NFKD compatibility equivalence; casefold is also explicit opt-in. Reports
+stable original-index collision groups, distinct label counts, changed indexes,
+label count and the runtime Unicode database version. Exact repeats alone are
+not collisions; repeats remain included when distinct equivalent labels collide.
+Empty strings, Urdu/Hindi, combining marks, Hangul and emoji are accepted.
+No label or normalized key is emitted. Input labels are never modified or saved.
+
+CLI reads JSON from stdin, for example:
+
+    echo '{"labels":["A","a"],"casefold":true}' | python3 skills/shaheen/language_unicode_collisions.py
+    python3 skills/shaheen/language_unicode_collisions.py --test
+
+Exit 0 means no distinct-label collision under the chosen policy, 1 means a
+collision, 2 means invalid input. Strict input: list of at most 1024 strings,
+100000 total code points, 2000000 stdin characters; reject surrogate code points,
+unknown request fields, invalid forms and non-boolean casefold. Error messages
+never echo labels, invalid values or raw JSON. Standard library only; offline.
+
+selftest() and --test run 12 unittest methods with canonical composition and
+reordering, Hangul, all four forms, compatibility/casefold opt-ins, stable group
+ordering, repeated/empty labels, no visual-confusable or locale claims, privacy,
+nonmutation, invalid input and exact bounds. CLI subprocess cases verify JSON,
+exit codes 0/1/2, generic diagnostics and oversized-input rejection. Fixtures are
+synthetic, not account text. The existing recursive Skill selftests workflow
+automatically discovers this file; no workflow edits are needed.
+
+Limits: this is not visual-confusable detection, security authorization, locale
+collation, accent stripping, translation, grapheme segmentation or a sanitizer.
+Unicode equivalence does not prove labels are interchangeable for a product.
+Compatibility/case folding may intentionally collapse meaningful distinctions;
+callers choose the policy. Runtime Unicode version is reported for reproducibility.
+Index/count output still reveals dataset shape. It performs no replacement,
+slugging, filesystem operation, network request or automatic collision repair.
+
+Gate: on the final pushed commit, Actions must show the new companion's --test
+PASS. Also inspect existing Shaheen/LANGUAGE results and record any unrelated
+failure without modifying another member's files. This entry records test design,
+not an unobserved success; commit IDs and observed Actions evidence belong in
+the final round report.
