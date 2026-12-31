@@ -31,6 +31,110 @@ def perft(g, depth):
 
 class Tests(unittest.TestCase):
     """Normal, kinare aur nakaam input ke qawaid jaancho."""
+    def test_fen_roundtrip(self):
+        """Shuru aur darmiyani FEN ke chhe hisse wapas milne chahiye."""
+        initial = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1'
+        self.assertEqual(Chess().to_fen(), initial)
+        g = Chess().move('e2 e4')
+        self.assertEqual(g.to_fen(),
+            'rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 1')
+        h = Chess.from_fen(g.to_fen())
+        self.assertEqual(h.to_fen(), g.to_fen())
+        self.assertEqual(h.legal_moves(), g.legal_moves())
+        self.assertEqual(h.export_history(), '')
+        g.move('g8 f6').move('g1 f3')
+        self.assertEqual((g.halfmove, g.fullmove, g.turn), (2, 2, 'b'))
+        h.load_fen(initial)
+        self.assertEqual(h.to_fen(), initial)
+
+    def test_fen_invalid_atomic(self):
+        """Ghalat FEN purana board, history aur undo na badle."""
+        g = Chess().move('e2 e4')
+        before = copy.deepcopy(g.__dict__)
+        bad = [None, '', '8/8/8/8/8/8/8/8 w - - 0 1',
+               '4k3/8/8/8/8/8/8/4K3 x - - 0 1',
+               '4k3/8/8/8/8/8/8/4K3 w KK - 0 1',
+               '4k3/8/8/8/8/8/8/4K3 w K - 0 1',
+               '4k3/8/8/8/8/8/8/4K3 w - a9 0 1',
+               '4k3/8/8/8/8/8/8/4K3 w - e6 0 1',
+               '4k3/8/8/8/8/8/8/4K3 w - - -1 1',
+               '4k3/8/8/8/8/8/8/4K3 w - - 0 0',
+               '4k3/8/8/8/8/8/8/4K3 w - - 0.5 1',
+               '4k3/8/8/8/8/8/8/4K3 w - - 0 1 extra',
+               '4k3/8/8/8/8/8/8/4K2X w - - 0 1',
+               '4k3/8/8/8/8/8/8/4K2P w - - 0 1',
+               '4k3/8/8/8/8/8/8/4K11 w - - 0 1',
+               '4k3/8/8/8/8/8/8/4K4 w - - 0 1']
+        for fen in bad:
+            with self.subTest(fen=fen):
+                with self.assertRaises(ValueError):
+                    g.load_fen(fen)
+                self.assertEqual(g.__dict__, before)
+
+    def test_history(self):
+        """Number, siyah shuruat, promotion aur najaiz move ki history jaancho."""
+        g = Chess()
+        self.assertEqual(g.export_history(), '')
+        g.move(' E2 E4 ').move('e7 e5').move('g1 f3')
+        self.assertEqual(g.export_history(), '1. e2e4 e7e5 2. g1f3')
+        before = g.export_history()
+        with self.assertRaises(ValueError):
+            g.move('e2 e5')
+        g.legal_moves()
+        g.status()
+        self.assertEqual(g.export_history(), before)
+        h = Chess.from_fen('4k3/8/8/8/8/8/8/4K3 b - - 7 12')
+        h.move('e8 d8').move('e1 d1')
+        self.assertEqual(h.export_history(), '12... e8d8 13. e1d1')
+        h = Chess.from_fen('7k/4P3/8/8/8/8/8/K7 w - - 0 1')
+        h.move('e7 e8')
+        self.assertEqual(h.export_history(), '1. e7e8q')
+
+    def test_undo(self):
+        """Undo se board, ghariyan, baari aur history bilkul wapas aayen."""
+        g = Chess()
+        before = copy.deepcopy(g.__dict__)
+        with self.assertRaises(ValueError):
+            g.undo()
+        self.assertEqual(g.__dict__, before)
+        g.move('e2 e4').move('e7 e5').move('g1 f3')
+        self.assertIs(g.undo(), g)
+        self.assertEqual(g.export_history(), '1. e2e4 e7e5')
+        g.move('b1 c3')
+        self.assertEqual(g.export_history(), '1. e2e4 e7e5 2. b1c3')
+        g.undo().undo().undo()
+        self.assertEqual(g.__dict__, before)
+
+    def test_undo_special_moves(self):
+        """Castling, en passant, capture aur promotion ke snapshots jaancho."""
+        cases = [
+            ('r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 5 9', 'e1 g1'),
+            ('r3k2r/8/8/8/8/8/8/R3K2R b KQkq - 5 9', 'e8 c8'),
+            ('k7/8/8/3pP3/8/8/8/K7 w - d6 0 2', 'e5 d6'),
+            ('7k/8/8/8/3Pp3/8/8/K7 b - d3 0 2', 'e4 d3'),
+            ('7k/4P3/8/8/8/8/8/K7 w - - 4 8', 'e7 e8 n'),
+            ('4k3/8/8/8/8/8/4r3/4K3 b - - 4 8', 'e2 a2'),
+            ('r3k3/8/8/8/8/8/8/R3K3 b Qq - 4 8', 'a8 a1')]
+        for fen, move in cases:
+            with self.subTest(move=move):
+                g = Chess.from_fen(fen)
+                before = copy.deepcopy(g.__dict__)
+                g.move(move)
+                self.assertNotEqual(g.to_fen(), fen)
+                g.undo()
+                self.assertEqual(g.__dict__, before)
+                self.assertEqual(g.to_fen(), fen)
+
+    def test_fen_load_clears_history(self):
+        """Nayi FEN par purane moves ka undo mumkin nahin."""
+        g = Chess().move('e2 e4')
+        fen = g.to_fen()
+        self.assertIs(g.load_fen(fen), g)
+        self.assertEqual(g.export_history(), '')
+        with self.assertRaises(ValueError):
+            g.undo()
+        self.assertEqual(g.to_fen(), fen)
+
     def test_initial(self):
         basic_test()
         self.assertEqual(perft(Chess(), 2), 400)
