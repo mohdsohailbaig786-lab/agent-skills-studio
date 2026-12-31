@@ -5,15 +5,6 @@ Tests: python3 skills/sitara/rang_gradient_stops.py --test
 sample positions in [0,1], arbitrary order and duplicates preserved.
 RANG hex/RGB validation reused. Alpha is straight (not premultiplied),
 with round-half-up byte interpolation; any alpha stop yields RGBA output.
-Not linear-light/color-managed interpolation or accessibility certification.
-Offline stdlib; no writes, no import-time I/O. Invalid input exits 2.
-"""
-Usage: python3 skills/sitara/rang_gradient_stops.py --data '{"stops":[[0,"#000"],[0.25,"#f00"],[1,"#fff"]],"positions":[0,0.25,0.5,1]}'
-Tests: python3 skills/sitara/rang_gradient_stops.py --test
-2..64 strictly increasing stops, endpoints exactly 0 and 1; 1..4096
-sample positions in [0,1], arbitrary order and duplicates preserved.
-RANG hex/RGB validation reused. Alpha is straight (not premultiplied),
-with round-half-up byte interpolation; any alpha stop yields RGBA output.
 Opt-in space="linear-sRGB" uses the sRGB transfer curve; alpha_mode="premultiplied"
 avoids transparent-color halos. Defaults remain byte-compatible. Transparent
 interior samples canonicalize RGB to zero in premultiplied mode; exact stops
@@ -92,6 +83,9 @@ def compute(stops, positions, space="encoded-sRGB", alpha_mode="straight"):
                 value = a * (1 - t) + b * t
             rgb.append(encode(value))
         channels = tuple(rgb) + (math.floor(opacity * 255 + 0.5),)
+        if space == "encoded-sRGB" and alpha_mode == "straight":
+            channels = tuple(math.floor(a * (1 - t) + b * t + 0.5)
+                             for a, b in zip(left, right))
         # Preserve exact stop bytes, including invisible RGB at transparent stops.
         if t == 0:
             channels = left
