@@ -539,3 +539,67 @@ inputs and excessive LCM. Existing push workflow runs every Python file --test.
 Code-push run: https://github.com/mohdsohailbaig786-lab/agent-skills-studio/actions/runs/53001293619
 Final documentation-push run and the three explicit PASS rows are verified in
 the release handoff. A queued/unobserved run is not treated as a completed gate.
+
+
+## Round 14 — Lexicon coverage, pitch profiles aur timed phrase lookup (2026-12-31)
+
+Teen naye offline stdlib companions; core VOICE v35 / DHUN v4 / KAAN v3
+interfaces/router unchanged. Yeh synthesis/recognition engines ka replacement
+ya speech-quality improvement ka dawa nahin.
+
+| Companion | Naya kaam | Hudood |
+|---|---|---|
+| [voice_lexicon_audit](voice_lexicon_audit.py) | Explicit pronunciation dictionary ke covered token occurrences, uncovered type counts aur unused keys. | Whitespace/casefold policy; punctuation literal. Pronunciation correctness ya auto-guess nahin. |
+| [dhun_pitch_profile](dhun_pitch_profile.py) | Supplied MIDI note durations ko 12 pitch classes mein jama, normalize aur dominant ties report karta hai. | Symbolic note-beats, timeline union/key detection/audio pitch extraction nahin. |
+| [kaan_phrase_locator](kaan_phrase_locator.py) | Supplied timed words mein exact phrase occurrences aur seekable time spans; explicit maximum interword gap. | Nonoverlapping ordered word times required; no ASR, fuzzy alignment ya audio edits. |
+
+### Duplicate review
+Bijli inventory and complete BATCHES history, SKILLS.md gallery, core
+VOICE/DHUN/KAAN source features and selftest workflow inspected before coding.
+VOICE guesses/applies pronunciations but did not inventory explicit dictionary
+coverage/unused entries. Prior cue fit counts words for timing, not lexicon
+coverage. DHUN renders notes/chords and voice-leading assigns fixed chords;
+this profile aggregates octave-independent pitch-class note durations instead.
+KAAN transcribes/echoes; WER aligns reference text, clock calibration maps
+clocks, and occupancy measures speaker union. None locates all timed exact
+phrase hits under a stated gap policy. No existing code copied.
+Only skills/bijli/ changed; other member modules and workflows untouched.
+
+### Usage, examples aur contracts
+Each script exposes run(data), selftest(), JSON-file CLI and --test. No network,
+keys, dependencies, output writes or import-time I/O. Unknown keys ignored.
+Missing/invalid input, oversized JSON and I/O errors exit 2 with stderr.
+
+~~~sh
+python3 skills/bijli/voice_lexicon_audit.py --test
+python3 skills/bijli/dhun_pitch_profile.py --test
+python3 skills/bijli/kaan_phrase_locator.py --test
+# Replace --test with input.json to emit UTF-8 JSON on stdout.
+~~~
+
+Example JSON inputs, one per file:
+~~~json
+{"text":"Salaam dost salaam","lexicon":{"salaam":"sa-laam"}}
+{"notes":[{"midi":60,"beats":2},{"midi":67,"beats":1}]}
+{"words":[{"text":"hello","start":0,"end":0.4}],"phrase":"hello","max_gap":1}
+~~~
+
+All CLI files <=1,000,000 characters. VOICE <=40000 text characters/4096
+tokens and 1024 lexicon entries; keys single unpadded tokens <=256 characters,
+pronunciation strings nonblank <=256. Casefold collisions rejected; empty
+text gives null coverage. DHUN <=4096 note objects, integer MIDI 0..127,
+finite positive beats <=1024; empty gives zero bins/null fractions/no dominant.
+Pitch classes C=0 through B=11; simultaneous notes counted separately; float
+ties exact. KAAN <=4096 words, phrase <=64 whitespace tokens/4096 characters;
+word tokens <=256 characters, finite times 0..86400 and end>start. Gap 0..3600,
+default 1 second; casefold default true, punctuation literal. All matches,
+including overlapping token matches, returned with half-open first/stop word
+indices and start/end seconds. Times need not start at zero.
+
+Selftests cover exact results, empty/Unicode data, case sensitivity, unused
+entries/collisions, octave aggregation/transposition, dominant ties, timed
+phrase overlaps and gap boundaries, nonmutation and missing/malformed/boolean
+numeric/nonfinite inputs. Existing Skill selftests workflow invokes each
+Python file with --test after push. Actual commits, final run and explicit
+PASS rows are recorded in the release handoff after inspection; no queued or
+unobserved run is counted as passing the BOSS gate.
