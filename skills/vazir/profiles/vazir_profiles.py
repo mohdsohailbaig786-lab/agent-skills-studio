@@ -1,4 +1,4 @@
-"""Vazir PROFILES v1: har naam ki apni local yaad aur settings.
+"""Vazir PROFILES v2: har naam ki apni local yaad aur settings.
 
 switch_user(naam) profile kholta hai; current_user() naam ya None deta hai.
 get_profile() ki naqal badal kar save_profile(memory=..., settings=...) karein.
@@ -109,6 +109,77 @@ def save_profile(*, memory=None, settings=None):
         return copy.deepcopy(data)
 
 
+def update(naam, field, value):
+    """Maujood profile ka field badlein; name aur version pehchan ke liye mehfooz hain.
+
+    Memory aur settings dictionaries hain, tags saaf strings ki list hai.
+    Pasand ya doosra JSON field bhi rakh sakte hain; active user nahin badalta.
+    """
+    with _lock:
+        naam = _name(naam)
+        if not isinstance(field, str) or not field.strip():
+            raise ValueError('field khaali nahin ho sakta')
+        field = field.strip()
+        if field in ('name', 'version'):
+            raise ValueError('pehchan ka field nahin badal sakte')
+        if field in ('memory', 'settings') and not isinstance(value, dict):
+            raise TypeError(field + ' dictionary hona chahiye')
+        if field == 'tags':
+            if not isinstance(value, type([])):
+                raise TypeError('tags list honi chahiye')
+            value = sorted({_name(tag) for tag in value})
+        path = profile_path(naam)
+        data = _read(path, naam)
+        data[field] = copy.deepcopy(value)
+        _write(path, data)
+        return copy.deepcopy(data)
+
+
+def _profiles():
+    """Isi folder ki profiles parhein; kharab file ki ghalati saamne laayein."""
+    for path in sorted(_root().glob('*.json')):
+        naam = bytes.fromhex(path.stem).decode('utf-8')
+        yield _read(path, _name(naam))
+
+
+def list():
+    """Sab profiles ke naam tarteeb se dein; koi user select na karein."""
+    with _lock:
+        return sorted(data['name'] for data in _profiles())
+
+
+def add_tag(naam, tag):
+    """Profile par aik saaf tag lagayein; dobara wohi tag na jorein."""
+    with _lock:
+        naam = _name(naam)
+        data = _read(profile_path(naam), naam)
+        return update(naam, 'tags', data.get('tags', []) + [_name(tag)])
+
+
+def find_by_tag(tag):
+    """Poore tag se naam dhoondein; bare chhote huroof aik samjhein."""
+    tag = _name(tag).casefold()
+    with _lock:
+        return sorted(data['name'] for data in _profiles()
+                      if any(t.casefold() == tag for t in data.get('tags', [])))
+
+
+def search(query):
+    """Naam ya pasand mein lafz dhoond kar naam dein; khaali sawal sab deta hai.
+
+    Pasand top-level pasand/preferences aur memory/settings mein dhoondi jati hai.
+    Bare chhote huroof ka farq nahin; active user aur files nahin badalte.
+    """
+    if not isinstance(query, str):
+        raise TypeError('query string honi chahiye')
+    query = query.strip().casefold()
+    with _lock:
+        return sorted(data['name'] for data in _profiles()
+                      if query in (data['name'] + ' ' + json.dumps(
+                          [data.get('pasand', ''), data.get('preferences', ''),
+                           data['memory'], data['settings']], ensure_ascii=False)).casefold())
+
+
 def selftest():
     """Alag aarzi folder mein poori profiles jaanch chalayein."""
     from selftest_profiles import run_tests
@@ -123,3 +194,4 @@ if __name__ == '__main__':
         selftest()
     else:
         parser.print_help()
+        
