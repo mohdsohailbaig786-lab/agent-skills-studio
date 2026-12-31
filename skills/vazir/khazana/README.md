@@ -158,3 +158,28 @@ Sirf indexed sources scope mein hain; disk scan ya automatic backup nahin.
 Naye selftests do copies, missing copy, deleted source, empty/corrupt index,
 invalid thresholds, CLI aur byte-identical index preservation jaanchte hain.
 Purane v1-v4 tests barqarar; dono Python entry points --test se chalte hain.
+
+## v6: archive-loss impact simulation (read-only)
+
+`removal_impact(archive_path, index_path="khazana_index.json", min_copies=2)`
+reuses `source_coverage` to simulate losing one indexed archive path.
+
+```sh
+python skills/vazir/khazana/vazir_khazana.py --index /tmp/index.json impact /tmp/notes.zip --min-copies 2
+```
+
+For affected exact source paths, sorted by source, the JSON reports
+`copies_before`, `copies_after`, `remaining_paths`, `shortfall_before`,
+`shortfall_after` and `newly_uncovered`. Top-level `newly_uncovered` counts
+sources losing their final currently present archive path. An already missing
+target causes no new loss. Unknown targets and invalid thresholds are errors.
+
+This is a planning view, NOT deletion permission: no ZIP/source contents are
+read, no hashes are checked, nothing is deleted or rewritten. Present corrupt
+ZIPs still count as paths, versions sharing a source path may differ, and paths
+on one device are not independent backups. `content_verified` is false and
+`simulation_only` is true. Existing symlink/index validation is reused.
+
+Selftests cover partial overlap, last-copy loss, missing and unknown targets,
+invalid thresholds, absent index, CLI JSON and unchanged archive/index bytes.
+Both Python entry points continue to support `--test`.
