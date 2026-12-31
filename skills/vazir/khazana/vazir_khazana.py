@@ -1,0 +1,175 @@
+"""KHAZANA v1: files ke ZIP aur un ka mustaqil JSON index sambhale.
+
+Misal: python vazir_khazana.py --index /tmp/index.json archive /tmp/a.zip a.txt
+List: python vazir_khazana.py --index /tmp/index.json list
+Talash: python vazir_khazana.py --index /tmp/index.json find a.txt
+Imtehan: python vazir_khazana.py --test
+Input 1..1000 regular files hain; output archive aur source/member/size ka record hai.
+Ghalat input par ValueError, disk masle par OSError; CLI nonzero deta hai.
+HAATH ka zip_files stdlib zipfile se ZIP banata hai; yahan usi ko reuse kiya hai.
+Network, password, encryption, extraction aur import par disk likhna nahin hota.
+VAULT passwords ke liye hai; yeh sirf files aur plaintext metadata ke liye hai.
+Trusted local paths aur single writer zaroori hain; yeh sandbox nahin hai.
+"""
+
+import argparse
+import importlib.util
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import zipfile
+
+
+def _path(value):
+    """Saaf absolute path de aur symlink ke har hisse ko mana kare."""
+    if not isinstance(value, (str, Path)) or not str(value).strip() or "\x00" in str(value):
+        raise ValueError("nonempty path required")
+    path = Path(os.path.abspath(value))
+    if any(part.is_symlink() for part in (path, *path.parents)):
+        raise ValueError("symlinks are not supported")
+    return path
+
+
+def _load(index):
+    """Maujood index jaanche; ghair maujood index ko khaali samjhe."""
+    if not index.exists():
+        return {"version": 1, "archives": []}
+    data = json.loads(index.read_text(encoding="utf-8"))
+    if (not isinstance(data, dict) or type(data.get("version")) is not int
+            or data["version"] != 1 or not isinstance(data.get("archives"), list)):
+        raise ValueError("invalid KHAZANA index")
+    seen = set()
+    for row in data["archives"]:
+        if (not isinstance(row, dict) or not isinstance(row.get("archive"), str)
+                or not Path(row["archive"]).is_absolute() or row["archive"] in seen
+                or not isinstance(row.get("files"), list) or not row["files"]):
+            raise ValueError("invalid archive record")
+        seen.add(row["archive"])
+        members = set()
+        for item in row["files"]:
+            if (not isinstance(item, dict) or not isinstance(item.get("source"), str)
+                    or not Path(item["source"]).is_absolute()
+                    or not isinstance(item.get("member"), str)
+                    or item["member"] in ("", ".", "..")
+                    or any(c in item["member"] for c in ("/", "\\", ":", "\x00"))
+                    or item["member"].casefold() in members
+                    or type(item.get("size")) is not int or item["size"] < 0):
+                raise ValueError("invalid file record")
+            members.add(item["member"].casefold())
+    return data
+
+
+def _write_index(index, data):
+    """Arzi file ko atomically badle; nakaami par purana index salamat rakhe."""
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=index.parent,
+                                         prefix=".khazana-", delete=False) as out:
+            temporary = Path(out.name)
+            json.dump(data, out, ensure_ascii=False, indent=2)
+            out.write("\n")
+            out.flush()
+            os.fsync(out.fileno())
+        os.replace(temporary, index)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
+def _zip_files(sources, destination):
+    """HAATH ka pehle se maujood ZIP helper sirf zaroorat par load kare."""
+    path = Path(__file__).resolve().parents[1] / "haath" / "vazir_haath.py"
+    spec = importlib.util.spec_from_file_location("_khazana_haath", path)
+    helper = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(helper)
+    return helper.zip_files(sources, destination)
+
+
+def archive(files, destination, index_path="khazana_index.json"):
+    """Naya ZIP aur index record banaye; purani file kabhi overwrite na kare."""
+    if not isinstance(files, (list, tuple)) or not 1 <= len(files) <= 1000:
+        raise ValueError("files must contain 1..1000 paths")
+    sources = [_path(value) for value in files]
+    output, index = _path(destination), _path(index_path)
+    if output.suffix.lower() != ".zip":
+        raise ValueError("destination must end in .zip")
+    if output == index or index in sources or output in sources:
+        raise ValueError("source, archive and index paths must be separate")
+    if not index.parent.is_dir():
+        raise FileNotFoundError("index parent must exist")
+    if index.exists() and any(src.exists() and os.path.samefile(src, index) for src in sources):
+        raise ValueError("index cannot be a source")
+    data = _load(index)
+    if any(row["archive"] == str(output) for row in data["archives"]):
+        raise FileExistsError("archive already indexed")
+    _zip_files(sources, output)
+    try:
+        with zipfile.ZipFile(output) as zipped:
+            record = {"archive": str(output), "files": [
+                {"source": str(src), "member": info.filename, "size": info.file_size}
+                for src, info in zip(sources, zipped.infolist())]}
+        data["archives"].append(record)
+        _write_index(index, data)
+    except BaseException:
+        output.unlink(missing_ok=True)
+        raise
+    return record
+
+
+def list_archives(index_path="khazana_index.json"):
+    """Index ke tamam archives aur un ki files parhe; ZIP ko na chhere."""
+    return _load(_path(index_path))["archives"]
+
+
+def find_file(file, index_path="khazana_index.json"):
+    """Exact source path se tamam archive aur member matches wapas de."""
+    source = str(_path(file))
+    return [{"archive": row["archive"], **item}
+            for row in list_archives(index_path) for item in row["files"]
+            if item["source"] == source]
+
+
+def selftest():
+    """Alag selftest file ke offline imtehan chala kar natija de."""
+    spec = importlib.util.spec_from_file_location(
+        "_khazana_selftest", Path(__file__).with_name("selftest.py"))
+    tests = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tests)
+    return tests.selftest()
+
+
+def main(argv=None):
+    """CLI se archive, list, find ya arzi imtehan chalaye."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--test", action="store_true")
+    parser.add_argument("--index", default="khazana_index.json")
+    commands = parser.add_subparsers(dest="command")
+    create = commands.add_parser("archive")
+    create.add_argument("destination")
+    create.add_argument("files", nargs="+")
+    commands.add_parser("list")
+    find = commands.add_parser("find")
+    find.add_argument("file")
+    args = parser.parse_args(argv)
+    if args.test:
+        return 0 if selftest() else 1
+    try:
+        if args.command == "archive":
+            result = archive(args.files, args.destination, args.index)
+        elif args.command == "list":
+            result = list_archives(args.index)
+        elif args.command == "find":
+            result = find_file(args.file, args.index)
+        else:
+            parser.error("archive, list, find or --test required")
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0
+    except (ValueError, OSError, zipfile.BadZipFile) as exc:
+        print("KHAZANA: " + str(exc), file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
