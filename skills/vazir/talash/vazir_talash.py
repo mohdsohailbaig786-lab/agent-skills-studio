@@ -1,4 +1,9 @@
-"""Talash v8: bounded public HTTP(S) page fetch using urllib, stdlib only.
+"""TALASH search v2 izafa: search QUERY --provider wikipedia|duckduckgo;
+history se pichhle sau sawal dekho. --history-file PATH se jagah badlo.
+Naya SearchClient(history_path=None) RAM mein yaad rakhta hai; path dene
+par disk par bhi. Purane v1-v8 APIs aur commands tabdeel nahi kiye gaye.
+
+Talash v8: bounded public HTTP(S) page fetch using urllib, stdlib only.
 
 API fetch_url(url, timeout=10); CLI: python3 vazir_talash.py fetch https://example.org
 Returns {ok,url,text,citation,error}. HTML is reduced to visible text; scripts,
@@ -136,6 +141,7 @@ def fetch_url(url, timeout=10):
 
 
 def selftest():
+    _search_v2_selftest()
     _v8_selftest()
     _v7_selftest()
     _v6_selftest()
@@ -757,6 +763,187 @@ def _v8_selftest():
             raise AssertionError('invalid research report arguments')
 
 
+
+
+def query_snippet(text, query, width=240):
+    """Query wali asal line ka chhota hissa do; match na ho to khaali rakho."""
+    query = _query(query, 1)
+    if not isinstance(text, str) or type(width) is not int or width < len(query) or width > 2000:
+        raise ValueError('text and snippet width are invalid')
+    terms = re.findall(r'\w+', query.casefold())
+    lines = text.splitlines()
+    for needles in ([query.casefold()], terms):
+        for line in lines:
+            folded = line.casefold()
+            positions = [folded.find(term) for term in needles if term and term in folded]
+            if positions:
+                # Asal haroof ke offsets rakho; casefold ki lambai badal sakti hai.
+                match = re.search(re.escape(query), line, re.IGNORECASE)
+                if match is None:
+                    match = re.search('|'.join(map(re.escape, terms)), line, re.IGNORECASE) if terms else None
+                start = max(0, (match.start() if match else 0) - width // 3)
+                return ('…' if start else '') + line[start:start + width].strip() + ('…' if start + width < len(line) else '')
+    return ''
+
+
+def rank_results(query, results):
+    """Nayi copies mein snippet aur score joro; barabar score ka purana tartib rakho."""
+    from copy import deepcopy
+    query = _query(query, 1)
+    phrase = query.casefold()
+    terms = set(re.findall(r'\w+', phrase))
+    ranked = []
+    for original in results:
+        row = deepcopy(original)
+        title = row.get('title', '')
+        text = row.get('text', row.get('snippet', ''))
+        title = title if isinstance(title, str) else ''
+        text = text if isinstance(text, str) else ''
+        words = set(re.findall(r'\w+', (title + '\n' + text).casefold()))
+        title_words = set(re.findall(r'\w+', title.casefold()))
+        row['score'] = (20 if phrase == title.casefold() else 0) + (10 if phrase in title.casefold() else 0) + 4 * len(terms & title_words) + 2 * len(terms & words) + (5 if phrase in text.casefold() else 0)
+        row['snippet'] = query_snippet(text, query, max(240, len(query))) or query_snippet(title, query, max(240, len(query)))
+        ranked.append(row)
+    return sorted(ranked, key=lambda row: -row['score'])
+
+
+class SearchClient(ResearchClient):
+    """v8 ke upar TALASH v2 izafa; purane APIs aur CLI bilkul waise rehte hain.
+
+    search(query, limit=5, provider='wikipedia', language='en') pehle leads
+    leta hai, phir isi client ke cache/rate guard se unka matn parhta hai.
+    Snippet sirf match wali line se; match na mile to khaali. Ranking sirf
+    mile hue leads mein hoti hai, poore web ki ranking ka dawa nahi.
+    query_history() purane se naye tak aakhri 100 searches ki copies deta hai.
+    history_path=None par sirf RAM; path dene par JSON mein agle run tak yaad.
+    Nakaam aur cached searches bhi yaad rehti hain; ghalat arguments nahi.
+    Disk ki kharabi history_error mein nazar aati hai, search nahi rukti.
+    Ek history file ek waqt mein ek client/process ke liye rakho.
+    """
+    def __init__(self, *args, history_path=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        from pathlib import Path
+        self._history = []
+        self._history_path = Path(history_path).expanduser() if history_path is not None else None
+        self.history_error = None
+        if self._history_path is not None:
+            try:
+                with self._history_path.open(encoding='utf-8') as stream:
+                    data = stream.read(200001)
+                if len(data) > 200000:
+                    raise ValueError('history too large')
+                rows = json.loads(data)
+                if not isinstance(rows, list) or any(not isinstance(row, dict) or set(row) != {'query','provider'} or not isinstance(row['query'], str) or not 1 <= len(row['query']) <= 500 or row['provider'] not in ('wikipedia','duckduckgo') for row in rows):
+                    raise ValueError('invalid history')
+                self._history = rows[-100:]
+            except FileNotFoundError:
+                pass
+            except (OSError, ValueError, UnicodeError) as exc:
+                self.history_error = str(exc)
+
+    def query_history(self):
+        """History ki alag copy do taake caller asal record na badle."""
+        from copy import deepcopy
+        return deepcopy(self._history)
+
+    def _remember(self, query, provider):
+        """Aakhri sau sawal rakho; disk likhai atomic aur file private rakho."""
+        import os
+        import tempfile
+        self._history.append({'query':query, 'provider':provider})
+        self._history = self._history[-100:]
+        if self._history_path is None:
+            return
+        temporary = None
+        try:
+            with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=self._history_path.parent, delete=False) as stream:
+                temporary = stream.name
+                json.dump(self._history, stream, ensure_ascii=False)
+            os.replace(temporary, self._history_path)
+            self.history_error = None
+        except (OSError, ValueError, UnicodeError) as exc:
+            self.history_error = str(exc)
+        finally:
+            if temporary and os.path.exists(temporary):
+                os.unlink(temporary)
+
+    def search(self, query, limit=5, provider='wikipedia', language='en'):
+        """Purane providers se leads lo, match wali line dikhao aur relevance se sajao."""
+        query = _query(query, limit)
+        if provider not in ('wikipedia', 'duckduckgo'):
+            raise ValueError('provider must be wikipedia or duckduckgo')
+        language = _language(language)
+        self._remember(query, provider)
+        result = self.wikipedia_search(query, limit, language) if provider == 'wikipedia' else self.duckduckgo_search(query, limit)
+        from copy import deepcopy
+        result = deepcopy(result)
+        rows, problems = [], []
+        for lead in result.get('results', [])[:limit]:
+            row = dict(lead)
+            try:
+                page = self.fetch(row.get('url'))
+            except ValueError as exc:
+                page = {'ok':False, 'error':str(exc)}
+            if page.get('ok'):
+                row['text'] = page.get('text', '')
+            else:
+                problems.append({'url':row.get('url'), 'error':page.get('error', 'content unavailable')})
+            rows.append(row)
+        result['results'] = rank_results(query, rows)
+        for row in result['results']:
+            row.pop('text', None)
+        result['content_errors'] = problems
+        result['history_error'] = self.history_error
+        return result
+
+
+def _search_v2_selftest():
+    """Snippet, ranking, history aur purane contract ko bina internet jaancho."""
+    from unittest.mock import patch
+    from tempfile import TemporaryDirectory
+    from pathlib import Path
+    assert query_snippet('Pehli line\nWater flows here\nAakhri line', 'water') == 'Water flows here'
+    assert query_snippet('kuch nahi', 'water') == ''
+    assert 'water' in query_snippet('x' * 500 + 'water end', 'water')
+    assert query_snippet('Unicode: پانی flows', 'پانی') == 'Unicode: پانی flows'
+    rows = [{'title':'Other', 'text':'water'}, {'title':'Water', 'text':'Water flows'}, {'title':'Other', 'text':'water'}]
+    ranked = rank_results('water', rows)
+    assert ranked[0]['title'] == 'Water' and ranked[0]['score'] > ranked[1]['score']
+    assert [row['title'] for row in rows] == ['Other','Water','Other'] and 'snippet' not in rows[0]
+    assert rank_results('water', [{'title':'a'}, {'title':'b'}])[0]['title'] == 'a'
+    payload = {'ok':True, 'query':'water', 'results':[{'title':'Water', 'url':'https://example.org/', 'citation':'https://example.org/'}], 'error':None}
+    with TemporaryDirectory() as directory:
+        path = Path(directory) / 'history.json'
+        client = SearchClient(history_path=path)
+        with patch(__name__ + '.wikipedia_search', return_value=payload), patch(__name__ + '.fetch_url', return_value={'ok':True,'text':'Intro\nWater flows here','citation':'https://example.org/'}):
+            result = client.search(' water ')
+            assert result['ok'] and result['results'][0]['snippet'] == 'Water flows here'
+            assert client.search('water')['cached']
+            old = client.wikipedia_search('water')
+            assert old == dict(payload, cached=True) and 'snippet' not in old['results'][0]
+        assert len(client.query_history()) == 2
+        client.query_history().clear()
+        assert len(SearchClient(history_path=path).query_history()) == 2
+        for _ in range(101):
+            client._remember('water', 'wikipedia')
+        assert len(client.query_history()) == 100
+        path.write_text('broken', encoding='utf-8')
+        assert SearchClient(history_path=path).history_error
+    client = SearchClient()
+    with patch.object(client, 'duckduckgo_search', return_value={'ok':False,'results':[],'error':'offline'}):
+        assert not client.search('water', provider='duckduckgo')['ok']
+        assert client.query_history() == [{'query':'water','provider':'duckduckgo'}]
+    for query, provider in (('', 'wikipedia'), ('water', 'bad')):
+        try:
+            client.search(query, provider=provider)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('invalid search accepted')
+    assert len(client.query_history()) == 1
+    print('Talash search v2 snippet/ranking/history/legacy PASS')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--test', action='store_true')
@@ -785,9 +972,26 @@ def main():
     report.add_argument('question')
     report.add_argument('urls', nargs='*')
     report.add_argument('--limit', type=int, default=5)
+    enhanced = commands.add_parser('search')
+    enhanced.add_argument('query')
+    enhanced.add_argument('--limit', type=int, default=5)
+    enhanced.add_argument('--provider', choices=['wikipedia','duckduckgo'], default='wikipedia')
+    enhanced.add_argument('--language', default='en')
+    enhanced.add_argument('--history-file', default='~/.talash_history.json')
+    history = commands.add_parser('history')
+    history.add_argument('--history-file', default='~/.talash_history.json')
     args = parser.parse_args()
     if args.test:
         selftest()
+    elif args.command in ('search', 'history'):
+        try:
+            client = SearchClient(history_path=args.history_file)
+            result = client.search(args.query, args.limit, args.provider, args.language) if args.command == 'search' else {'ok':client.history_error is None, 'history':client.query_history(), 'error':client.history_error}
+        except (ValueError, OSError) as exc:
+            parser.error(str(exc))
+        print(json.dumps(result, ensure_ascii=True))
+        if not result['ok']:
+            return 1
     elif args.command == 'wikipedia-search':
         try:
             result = wikipedia_search(args.query, args.limit, args.language)
