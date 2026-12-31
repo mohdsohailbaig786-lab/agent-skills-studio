@@ -1,4 +1,4 @@
-"""KHAZANA v3: files ke ZIP aur un ka mustaqil JSON index sambhale.
+"""KHAZANA v4: files ke ZIP aur un ka mustaqil JSON index sambhale.
 
 Misal: python vazir_khazana.py --index /tmp/index.json archive /tmp/a.zip a.txt
 List: python vazir_khazana.py --index /tmp/index.json list
@@ -240,6 +240,79 @@ def restore(archive_path, member, destination):
     return {"archive": str(source), "member": member, "destination": str(output)}
 
 
+
+def backup(archive_path, destination, index_path="khazana_index.json"):
+    """Darj ZIP ki bilkul wahi copy naye naam se rakhe aur index mein jore."""
+    import shutil
+    source, output, index = _path(archive_path), _path(destination), _path(index_path)
+    data = _load(index)
+    rows = [row for row in data["archives"] if row["archive"] == str(source)]
+    if not rows:
+        raise ValueError("archive is not indexed")
+    if output == source or output == index or output.suffix.lower() != ".zip":
+        raise ValueError("separate .zip destination required")
+    if output.exists() or any(row["archive"] == str(output) for row in data["archives"]):
+        raise FileExistsError(str(output))
+    if not verify(source, index)["ok"]:
+        raise ValueError("archive verification failed; rebuild legacy index first")
+    created = False
+    try:
+        with source.open("rb") as incoming, output.open("xb") as outgoing:
+            created = True
+            shutil.copyfileobj(incoming, outgoing, 1024 * 1024)
+        record = {**rows[0], "archive": str(output),
+                  "files": [dict(item) for item in rows[0]["files"]]}
+        data["archives"].append(record)
+        _write_index(index, data)
+    except BaseException:
+        if created:
+            output.unlink(missing_ok=True)
+        raise
+    return record
+
+
+def rebuild(index_path="khazana_index.json"):
+    """Darj ZIP bytes se sab hashes aur sizes nikal kar index aik baar badle."""
+    index = _path(index_path)
+    data = _load(index)
+    for row in data["archives"]:
+        with zipfile.ZipFile(_path(row["archive"])) as zipped:
+            infos = zipped.infolist()
+            expected = {item["member"] for item in row["files"]}
+            if (len(infos) != len(expected)
+                    or {info.filename for info in infos} != expected
+                    or any(info.is_dir() or
+                           (info.external_attr >> 16) & 0o170000 == 0o120000
+                           for info in infos)):
+                raise ValueError("archive membership changed")
+            for item in row["files"]:
+                info = zipped.getinfo(item["member"])
+                with zipped.open(info) as incoming:
+                    item["sha256"] = _checksum(incoming)
+                item["size"] = info.file_size
+    if index.exists():
+        _write_index(index, data)
+    return data["archives"]
+
+
+def stats(index_path="khazana_index.json"):
+    """Index ki file copies aur uncompressed bytes gine; disk par ZIP bytes alag de."""
+    rows = list_archives(index_path)
+    sizes = []
+    missing = 0
+    for row in rows:
+        path = _path(row["archive"])
+        if path.is_file():
+            sizes.append(path.stat().st_size)
+        elif not path.exists():
+            missing += 1
+        else:
+            raise ValueError("archive must be a regular file")
+    return {"archives": len(rows), "files": sum(len(row["files"]) for row in rows),
+            "total_size": sum(item["size"] for row in rows for item in row["files"]),
+            "archive_bytes": sum(sizes), "missing_archives": missing}
+
+
 def selftest():
     """Alag selftest file ke offline imtehan chala kar natija de."""
     spec = importlib.util.spec_from_file_location(
@@ -271,12 +344,23 @@ def main(argv=None):
     hashes = commands.add_parser("verify")
     hashes.add_argument("archive")
     commands.add_parser("duplicates")
+    copy = commands.add_parser("backup")
+    copy.add_argument("archive")
+    copy.add_argument("destination")
+    commands.add_parser("rebuild", aliases=["index-rebuild"])
+    commands.add_parser("stats")
     args = parser.parse_args(argv)
     if args.test:
         return 0 if selftest() else 1
     try:
         if args.command == "archive":
             result = archive(args.files, args.destination, args.index)
+        elif args.command == "backup":
+            result = backup(args.archive, args.destination, args.index)
+        elif args.command in ("rebuild", "index-rebuild"):
+            result = rebuild(args.index)
+        elif args.command == "stats":
+            result = stats(args.index)
         elif args.command == "list":
             result = list_archives(args.index)
         elif args.command == "find":
@@ -292,7 +376,7 @@ def main(argv=None):
         elif args.command == "missing":
             result = missing_archives(args.index)
         else:
-            parser.error("archive, list, find, restore, integrity, missing, verify, duplicates or --test required")
+            parser.error("archive, list, find, restore, integrity, missing, verify, duplicates, backup, rebuild, stats or --test required")
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 1 if args.command in ("integrity", "verify") and not result["ok"] else 0
     except (ValueError, OSError, zipfile.BadZipFile, RuntimeError, NotImplementedError, EOFError) as exc:
