@@ -720,13 +720,91 @@ def _overlap_selftest():
         unittest.defaultTestLoader.loadTestsFromTestCase(OverlapTests)).wasSuccessful()
 
 
+def member_conflicts(index_path="khazana_index.json"):
+    """Find historical basename groups referring to different source paths.
+
+    Casefold matches the existing archive basename policy. No content reads,
+    extraction, verification, deletion or index writes; not overwrite permission.
+    """
+    groups = {}
+    for row in list_archives(index_path):
+        for item in row["files"]:
+            groups.setdefault(item["member"].casefold(), []).append({
+                "archive": row["archive"], "source": item["source"],
+                "member": item["member"]})
+    conflicts = []
+    for key, locations in sorted(groups.items()):
+        sources = sorted({item["source"] for item in locations})
+        if len(sources) > 1:
+            conflicts.append({"member_key": key, "sources": sources,
+                "locations": sorted(locations, key=lambda r: (r["archive"], r["member"], r["source"]))})
+    return {"conflicts": conflicts, "conflict_groups": len(conflicts),
+            "content_verified": False, "historical_only": True}
+
+
+def _conflicts_selftest():
+    """Offline filename ambiguity regression, including CLI and no writes."""
+    import unittest
+    import subprocess
+
+    class ConflictTests(unittest.TestCase):
+        def test_distinct_sources_and_cli(self):
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                index = root / "index.json"
+                a, b = str(root / "a" / "note.txt"), str(root / "b" / "note.txt")
+                rows = []
+                for name, source, member in (("z.zip", a, "Note.txt"),
+                        ("a.zip", b, "NOTE.TXT"), ("b.zip", a, "Note.txt"),
+                        ("c.zip", a, "only.txt"), ("d.zip", a, "only.txt")):
+                    rows.append({"archive": str(root / name), "files": [
+                        {"source": source, "member": member, "size": 0}]})
+                index.write_text(json.dumps({"version": 1, "archives": rows}))
+                before = index.read_bytes()
+                result = member_conflicts(index)
+                self.assertEqual(result["conflict_groups"], 1)
+                group = result["conflicts"][0]
+                self.assertEqual(group["member_key"], "note.txt")
+                self.assertEqual(group["sources"], [a, b])
+                self.assertEqual(len(group["locations"]), 3)
+                self.assertEqual(group["locations"][0]["archive"], str(root / "a.zip"))
+                self.assertFalse(result["content_verified"])
+                cli = subprocess.run([sys.executable, __file__, "--index", str(index),
+                    "member-conflicts"], capture_output=True, text=True)
+                self.assertEqual(cli.returncode, 0, cli.stderr)
+                self.assertEqual(json.loads(cli.stdout), result)
+                self.assertEqual(index.read_bytes(), before)
+                self.assertEqual(sorted(p.name for p in root.iterdir()), ["index.json"])
+
+        def test_empty_and_validation(self):
+            with tempfile.TemporaryDirectory() as tmp:
+                index = Path(tmp) / "index.json"
+                self.assertEqual(member_conflicts(index)["conflicts"], [])
+                self.assertFalse(index.exists())
+                for bad in (True, "", None):
+                    with self.assertRaises(ValueError):
+                        member_conflicts(bad)
+                index.write_text("broken")
+                with self.assertRaises(ValueError):
+                    member_conflicts(index)
+                self.assertEqual(index.read_text(), "broken")
+                index.write_text(json.dumps({"version": 1, "archives": [
+                    {"archive": str(Path(tmp) / "a.zip"), "files": [
+                        {"source": str(Path(tmp) / "a"), "member": "../bad", "size": 0}]}]}))
+                with self.assertRaises(ValueError):
+                    member_conflicts(index)
+
+    return unittest.TextTestRunner(verbosity=2).run(
+        unittest.defaultTestLoader.loadTestsFromTestCase(ConflictTests)).wasSuccessful()
+
+
 def selftest():
     """Alag selftest file ke offline imtehan chala kar natija de."""
     spec = importlib.util.spec_from_file_location(
         "_khazana_selftest", Path(__file__).with_name("selftest.py"))
     tests = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(tests)
-    return tests.selftest() and _outage_selftest() and _plan_selftest() and _versions_selftest() and _overlap_selftest()
+    return tests.selftest() and _outage_selftest() and _plan_selftest() and _versions_selftest() and _overlap_selftest() and _conflicts_selftest()
 
 
 def main(argv=None):
@@ -739,6 +817,7 @@ def main(argv=None):
     create.add_argument("destination")
     create.add_argument("files", nargs="+")
     commands.add_parser("list")
+    commands.add_parser("member-conflicts", help="historical cross-source basename ambiguity")
     find = commands.add_parser("find")
     find.add_argument("file")
     recover = commands.add_parser("restore")
@@ -774,7 +853,9 @@ def main(argv=None):
     if args.test:
         return 0 if selftest() else 1
     try:
-        if args.command == "versions":
+        if args.command == "member-conflicts":
+            result = member_conflicts(args.index)
+        elif args.command == "versions":
             result = source_versions(args.source, args.index)
         elif args.command == "plan":
             result = recovery_plan(args.sources, args.index)
