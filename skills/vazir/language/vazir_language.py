@@ -967,12 +967,15 @@ ROMAN_DIGRAPHS = {'kh': 'خ', 'gh': 'غ', 'sh': 'ش', 'ch': 'چ',
                   'au': 'و', 'zh': 'ژ'}
 
 
-def transliterate(text):
-    """Roman to Urdu: known words then lossy digraphs; keep non-Latin text.
+def transliterate(text, *, mapped_only=False):
+    """Roman se Urdu badlo; default purana lossy fallback rakhta hai.
 
-    Unknown English/name tokens also use the fallback. This is transliteration,
-    not translation or reliable spelling recovery; numbers/punctuation survive.
+    mapped_only=True sirf bari lughat aur ASCII hindse badalta hai. Anjaan
+    alfaz, unka case aur faasle mehfooz hain; yeh tarjuma nahin hai.
+    Misal: transliterate('kitab 123', mapped_only=True) -> 'کتاب ۱۲۳'.
     """
+    if mapped_only:
+        return _mapped_conversion(text, True)
     def word(match):
         value = match[0]
         if value in ROMAN_URDU:
@@ -1064,17 +1067,15 @@ URDU_ASPIRATES = {'بھ': 'bh', 'پھ': 'ph', 'تھ': 'th', 'ٹھ': 'th',
                   'ڑھ': 'rh', 'کھ': 'kh', 'گھ': 'gh'}
 
 
-def romanize(text):
-    """Urdu to Roman Hinglish/Urdu, offline and deterministic (not translation).
+def romanize(text, *, mapped_only=False):
+    """Urdu se Roman badlo; default purana lossy fallback rakhta hai.
 
-    Known whole words use conventional readings; unknown words use a lossy
-    letter/aspirate fallback, without guessing missing short vowels. Ambiguous
-    words have one fixed reading. Arabic marks/forms and Urdu letter variants
-    are normalized. Non-Urdu text, spacing, numbers and punctuation survive;
-    Devanagari keeps the original approximate conversion. Non-str raises
-    TypeError. analyze/search deliberately retain their legacy V1-V4 values.
-    Example: romanize('کھانا') == 'khana'.
+    mapped_only=True sirf bari lughat aur Urdu hindse badalta hai. Anjaan
+    alfaz aur faasle mehfooz hain. Khali input khali; ghair-string TypeError.
+    Misal: romanize('کتاب ۱۲۳', mapped_only=True) -> 'kitab 123'.
     """
+    if mapped_only:
+        return _mapped_conversion(text, False)
     if not isinstance(text, str):
         raise TypeError('expected a string')
 
@@ -1096,6 +1097,77 @@ def romanize(text):
     text = ud.normalize('NFKC', text)
     text = re.sub(r'[\u0620-\u065f\u066e-\u06d3\u06d5-\u06ed\u06fa-\u06ff\u0750-\u077f\u08a0-\u08ff\u200c-\u200f\u202a-\u202c\u2066-\u2069\ufeff]+', word, text)
     return re.sub(r'[\u0900-\u097f]+', lambda m: _legacy_romanize(m[0]), text)
+
+
+
+# Sirf opt-in mode ki lughat; purani tables ko tabdeel nahin karte.
+MAPPED_ROMAN_URDU = dict(ROMAN_URDU)
+MAPPED_ROMAN_URDU.update({
+    'kitab': 'کتاب', 'qalam': 'قلم', 'kaghaz': 'کاغذ',
+    'darwaza': 'دروازہ', 'khirki': 'کھڑکی', 'kursi': 'کرسی',
+    'mez': 'میز', 'kamra': 'کمرہ', 'makan': 'مکان',
+    'shehar': 'شہر', 'gaon': 'گاؤں', 'rasta': 'راستہ',
+    'safar': 'سفر', 'musafir': 'مسافر', 'manzil': 'منزل',
+    'subah': 'صبح', 'shaam': 'شام', 'raat': 'رات',
+    'dopahar': 'دوپہر', 'waqt': 'وقت', 'lamha': 'لمحہ',
+    'hafta': 'ہفتہ', 'mahina': 'مہینہ', 'saal': 'سال',
+    'suraj': 'سورج', 'chand': 'چاند', 'sitara': 'ستارہ',
+    'aasman': 'آسمان', 'zameen': 'زمین', 'badal': 'بادل',
+    'barish': 'بارش', 'hawa': 'ہوا', 'dhoop': 'دھوپ',
+    'darakht': 'درخت', 'phool': 'پھول', 'patta': 'پتہ',
+    'darya': 'دریا', 'samandar': 'سمندر', 'pahar': 'پہاڑ',
+    'roti': 'روٹی', 'chawal': 'چاول', 'doodh': 'دودھ',
+    'chai': 'چائے', 'namak': 'نمک', 'cheeni': 'چینی',
+    'dost': 'دوست', 'dosti': 'دوستی', 'mehmaan': 'مہمان',
+    'ustad': 'استاد', 'talib': 'طالب', 'sabaq': 'سبق',
+    'sawal': 'سوال', 'jawab': 'جواب', 'ilm': 'علم',
+    'zuban': 'زبان', 'lafz': 'لفظ', 'jumla': 'جملہ',
+    'kahani': 'کہانی', 'khabar': 'خبر', 'akhbar': 'اخبار',
+    'madad': 'مدد', 'mehnat': 'محنت', 'umeed': 'امید',
+    'khushi': 'خوشی', 'gham': 'غم', 'sukoon': 'سکون',
+    'sehat': 'صحت', 'dawa': 'دوا', 'bimar': 'بیمار',
+    'bazaar': 'بازار', 'dukan': 'دکان', 'qeemat': 'قیمت',
+    'sasta': 'سستا', 'mehnga': 'مہنگا', 'paisa': 'پیسہ',
+    'naya': 'نیا', 'purana': 'پرانا', 'chhota': 'چھوٹا',
+    'bara': 'بڑا', 'saaf': 'صاف', 'ganda': 'گندا',
+    'tez': 'تیز', 'ahista': 'آہستہ', 'qareeb': 'قریب',
+    'door': 'دور', 'andar': 'اندر', 'bahar': 'باہر',
+    'upar': 'اوپر', 'neeche': 'نیچے', 'pehle': 'پہلے',
+    'baad': 'بعد', 'hamesha': 'ہمیشہ', 'kabhi': 'کبھی',
+    'zaroor': 'ضرور', 'shayad': 'شاید', 'shukriya': 'شکریہ',
+})
+MAPPED_URDU_ROMAN = dict(URDU_ROMAN)
+for _roman, _script in MAPPED_ROMAN_URDU.items():
+    MAPPED_URDU_ROMAN.setdefault(normalize(_script), _roman)
+
+
+def _mapped_conversion(text, to_urdu):
+    """Sirf lughat ke poore alfaz aur hindse badlo; anjaan matn jaisa hai rakho.
+
+    Yeh tarjuma nahin. Roman milaan casefold se aur Urdu milaan normalize se
+    hota hai; na-milne wala lafz, uska case, marks aur faasle nahin badalte.
+    0123456789 aur ۰۱۲۳۴۵۶۷۸۹ ki tabdeeli simt ke mutabiq hoti hai.
+    Khali string khali rehti hai; ghair-string par TypeError aata hai.
+    """
+    if not isinstance(text, str):
+        raise TypeError('expected a string')
+    table = MAPPED_ROMAN_URDU if to_urdu else MAPPED_URDU_ROMAN
+    def replace(value):
+        key = value.casefold() if to_urdu else normalize(value)
+        return table.get(key, value)
+    out, word = [], []
+    for char in text:
+        if ud.category(char)[0] in 'LMN' or char == '_':
+            word.append(char)
+        else:
+            out.append(replace(''.join(word)))
+            word = []
+            out.append(char)
+    out.append(replace(''.join(word)))
+    source, target = ('0123456789', '۰۱۲۳۴۵۶۷۸۹')
+    if not to_urdu:
+        source, target = target, source
+    return ''.join(out).translate(str.maketrans(source, target))
 
 
 def _key(word):
@@ -1170,6 +1242,36 @@ def search(query, documents):
 
 
 def selftest():
+    # Naye mode ki lughat, hindse, anjaan alfaz aur purane defaults jaancho.
+    assert transliterate('Kitab qalam darwaza', mapped_only=True) == 'کتاب قلم دروازہ'
+    assert romanize('کتاب قلم دروازہ', mapped_only=True) == 'kitab qalam darwaza'
+    assert transliterate('0123456789', mapped_only=True) == '۰۱۲۳۴۵۶۷۸۹'
+    assert romanize('۰۱۲۳۴۵۶۷۸۹', mapped_only=True) == '0123456789'
+    assert transliterate('kitab 123 + ۴۵', mapped_only=True) == 'کتاب ۱۲۳ + ۴۵'
+    assert romanize('کتاب ۱۲۳ + 45', mapped_only=True) == 'kitab 123 + 45'
+    for fn in (romanize, transliterate):
+        assert fn('', mapped_only=True) == ''
+        assert fn('XyZ_foo CAFÉ अज्ञात ژژژِّ!  \n', mapped_only=True) == 'XyZ_foo CAFÉ अज्ञात ژژژِّ!  \n'
+        for bad in (None, 1, [], {}, b'text'):
+            try:
+                fn(bad, mapped_only=True)
+            except TypeError:
+                pass
+            else:
+                raise AssertionError('mapped-only ghair-string qabool hua')
+        for sample in ('Kya haal hai?', 'کھانا', 'Xyz 123', 'کتاب ۱۲۳', ''):
+            assert fn(sample) == fn(sample, mapped_only=False)
+    assert romanize('کھانا') == 'khana'
+    assert transliterate('Kya haal hai?') == transliterate('Kya haal hai?', mapped_only=False)
+    import contextlib
+    import io
+    for command, sample, expected in (
+            ('romanize', 'کتاب ۱۲۳', 'kitab 123'),
+            ('transliterate', 'kitab 123', 'کتاب ۱۲۳')):
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            main([command, '--mapped-only', sample])
+        assert json.loads(output.getvalue()) == expected
     assert detect_mixed_language('aaj meeting hai') == {
         'mixed': True, 'roman_urdu_words': 2, 'english_words': 1, 'unknown_words': 0}
     assert detect_mixed_language('  AAJ\t MEETING\n hai!')['mixed'] is True
@@ -2066,7 +2168,11 @@ def main(argv=None):
     parser.add_argument('--test', action='store_true')
     sub = parser.add_subparsers(dest='command')
     for name in ('analyze', 'romanize', 'transliterate', 'intent', 'sentiment', 'detect-language', 'redact', 'tone-check', 'fix-typos', 'simplify', 'shorten', 'expand', 'word-frequency', 'stem', 'ngrams', 'title', 'sentences', 'readability', 'tokenize', 'normalize-spelling', 'formality', 'is-question', 'dedupe-sentences', 'detect-mixed-language'):
-        sub.add_parser(name).add_argument('text')
+        command = sub.add_parser(name)
+        command.add_argument('text')
+        if name in ('romanize', 'transliterate'):
+            command.add_argument('--mapped-only', action='store_true',
+                                 help='sirf lughat aur hindse badlo')
     fill = sub.add_parser('fill-template')
     fill.add_argument('template')
     fill.add_argument('values', help='JSON object of replacement values')
@@ -2087,9 +2193,9 @@ def main(argv=None):
     elif args.command == 'analyze':
         result = analyze(args.text)
     elif args.command == 'romanize':
-        result = romanize(args.text)
+        result = romanize(args.text, mapped_only=args.mapped_only)
     elif args.command == 'transliterate':
-        result = transliterate(args.text)
+        result = transliterate(args.text, mapped_only=args.mapped_only)
     elif args.command == 'sentiment':
         result = detect_sentiment(args.text)
     elif args.command == 'detect-language':
