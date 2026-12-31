@@ -49,6 +49,57 @@ class DreamTests(unittest.TestCase):
                            "preferences": {"lang": self.at}}}
 
 
+    def test_v3_tags(self):
+        """Tags case aur dohrayi saaf hon; ghalat tags kuch na likhein."""
+        self.write(self.fixture())
+        dream.summarize_day(self.day, tags=[" Work ", "WORK", "اردو"])
+        self.assertEqual(["work", "اردو"], dream.search_dreams(tag="WORK")[0]["tags"])
+        before = self.log.read_bytes()
+        for tags in ([1], [""], ["x" * 81], 5):
+            with self.assertRaises(ValueError):
+                dream.summarize_day(self.day, tags=tags)
+        self.assertEqual(before, self.log.read_bytes())
+
+    def test_v3_search(self):
+        """Keyword, poora tag aur dono shartein mil kar kaam karein."""
+        self.assertEqual([], dream.search_dreams("x"))
+        self.write(self.fixture())
+        dream.summarize_day(self.day, tags=["Testing"])
+        dream.improve_notes()
+        before = self.log.read_bytes()
+        self.assertEqual(1, len(dream.search_dreams("UNICODE", tag="testing")))
+        self.assertEqual([], dream.search_dreams(tag="test"))
+        self.assertEqual([], dream.search_dreams("missing", tag="testing"))
+        self.assertEqual(before, self.log.read_bytes())
+
+    def test_v3_recurring(self):
+        """Aik din ki do naqal nahin; do din ka aik khwab recurring hai."""
+        self.write({"tasks": {"a": "Fly   Home!"}, "_saved": {"tasks": {"a": self.at}}})
+        dream.summarize_day(self.day)
+        dream.summarize_day(self.day)
+        self.assertEqual([], dream.recurring_dreams())
+        other = datetime.fromtimestamp(self.at - 86400, timezone.utc).date().isoformat()
+        self.write({"tasks": {"b": "fly home"}, "_saved": {"tasks": {"b": self.at - 86400}}})
+        dream.summarize_day(other)
+        before = self.log.read_bytes()
+        groups = dream.recurring_dreams()
+        self.assertEqual(1, len(groups))
+        self.assertEqual(2, groups[0]["count"])
+        self.assertEqual(sorted([other, self.day]), groups[0]["dates"])
+        self.assertEqual([], dream.recurring_dreams(3))
+        self.assertEqual(before, self.log.read_bytes())
+        with self.assertRaises(ValueError):
+            dream.recurring_dreams(True)
+
+    def test_v3_purana(self):
+        """Purana khulasa byte barabar rahe aur bina tags talash bhi ho."""
+        self.write({"tasks": {"a": "pehla"}, "_saved": {"tasks": {"a": self.at}}})
+        result = dream.summarize_day(self.day)
+        self.assertEqual(f"## {self.day} | Raat ka khulasa\nYaadein: 0; kaam: 1.\n- tasks/a: pehla", result)
+        self.assertEqual(result, dream.recall_summary(self.day))
+        self.assertEqual([], dream.search_dreams("pehla")[0]["tags"])
+        self.assertEqual([], dream.recurring_dreams())
+
     def test_v2_khulasa(self):
         """Module ke qadam aur unka nateeja mukhtasar nazar aaye."""
         self.write({"modules": {"run": {"module": "planner", "steps": [
