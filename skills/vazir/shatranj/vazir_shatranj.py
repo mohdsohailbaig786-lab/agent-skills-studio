@@ -1,4 +1,5 @@
 """SHATRANJ v3: offline chess, baghair kisi bahari package ke.
+Naya advisory API: g.material_report() aur CLI material: detached counts, points, white-minus-black balance.
 Chalao: python vazir_shatranj.py 'e2 e4' 'e7 e5', ya --test.
 Bina moves ke interactive board milta hai; 'quit' se band karo.
 Input do khane aur ikhtiyari promotion q/r/b/n hai, misal 'a7 a8 n'.
@@ -150,6 +151,23 @@ class Chess:
          self.halfmove, self.fullmove) = self._undo.pop()
         self.history.pop()
         return self
+
+    def material_report(self):
+        """Detached material inventory, white-minus-black pawn-unit balance.
+
+        Pawn=1, knight/bishop=3, rook=5, queen=9; kings counted but not valued.
+        Counts include promoted pieces; this is not capture history, position
+        evaluation, draw adjudication or a promise about the winning side.
+        """
+        counts = {side: {piece: 0 for piece in 'PNBRQK'} for side in ('w', 'b')}
+        for row in self.board:
+            for piece in row:
+                if piece != '.':
+                    counts[color(piece)][piece.upper()] += 1
+        values = {'P': 1, 'N': 3, 'B': 3, 'R': 5, 'Q': 9, 'K': 0}
+        points = {side: sum(counts[side][piece] * value for piece, value in values.items())
+                  for side in ('w', 'b')}
+        return {'counts': counts, 'points': points, 'balance': points['w'] - points['b']}
 
     def __str__(self):
         return '\n'.join(str(8-r) + ' ' + ' '.join(row) for r, row in enumerate(self.board)) + '\n  a b c d e f g h'
@@ -394,6 +412,37 @@ class Chess:
         return 'check' if checked else 'playing'
 
 
+def _material_report_selftest():
+    g = Chess()
+    before = g.to_fen(), copy.deepcopy(g.history), copy.deepcopy(g._undo)
+    report = g.material_report()
+    assert report['points'] == {'w': 39, 'b': 39} and report['balance'] == 0
+    assert report['counts']['w'] == {'P': 8, 'N': 2, 'B': 2, 'R': 2, 'Q': 1, 'K': 1}
+    report['counts']['w']['Q'] = 99
+    assert g.material_report()['counts']['w']['Q'] == 1
+    assert (g.to_fen(), g.history, g._undo) == before
+    for move in ('e2 e4', 'd7 d5', 'e4 d5'):
+        g.move(move)
+    assert g.material_report()['balance'] == 1
+    g.undo()
+    assert g.material_report()['balance'] == 0
+    g = Chess.from_fen('4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1')
+    assert g.material_report()['balance'] == 0
+    g.move('e5 d6')
+    assert g.material_report()['counts']['b']['P'] == 0
+    assert g.material_report()['balance'] == 1
+    g.undo()
+    assert g.material_report()['balance'] == 0
+    g = Chess.from_fen('4k3/P7/8/8/8/8/8/4K3 w - - 0 1')
+    g.move('a7 a8 n')
+    assert g.material_report()['counts']['w']['P'] == 0
+    assert g.material_report()['points']['w'] == 3
+    g.undo()
+    assert g.material_report()['points']['w'] == 1
+    assert Chess.from_fen('4k3/8/8/8/8/8/8/Q2QK3 w - - 0 1').material_report()['balance'] == 18
+    print('SHATRANJ material_report selftest PASS')
+
+
 def selftest():
     """Bunyadi offline jaanch chalao; tafseeli jaanch selftest.py mein hai."""
     g = Chess()
@@ -406,6 +455,7 @@ def selftest():
     for m in ('f2 f3','e7 e5','g2 g4','d8 h4'):
         g.move(m)
     assert g.status() == 'checkmate'
+    _material_report_selftest()
     print('SHATRANJ basic selftest PASS')
 
 
@@ -413,6 +463,9 @@ def command(g, text):
     """Purane moves aur naye fen, load, history, undo hukm chalao."""
     if text.strip().lower() == 'fen':
         print(g.to_fen())
+    elif text.strip().lower() == 'material':
+        import json
+        print(json.dumps(g.material_report(), sort_keys=True))
     elif text.strip().lower() == 'history':
         print(g.export_history())
     elif text.strip().lower() == 'san-history':
