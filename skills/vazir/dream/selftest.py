@@ -243,6 +243,42 @@ class DreamTests(unittest.TestCase):
 
 
 
+
+    def test_v4_review_calendar(self):
+        """Latest daily entry, leap day, tag exclusion and gaps stay distinct."""
+        self.log.write_text(
+            '## 2024-02-28 | Raat ka khulasa\nYaadein: 1; kaam: 0.\nTags: ["old"]\n- a/b: old\n\n'
+            '## 2024-02-28 | Raat ka khulasa\nYaadein: 1; kaam: 0.\nTags: ["work"]\n- a/b: latest\n\n'
+            '## 2024-02-29 | Raat ka khulasa\nYaadein: 0; kaam: 0.\n\n', encoding="utf-8")
+        before = self.log.read_bytes()
+        report = dream.review_calendar("2024-02-28", "2024-03-01", " WORK ")
+        self.assertEqual([row["status"] for row in report["days"]], ["saved", "filtered", "missing"])
+        self.assertIn("latest", report["days"][0]["summary"])
+        self.assertNotIn("old", report["days"][0]["summary"])
+        self.assertEqual((report["saved_days"], report["missing_days"], report["filtered_days"]), (1, 1, 1))
+        self.assertEqual(dream.review_calendar("2024-02-29", "2024-02-29")["saved_days"], 1)
+        self.assertEqual(self.log.read_bytes(), before)
+        self.assertFalse(self.memory.exists())
+
+    def test_v4_review_validation_and_cli(self):
+        self.assertEqual(dream.review_calendar("2024-01-01", "2024-12-31")["missing_days"], 366)
+        self.assertFalse(self.log.exists())
+        for start, end in (("2024-02-30", "2024-03-01"), ("2024-03-02", "2024-03-01"),
+                           ("2024-01-01", "2025-01-01"), (None, "2024-03-01")):
+            with self.assertRaises(ValueError):
+                dream.review_calendar(start, end)
+        with self.assertRaises(ValueError):
+            dream.review_calendar("2024-01-01", "2024-01-01", [7])
+        cmd = [sys.executable, str(Path(dream.__file__)), "--review-start", "2024-01-01",
+               "--review-end", "2024-01-02"]
+        result = subprocess.run(cmd, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["missing_days"], 2)
+        result = subprocess.run(cmd + ["--date", self.day], capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(self.log.exists())
+
+
 def selftest():
     """Tamam DREAM imtehan chala kar sach ya jhoot de."""
     return unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromTestCase(DreamTests)).wasSuccessful()
