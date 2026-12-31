@@ -1,46 +1,4 @@
-"""KHAZANA v1: files ke ZIP aur un ka mustaqil JSON index sambhale.
-
-Misal: python vazir_khazana.py --index /tmp/index.json archive /tmp/a.zip a.txt
-List: python vazir_khazana.py --index /tmp/index.json list
-Talash: python vazir_khazana.py --index /tmp/index.json find a.txt
-Imtehan: python vazir_khazana.py --test
-Input 1..1000 regular files hain; output archive aur source/member/size ka record hai.
-Ghalat input par ValueError, disk masle par OSError; CLI nonzero deta hai.
-HAATH ka zip_files stdlib zipfile se ZIP banata hai; yahan usi ko reuse kiya hai.
-Network, password, encryption, extraction aur import par disk likhna nahin hota.
-VAULT passwords ke liye hai; yeh sirf files aur plaintext metadata ke liye hai.
-Trusted local paths aur single writer zaroori hain; yeh sandbox nahin hai.
-"""
-
-import argparse
-import importlib.util
-import json
-import os
-from pathlib import Path
-import sys
-import tempfile
-import zipfile
-
-
-def _path(value):
-    """Saaf absolute path de aur symlink ke har hisse ko mana kare."""
-    if not isinstance(value, (str, Path)) or not str(value).strip() or "\x00" in str(value):
-        raise ValueError("nonempty path required")
-    path = Path(os.path.abspath(value))
-    if any(part.is_symlink() for part in (path, *path.parents)):
-        raise ValueError("symlinks are not supported")
-    return path
-
-
-def _load(index):
-    """Maujood index jaanche; ghair maujood index ko khaali samjhe."""
-    if not index.exists():
-        return {"version": 1, "archives": []}
-    data = json.loads(index.read_text(encoding="utf-8"))
-    if (not isinstance(data, dict) or type(data.get("version")) is not int
-            or data["version"] != 1 or not isinstance(data.get("archives"), list)):
-        raise ValueError("invalid KHAZANA index")
-    seen = set()
+"""KHAZANA v2: files ke ZIP aur un ka mustaqil JSON index sambhale.
 
 Misal: python vazir_khazana.py --index /tmp/index.json archive /tmp/a.zip a.txt
 List: python vazir_khazana.py --index /tmp/index.json list
@@ -276,4 +234,3 @@ def main(argv=None):
 
 if __name__ == "__main__":
     sys.exit(main())
-    
