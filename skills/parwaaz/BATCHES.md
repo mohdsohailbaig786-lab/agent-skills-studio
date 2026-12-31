@@ -199,3 +199,43 @@ Code commits: SPEED dc93d0855b7340e9a89305b9a1cee8a21c6c793c; PLANNER 669f218942
 Verified code gate: Skill selftests **#807**, commit **e7dc4d3**, **Success**. Its summary explicitly lists the three main modules and the separate SHATRANJ and SPEED selftest files **PASS**; no failed Python skill rows were observed.
 https://github.com/mohdsohailbaig786-lab/agent-skills-studio/actions/runs/52983907444
 This note records the code-push gate; its own documentation-only workflow will be checked separately before handoff. The repository files were read back and matched the intended complete source (apart from final newline).
+
+## Next-level round — completion audit, mobility inventory, explicit budgets (2026-12-31)
+
+Existing source and module READMEs were reviewed first: CPM/dependency impact,
+material/perft/SAN, and comparison/repeated-run summaries already exist and
+are not duplicated by these additions. Only the following three source files
+and this Parwaaz batch log are changed by this round; TEAM.md and workflows
+remain untouched.
+
+- PLANNER: readiness_audit(plan_steps(...)) separates pending ready IDs,
+  pending blocked IDs with unfinished direct prerequisites, and inconsistent
+  done IDs whose direct prerequisites remain pending. Advisory tracking audit
+  only: does not reopen work, enforce execution or inspect transitive completion.
+- SHATRANJ: Chess().mobility_report() inventories current-turn legal moves by
+  source square and PNBRQK piece type. Four promotion choices count separately.
+  Terminal positions report zero. No board/clock/history mutation, scoring,
+  attack-map interpretation, opposite-side comparison or search guarantee.
+- SPEED: budget_report(benchmark_rows, {module: seconds}) checks explicit
+  absolute per-module ceilings. Equality passes; over-budget, missing and
+  non-PASS modules fail. Unconfigured rows do not participate. Empty policy
+  fails closed. Invalid, boolean, negative and nonfinite limits are rejected.
+  This does not run tests or claim stable hardware-independent timing.
+
+Each addition has regression assertions called by its main selftest() via
+--test, including boundary/edge and state-preservation checks. Existing tests
+and APIs remain intact. All additions use only the stdlib and no network.
+
+Code commits:
+- PLANNER: 08f593511e48dd8d0f78e4bee0b6318a3e11e47b
+- SHATRANJ: 036ef782fab1b2778905b513e079149558251828
+- SPEED: 091da49b05aad317dbd169e628f12175399a980a
+
+Verified code-push gate: Skill selftests #836, commit 091da49, Success (1m 4s).
+The summary explicitly reports PASS for all three main modules plus
+shatranj/selftest.py and speed/selftest_speed.py. No failed Python-skill row
+was observed. Source readback matched the intended full source for all three.
+https://github.com/mohdsohailbaig786-lab/agent-skills-studio/actions/runs/52989917398
+
+This evidence is for the code push; the documentation-only push is checked
+separately before final handoff.
