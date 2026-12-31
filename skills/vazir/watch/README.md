@@ -1,4 +1,4 @@
-# Vazir WATCH v1
+# Vazir WATCH v2
 
 Stdlib-only polling: `os.scandir`, `mtime_ns` aur file size. Third-party watchdog nahin.
 
@@ -35,3 +35,20 @@ Command ke liye watch ke aakhir mein `--on-change python3 /path/to/trusted_job.p
 - Baseline command se pehle atomic replace hota hai: failure automatic retry nahin karta, crash delivery guarantee nahin. Hook watched files badle to agle check mein naya event aa sakta hai.
 - Single writer; locking nahin. State aur us ke temporary files scan se excluded. Symlinks follow nahin hote; OS permissions errors propagate, jhoote deletion ke taur par report nahin hote. Adversarial filesystem ke liye sandbox nahin.
 - Core router, API, gallery aur doosre modules ko nahin badla; yeh standalone module hai.
+
+
+## v2: patterns, events aur history
+
+`watch(path, on_change=None, patterns=None)` purani calls ko waisa hi rakhta hai.
+`patterns="*.py"` ya `["*.py", "*.json"]` do. Case-sensitive glob basename ya root-relative `/` path se match hota hai; basename glob nested files ko bhi chunta hai. None tamam files dekhta hai; khaali list reject hoti hai.
+
+`check()` ke purane fields barqarar hain. Naya `events` field har file ka `{ "type": "add" | "change" | "delete", "path": absolute_path }` deta hai. Rename ab bhi delete + add hai.
+
+`w.history()` aur module `history()` pichle changed-root results purane se naye dete hain, commands ke natije samait. `history(limit=5)` aakhri paanch, `history(0)` khaali list deta hai. Yeh read-only copy hai; check ke baghair filesystem scan nahin hota. History JSON mein restart par bachi rehti hai, purani v1 state bhi chalti hai. History abhi unbounded hai; single-writer aur crash-delivery ki purani hudood barqarar hain. Baseline ke saath event pehle save hota hai; command ke baad natija dobara save hota hai.
+
+```sh
+python skills/vazir/watch/vazir_watch.py --state /tmp/watch.json watch /path/to/folder --pattern "*.py"
+python skills/vazir/watch/vazir_watch.py --state /tmp/watch.json history --limit 5
+```
+
+Selftests mein pattern filter, add/change/delete, persistent history aur tamam purane regression cases hain.
