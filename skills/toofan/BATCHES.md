@@ -677,3 +677,78 @@ The final documentation push must be checked in Actions for the three new
 companion --test rows AND original KHABAR/TALASH/WATCH executable/selftest rows.
 Unrelated failures are reported separately, not edited or used to block this
 round. Final verified gate outcome belongs in the completion report.
+
+
+## Next-level round — title collisions, Retry-After and hook failures (2026-12-31)
+
+Scope: three explicit offline companions in skills/toofan. Core files in
+skills/vazir/khabar, talash and watch stay compatible and unchanged. No router,
+workflow, shared index or other member files edited. No upstream code copied.
+
+### Duplicate review
+
+Reviewed current core implementations/API definitions, their guides, Toofan's
+complete filename inventory and BATCHES history, plus all six member folder
+inventories. Compared source_dedupe, feed-quorum, fetch-plan, polling gaps,
+lifecycle audit and snapshot budgets. No matching specialized contract found
+in that inspected scope; novelty is repository-scoped, not a worldwide claim.
+Title collisions are not canonical URL deduplication or source concentration;
+Retry-After interpretation is not HTTP status counting, HTTP-header inventory,
+request execution or a rate guard; hook failure runs are not event lifecycle,
+poll-cadence or file-recreation detection.
+
+### Features, contracts and limits
+
+- [khabar_title_collisions.py](khabar_title_collisions.py): groups NFC/casefold/
+  whitespace-normalized headlines ONLY when distinct exact nonblank links
+  occur. Keeps one-based row provenance and unique links in encounter order;
+  blank/missing fields quarantined, punctuation significant. Input is a saved
+  successful KHABAR object (omitted ok accepted), e.g.
+  {"headlines":[{"title":"News","link":"https://a.test"},
+  {"title":" NEWS ","link":"https://b.test"}]}.
+  Does not validate URLs, deduplicate output, infer copying or verify stories.
+- [talash_retry_after.py](talash_retry_after.py): caller-supplied saved response
+  envelope {"observed_at":"2026-12-31T12:00:00Z","retry_after":"120"}.
+  Interprets bounded ASCII delay-seconds (0..2147483647) or an aware email/HTTP
+  date. Explicit timezone-aware ISO observation, no hidden wall clock. Date
+  delays round UP to whole seconds; past dates clamp to zero. Missing/null
+  header gives delay=null, not retry permission. Invalid controls, multi-value
+  arrays, malformed dates and naive times reject. Parser accepts stdlib aware
+  email-date syntax, not a strict RFC grammar validator. Core TALASH does not
+  emit this envelope automatically. No sleep, retry, fetch or policy override.
+- [watch_hook_failures.py](watch_hook_failures.py): pass saved Watcher.history()
+  list, e.g. [{"path":"/root","command":{"returncode":1}}]. Per-root
+  success/failure/unrecorded positions, consecutive failure runs, longest run
+  and trailing count. Nonzero returncode or recorded error is failure; zero is
+  success. Missing/null command stays UNRECORDED: may mean no hook or a crash
+  before outcome persistence. Unrecorded closes runs conservatively. Supplied
+  per-root list order is authoritative, timestamps ignored; unrelated roots
+  never interrupt each other. Ambiguous/extra command keys reject. No command
+  strings/output returned, filesystem scans or hook execution. Truncated
+  history cannot establish all-time reliability or delivery guarantees.
+
+### Running and selftests
+
+All three: stdlib only, side-effect-free import, analyze(data), selftest(), JSON
+stdin/stdout; invalid input exits 2. CLI input bounded to 2,000,000 characters;
+KHABAR/WATCH at most 10,000 rows. Use trusted saved data; raw/results may contain
+private URLs, titles and paths. JSON duplicate keys use stdlib last-value wins.
+
+    python3 skills/toofan/khabar_title_collisions.py --test
+    python3 skills/toofan/talash_retry_after.py --test
+    python3 skills/toofan/watch_hook_failures.py --test
+
+Normal use: replace --test with < saved.json for the matching contract above.
+Tests cover normal/messy/empty/invalid input; Unicode equivalence, punctuation,
+exact-link duplicates and immutable input; timezone offsets, fractional-time
+ceil, past dates, absent headers, boolean/non-ASCII/oversize rejection; hook
+root isolation, unknown boundaries, negative returncode, timeout/launch errors,
+recovery and nonmutation. Each new .py is auto-discovered by Skill selftests.
+No local Python execution claimed: post-push Actions is the execution gate.
+
+### Push gate
+
+Final push must show each of these three companion --test rows AND original
+KHABAR/TALASH/WATCH executable/selftest rows PASS in Actions before completion.
+Unrelated failures are reported separately, not edited or used as a blocker.
+Exact commits and final verified run are recorded in the completion report.
