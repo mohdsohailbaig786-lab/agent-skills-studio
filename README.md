@@ -28,7 +28,15 @@
 | docs | [Install](docs/INSTALL.md), [Usage](docs/USAGE.md) aur [Examples](docs/EXAMPLES.md) tayyari aur istemal samjhate hain. |
 | community files | [Team](TEAM.md), [Roadmap](ROADMAP.md), [Contributing](CONTRIBUTING.md) aur [Skill format](SKILL_FORMAT.md) mil kar kaam aur quality ke usool batate hain. |
 
-Dimaag, cli, plugin, api aur core update par kaam abhi jaari hai; in ke version numbers yahan nahin diye gaye. Har module ka asal supported interface us ki guide ya source docstring mein dekhein.
+### Release v1.0.0 — zubaan aur profiles
+
+[LANGUAGE guide](skills/vazir/language/README.md): v3 ka sentiment ab maujooda **v27** mein shamil hai — Roman Urdu/Hindi/Urdu tajziya, heuristic intent/sentiment, lossy romanization, safe opt-in text helpers, sentence/token counts aur mixed-language cues. [PROFILES v3](skills/vazir/profiles/README.md): har naam ki alag local memory/settings, tags aur search, recursive diff/merge aur validated JSON import/export. Profiles plaintext hain, authentication ya encrypted vault nahin.
+
+Asal chhay members ke latest components: Shaheen language v27; Toofan knowledge v27; Bijli voice v35; Sitara vision v18; Kohinoor memory v24; Parwaaz planner v22. Core v9, Dimaag v5, CLI v3, plugin v4 aur API v4 bhi maujood hain. [Tamam modules ka version register](TEAM.md#vazir-release-v100--version-register) aur [v1.0.0 changelog](CHANGELOG.md) mein baqi features aur hudood dekhein. Har naya module legacy router mein khud shamil nahin hota; supported entry point us ke source/guide se lein.
+
+**BOSS ka gate:** push ke usi commit par [Skill selftests](.github/workflows/skill-selftests.yml) ka poora suite aur Vazir demo PASS hona lazmi hai. Purana green run, sirf do components ka PASS ya manual Markdown jaanch kaafi nahin. Yeh docs release/tag publish nahin karti.
+
+
 
 ### Quick start
 
