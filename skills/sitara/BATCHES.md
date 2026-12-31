@@ -193,3 +193,26 @@ python3 skills/sitara/mood_daily_transitions.py --data '{"entries":[{"at":"2026-
 Each exposes compute(), selftest(), --test (normal, messy, adhura) and --data JSON; invalid/missing/unknown inputs exit 2. Tests include boundaries, malformed values, input preservation, alpha/order/repeated samples, UTC day boundaries, timestamp ties, empty/single-day data and missing-day gaps. Assertions fail nonzero. Existing workflow discovers both companions automatically.
 
 Code commits: dce00033edf1c7ca441db2a3f921b01bccd0b40c (RANG), f73eb4f2c36d95d98da94d6c2197bde773615c58 (MOOD). Release gate is the pushed revision's Actions summary: both companions and original RANG/MOOD --test must PASS. Other modules' failures are reported separately, not used to block this scoped round. No unobserved green gate is claimed here; final task report links the verified run, including this documentation update.
+
+
+## Agla RANG/MOOD round: interpolation aur observed runs — 2026-12-31
+
+Naye duplicate files ke bajaye Sitara ke do maujooda companions upgrade hue. Original skills/vazir/rang/ aur skills/vazir/mood/ APIs, router aur MOOD storage unchanged hain.
+
+- **rang_gradient_stops.py**: optional `space="linear-sRGB"` sRGB transfer curve decode/interpolate/encode karta hai; black/white midpoint #bcbcbc milta hai, encoded default ka #808080 nahin. Optional `alpha_mode="premultiplied"` transparent stop ke hidden rang se interpolation halos bachata hai. Dono options alag ya saath istemal karo. Defaults encoded-sRGB/straight aur legacy byte-rounding barqarar. Exact stop bytes (invisible RGB bhi) preserved; zero-alpha interior premultiplied samples #00000000 hote hain. Pehle wale stop/sample limits aur order rules barqarar. Yeh ICC color management, rendered image proof ya accessibility certification nahin.
+- **mood_daily_transitions.py**: optional `include_runs: true` se `runs` (mood/start/end/days) aur har mood ka `longest_run_days` milta hai. Daily latest representative reuse hota hai; aik hi mood ke consecutive calendar days milte hain. Missing din hamesha run torta hai, chahe max_gap_days transition ko allow kare. Aware timestamps UTC, naive timestamps wall-calendar rules reuse karte hain. Khali data par runs [] aur longest counts zero. Default payload unchanged. Yeh sirf observed daily labels hain: continuous mood duration, medical diagnosis, prediction ya missing days ka andaza nahin. MOOD_FILE kabhi nahin parhta; supplied private exports local rakho.
+
+Duplicate review: RANG v4/MOOD v3 source aur guides, current Sitara inventory/BATCHES, SKILLS.md aur skills/INDEX.md, existing gradient/shared-foreground/tag-breakdown/daily-transition companions dekhe. Existing gradient explicitly encoded straight interpolation tha; existing daily transitions aur MOOD logging streak same-mood daily runs nahin dete. Existing modules extend kiye, palettes, contrast reports, tag summaries ya state storage dobara nahin banaye. No new dependency, network, state writes or import-time I/O.
+
+Repository root se:
+
+```sh
+python3 skills/sitara/rang_gradient_stops.py --test
+python3 skills/sitara/mood_daily_transitions.py --test
+python3 skills/sitara/rang_gradient_stops.py --data '{"stops":[[0,"#ff000000"],[1,"#0000ffff"]],"positions":[0,0.5,1],"space":"linear-sRGB","alpha_mode":"premultiplied"}'
+python3 skills/sitara/mood_daily_transitions.py --data '{"entries":[{"at":"2026-12-30T18:00:00","mood":"busy"},{"at":"2026-12-31T18:00:00","mood":"busy"}],"include_runs":true}'
+```
+
+Both expose compute(), selftest(), --test and --data. Existing normal/messy/adhura cases retained; added tests cover linear midpoint, premultiplied transparent boundaries/interior, invalid modes, daily run boundaries, UTC normalization, empty data, gap splitting even with relaxed transition gaps, flag validation and input preservation. CLI bad input exits 2; assertion failures exit nonzero.
+
+Code commits: 770e5a6 (RANG), 89f2960 (MOOD), bb1bba9 (RANG editor-header repair plus exact legacy rounding), 8e9b4e0 (MOOD editor-header repair). Initial editor duplication caused failed runs and was repaired; saved raw source was checked against intended code. Verified code gate: [Skill selftests #831](https://github.com/mohdsohailbaig786-lab/agent-skills-studio/actions/runs/52989443422), pushed commit 8e9b4e0, SUCCESS. Both upgraded companions plus original RANG/MOOD modules and their standalone selftests individually PASS; no FAIL row in that summary. This documentation commit still needs its own post-push gate: final task report links that final run, not merely the earlier green code run. Other modules' failures, if any, are reported separately and do not block this scoped round.
