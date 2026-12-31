@@ -272,7 +272,63 @@ def _aggregate_runs_selftest():
     print('SPEED aggregate_runs selftest PASS')
 
 
+def budget_report(rows, budgets):
+    """Check explicit per-module wall-second ceilings, without running work.
+
+    Only configured modules participate; missing and non-PASS rows fail the
+    gate. Equality meets a budget. This is a local policy check, not a timing
+    guarantee. Uses benchmark rows; no profile, input, file or network changes.
+    Empty budgets deliberately yield ok=False (no vacuous release approval).
+    """
+    compare_runs(rows, [])
+    if not isinstance(budgets, dict):
+        raise ValueError('budgets must be a dictionary')
+    for key, limit in budgets.items():
+        if not isinstance(key, str) or not key.strip() or key != key.strip():
+            raise ValueError('budget module names must be nonempty and trimmed')
+        if (isinstance(limit, bool) or not isinstance(limit, (int, float))
+                or not math.isfinite(limit) or limit < 0):
+            raise ValueError('budgets must be finite nonnegative seconds')
+    indexed = {row['module']: row for row in rows}
+    reports = []
+    for key, limit in sorted(budgets.items()):
+        row = indexed.get(key)
+        verdict = ('missing' if row is None else 'failed' if row['status'] != 'PASS'
+                   else 'over_budget' if row['seconds'] > limit else 'within_budget')
+        reports.append({'module': key, 'budget_seconds': limit,
+                        'seconds': row['seconds'] if row else None, 'verdict': verdict})
+    return {'ok': bool(reports) and all(r['verdict'] == 'within_budget' for r in reports),
+            'modules': reports}
+
+
+def _budget_report_selftest():
+    rows = [{'module': 'a', 'seconds': 2, 'status': 'PASS'},
+            {'module': 'b', 'seconds': 0, 'status': 'FAIL'}]
+    saved = json.dumps(rows, sort_keys=True)
+    assert budget_report(rows, {'a': 2})['ok']
+    assert not budget_report(rows, {})['ok']
+    r = budget_report(rows, {'a': 1, 'b': 10, 'c': 1})
+    assert [m['verdict'] for m in r['modules']] == ['over_budget', 'failed', 'missing']
+    r['modules'][0]['seconds'] = 99
+    assert json.dumps(rows, sort_keys=True) == saved
+    assert budget_report([{'module': 'z', 'seconds': 0, 'status': 'PASS'}], {'z': 0})['ok']
+    for bad in (None, [], {' a': 1}, {'': 1}, {'a': True}, {'a': -1}, {'a': float('nan')}, {'a': float('inf')}):
+        try:
+            budget_report(rows, bad)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('invalid budget accepted')
+    try:
+        budget_report(rows + [rows[0]], {'a': 2})
+    except ValueError:
+        pass
+    else:
+        raise AssertionError('duplicate module accepted')
+
+
 def selftest():
+    _budget_report_selftest()
     """Alag selftest file se offline normal, adhure aur nakaam cases jaancho."""
     from selftest_speed import selftest as check_speed
     check_speed()
