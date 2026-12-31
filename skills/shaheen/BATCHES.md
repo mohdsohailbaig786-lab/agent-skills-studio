@@ -179,3 +179,55 @@ every Python file recursively; no workflow changes required. Completion evidence
 is the exact pushed commit's Actions summary, not this document or an old green
 run. The round gate requires these two new modules and the original LANGUAGE /
 PROFILES selftests to PASS; unrelated failures must be reported separately.
+
+
+## Next-level LANGUAGE / PROFILES companions — 2026-12-31
+
+Scope: this round may edit skills/vazir or add companions. Chose two opt-in
+companions under skills/shaheen to preserve legacy behavior and public routes.
+TEAM.md, workflows and other members' files are unchanged.
+
+Novelty review: inspected the recursive repository inventory, LANGUAGE source
+(functions through v27), PROFILES v3 source/selftests, existing placeholder audit,
+settings share view and Shaheen batches. Existing LANGUAGE fills templates and
+compares placeholder counts, but does not audit sibling UI keyboard mnemonics.
+Existing PROFILES exports, diffs and merges profiles; share_view selects settings,
+but none checks a consumer's nested settings type/required-key contract.
+Unicode controls, balanced brackets and existing manual glossary prompts were
+not duplicated. These additions are preflights, not new core version numbers.
+
+- [language_mnemonics.py](language_mnemonics.py): audit localized sibling-menu
+  labels using an explicit ampersand dialect. Handles && literal escapes,
+  dangling/invalid markers, more than one mnemonic per label, casefold/NFC
+  sibling collisions, Unicode letters/numbers and combining marks. Output uses
+  label indexes and original code-point offsets. Does not render, translate,
+  rewrite, parse HTML entities or certify accessibility/platform behavior.
+  Python: audit(['&Open', '&Options']). CLI takes a JSON string array.
+- [profiles_settings_contract.py](profiles_settings_contract.py): validate a
+  decoded v1 export against an explicit list of settings path/type rules.
+  Exact path arrays avoid dotted-key ambiguity; required defaults true;
+  optional-missing, missing, blocked ancestors and type-mismatch are distinct.
+  Boolean is not numeric; numbers must be finite. Diagnostics never include
+  values (paths can themselves be private). Extra settings are allowed.
+  No storage, active-user switch, imports, writes or automatic repair.
+  Python: validate(profile, [{'path': ['ui', 'size'], 'type': 'integer'}]).
+  CLI stdin: {"profile": <decoded export>, "rules": <rule list>}.
+
+Both modules expose selftest() and --test, use only the standard library and
+synthetic offline fixtures. CLI exit 0 = pass, 1 = findings, 2 = invalid input.
+Selftests cover Unicode/escaped mnemonics and collisions, malformed input,
+strict boolean/numeric types, absent versus null settings, blocked ancestors,
+invalid/duplicate contracts, secret-value omission and detached diagnostics.
+
+Commands:
+
+    python3 skills/shaheen/language_mnemonics.py --test
+    python3 skills/shaheen/profiles_settings_contract.py --test
+    python3 skills/vazir/language/vazir_language.py --test
+    python3 skills/vazir/profiles/vazir_profiles.py --test
+
+CI discovers both additions recursively without workflow edits. Gate evidence
+must come from this round's pushed commit Actions summary: both additions plus
+original LANGUAGE/PROFILES must PASS. Unrelated failures are reported separately,
+not hidden or treated as a reason to change another member's code. This entry
+documents the tests, not an unobserved green run; exact commit/run in final report.
