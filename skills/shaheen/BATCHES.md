@@ -231,3 +231,60 @@ must come from this round's pushed commit Actions summary: both additions plus
 original LANGUAGE/PROFILES must PASS. Unrelated failures are reported separately,
 not hidden or treated as a reason to change another member's code. This entry
 documents the tests, not an unobserved green run; exact commit/run in final report.
+
+
+## Next-level round — bidi structure and three-way settings (2026-12-31)
+
+Scope: opt-in companions in skills/shaheen; core LANGUAGE v27 / PROFILES v3,
+TEAM.md, workflows and other members' files are unchanged.
+
+Novelty review: inspected the current LANGUAGE function inventory and
+clean_text implementation, PROFILES export/diff/merge APIs, Shaheen inventory,
+Batches 1–7 / open-source collections / both preceding next-level rounds, and
+the repository tree for related functionality. Also read Toofan's
+unicode_controls.py and Kohinoor's retention_plan.py; a generic invisible
+character locator or expiry classifier would duplicate those, so neither was
+added. These additions address distinct structural and reconciliation gaps.
+
+- [language_bidi_structure.py](language_bidi_structure.py): audit explicit
+  embedding/isolate pairing. PDF cannot cross isolates; PDI implicitly closes
+  inner embeddings; paragraph boundaries expose unclosed openers. Returns
+  codepoint offsets, matched pairs, structural findings and override positions,
+  never the source text. Unlike unicode_controls this checks scope/matching,
+  not just locations. Unlike clean_text it diagnoses without rewriting.
+  It is NOT a full Unicode bidi renderer, overflow simulation, sanitizer,
+  spoof detector or safe-display guarantee. Direction marks alone are valid.
+  CLI reads text stdin; exit 0 balanced, 1 findings, 2 invalid usage/input.
+- [profiles_three_way.py](profiles_three_way.py): reconcile settings in three
+  same-identity v1 exports (base/local/incoming). Independent nested edits and
+  concurrent object additions combine; identical edits coalesce; JSON null is
+  distinct from absent; delete/edit and competing scalar/list edits conflict.
+  Core merge is two-way, not common-ancestor conflict detection; settings
+  contracts validate shape but do not reconcile concurrent changes.
+  On any conflict settings is null and only conflict paths are returned;
+  on success detached full settings are returned and may include private data.
+  No memory/tags copied, no writes or active-user changes, no live-file lock.
+  Caller must revalidate the base before a separately authorized save.
+  Finite acyclic JSON only, string keys, nesting bounded to 32. CLI request:
+  {"base": <export>, "local": <export>, "incoming": <export>} on stdin.
+  Exit 0 clean, 1 conflicts, 2 invalid input. Paths may themselves be private.
+
+Both modules expose selftest() and --test and use synthetic offline fixtures
+and only stdlib. Bidi checks include Urdu/emoji offsets, nested isolates,
+implicit closure, PDF scope, unmatched closers, paragraph resets and bad types.
+Merge checks include nested independent edits, additions/deletions/null,
+type-sensitive boolean/integer comparisons, atomic lists/scalar replacement,
+detached results, no conflicting-value disclosure, malformed identities,
+non-finite values, invalid keys/types, cycles and excessive nesting.
+
+    python3 skills/shaheen/language_bidi_structure.py --test
+    python3 skills/shaheen/profiles_three_way.py --test
+    python3 skills/vazir/language/vazir_language.py --test
+    python3 skills/vazir/profiles/vazir_profiles.py --test
+
+Existing Skill selftests CI recursively discovers these Python files. The
+completion gate requires both additions and original LANGUAGE / PROFILES to
+PASS in Actions on the final pushed commit; unrelated failures are reported,
+not hidden or used as a reason to alter other members' code. This entry is a
+test specification, not a claim that an unobserved CI run passed. The final
+report records exact commit and Actions results.
