@@ -1,10 +1,13 @@
-"""SHATRANJ v1: offline chess, baghair kisi bahari package ke.
+"""SHATRANJ v2: offline chess, baghair kisi bahari package ke.
 Chalao: python vazir_shatranj.py 'e2 e4' 'e7 e5', ya --test.
 Bina moves ke interactive board milta hai; 'quit' se band karo.
 Input do khane aur ikhtiyari promotion q/r/b/n hai, misal 'a7 a8 n'.
 Output ASCII board hai; ghalat move par ValueError ya CLI exit 2 hota hai.
 Safed bare aur siyah chhote haroof hain. Network istemal nahin hota.
 Castling, en passant aur promotion shamil hain; draw-claim rules nahin.
+API: Chess.from_fen(matn), g.load_fen(matn), g.to_fen(), g.undo().
+g.export_history() numbered coordinate list deta hai, mukammal SAN PGN nahin.
+CLI mein 'fen', 'load FEN', 'history', 'undo' bhi chala sakte ho.
 """
 import copy
 import sys
@@ -39,6 +42,112 @@ class Chess:
         self.turn = 'w'
         self.rights = set('KQkq')
         self.ep = None
+        self.halfmove, self.fullmove = 0, 1
+        self.history, self._undo = [], []
+
+    def to_fen(self):
+        """Board, baari, rights, ep aur dono ghariyan FEN mein do."""
+        ranks = []
+        for row in self.board:
+            text, empty = '', 0
+            for piece in row:
+                if piece == '.':
+                    empty += 1
+                else:
+                    text += (str(empty) if empty else '') + piece
+                    empty = 0
+            ranks.append(text + (str(empty) if empty else ''))
+        rights = ''.join(k for k in 'KQkq' if k in self.rights) or '-'
+        ep = '-' if self.ep is None else name(*self.ep)
+        return ' '.join(('/'.join(ranks), self.turn, rights, ep,
+                         str(self.halfmove), str(self.fullmove)))
+
+    @classmethod
+    def from_fen(cls, text):
+        """Chhe hisson wali FEN se naya khel banao; history khaali hogi."""
+        return cls().load_fen(text)
+
+    def load_fen(self, text):
+        """FEN jaanch kar lagao; ghalat matn par purani halat na badlo.
+
+        Yeh format aur bunyadi halat ki jaanch hai, poori game ki sanad nahin.
+        Kamyab load par purani history aur undo saaf ho jate hain.
+        """
+        if not isinstance(text, str) or len(text.split()) != 6:
+            raise ValueError('FEN ke chhe hisse lazmi hain')
+        placement, turn, rights, ep, half, full = text.split()
+        board = []
+        for rank in placement.split('/'):
+            row = []
+            previous_digit = False
+            for token in rank:
+                if token in '12345678':
+                    if previous_digit:
+                        raise ValueError('FEN mein musalsal adad nahin')
+                    row.extend('.' * int(token))
+                    previous_digit = True
+                elif token in 'prnbqkPRNBQK':
+                    row.append(token)
+                    previous_digit = False
+                else:
+                    raise ValueError('FEN ka mohra ya adad ghalat hai')
+            if len(row) != 8:
+                raise ValueError('FEN ki har saf mein aath khane hon')
+            board.append(row)
+        if len(board) != 8 or turn not in ('w', 'b'):
+            raise ValueError('FEN board ya baari ghalat hai')
+        pieces = ''.join(''.join(row) for row in board)
+        if pieces.count('K') != 1 or pieces.count('k') != 1:
+            raise ValueError('Har rang ka aik badshah lazmi hai')
+        if any(p.lower() == 'p' for p in board[0] + board[7]):
+            raise ValueError('Pawn pehli ya aakhri saf par nahin ho sakta')
+        if rights != '-' and (not rights or any(k not in 'KQkq' for k in rights)
+                              or len(set(rights)) != len(rights)):
+            raise ValueError('FEN castling rights ghalat hain')
+        castling = set() if rights == '-' else set(rights)
+        for k, king, rook, r, c in (('K','K','R',7,7), ('Q','K','R',7,0),
+                                   ('k','k','r',0,7), ('q','k','r',0,0)):
+            if k in castling and (board[r][4] != king or board[r][c] != rook):
+                raise ValueError('Castling ke liye asal king aur rook lazmi hain')
+        target = None if ep == '-' else square(ep)
+        if target is not None:
+            r, c = target
+            pawnrow, pawn = (3, 'p') if turn == 'w' else (4, 'P')
+            origin = 1 if turn == 'w' else 6
+            if (r != (2 if turn == 'w' else 5) or board[r][c] != '.'
+                    or board[pawnrow][c] != pawn or board[origin][c] != '.'):
+                raise ValueError('FEN en passant khana ghalat hai')
+        if (not half or not full or any(c not in '0123456789' for c in half + full)
+                or int(full) < 1):
+            raise ValueError('FEN ghariyan ghair manfi hon aur move number aik se shuru ho')
+        self.board, self.turn, self.rights, self.ep = board, turn, castling, target
+        self.halfmove, self.fullmove = int(half), int(full)
+        self.history, self._undo = [], []
+        return self
+
+    def export_history(self):
+        """Number wali coordinate list do; yeh PGN jaisi hai, SAN PGN nahin.
+
+        Misal: 1. e2e4 e7e5 2. g1f3; khaali history ka jawab khaali matn hai.
+        FEN se siyah baari shuru ho to 12... jaisa number aata hai.
+        """
+        tokens = []
+        for i, (side, number, move) in enumerate(self.history):
+            if side == 'w':
+                tokens.append(str(number) + '.')
+            elif i == 0 or self.history[i-1][:2] != ('w', number):
+                tokens.append(str(number) + '...')
+            tokens.append(move)
+        return ' '.join(tokens)
+
+    def undo(self):
+        """Aakhri kamyab move poori halat samait wapas lo; khaali ho to ValueError."""
+        if not self._undo:
+            raise ValueError('Wapas lene ke liye koi move nahin')
+        (self.board, self.turn, self.rights, self.ep,
+         self.halfmove, self.fullmove) = self._undo.pop()
+        self.history.pop()
+        return self
 
     def __str__(self):
         return '\n'.join(str(8-r) + ' ' + ' '.join(row) for r, row in enumerate(self.board)) + '\n  a b c d e f g h'
@@ -136,6 +245,11 @@ class Chess:
         r,c = src
         tr,tc = dst
         p = self.board[r][c]
+        pawn_move = p.lower() == 'p'
+        capture = self.board[tr][tc] != '.' or (pawn_move and dst == self.ep and c != tc)
+        self.halfmove = 0 if pawn_move or capture else self.halfmove + 1
+        if self.turn == 'b':
+            self.fullmove += 1
         for pos in (src,dst):
             right = {(7,0):'Q',(7,7):'K',(0,0):'q',(0,7):'k'}.get(pos)
             if right:
@@ -177,7 +291,14 @@ class Chess:
         promo = parts[2] if len(parts) == 3 else None
         if not self.is_legal(src,dst,promo):
             raise ValueError('Najaiz move: ' + text)
+        before = ([row[:] for row in self.board], self.turn, set(self.rights),
+                  self.ep, self.halfmove, self.fullmove)
+        record = (self.turn, self.fullmove, src + dst + (promo or (
+            'q' if self.board[square(src)[0]][square(src)[1]].lower() == 'p'
+            and square(dst)[0] in (0, 7) else '')))
         self._apply(square(src),square(dst),promo)
+        self._undo.append(before)
+        self.history.append(record)
         return self
 
     def legal_moves(self):
@@ -220,6 +341,20 @@ def selftest():
     print('SHATRANJ basic selftest PASS')
 
 
+def command(g, text):
+    """Purane moves aur naye fen, load, history, undo hukm chalao."""
+    if text.strip().lower() == 'fen':
+        print(g.to_fen())
+    elif text.strip().lower() == 'history':
+        print(g.export_history())
+    elif text.strip().lower() == 'undo':
+        g.undo()
+    elif text.strip().lower().startswith('load '):
+        g.load_fen(text.strip()[5:])
+    else:
+        g.move(text)
+
+
 def main(args=None):
     """CLI se moves lo; najaiz input ka saaf paigham do."""
     args = sys.argv[1:] if args is None else args
@@ -230,7 +365,7 @@ def main(args=None):
     try:
         if args:
             for text in args:
-                g.move(text)
+                command(g, text)
             print(g)
             print(g.status())
         else:
@@ -244,7 +379,7 @@ def main(args=None):
                 if text.lower() in ('quit','exit'):
                     break
                 try:
-                    g.move(text)
+                    command(g, text)
                 except ValueError as exc:
                     print(exc)
         return 0
