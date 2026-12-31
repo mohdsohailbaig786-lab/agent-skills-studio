@@ -1024,10 +1024,57 @@ def _dependency_impact_selftest():
     print('PLANNER dependency_impact selftest PASS')
 
 
+def readiness_audit(value):
+    """Audit tracked completion against direct prerequisites, without execution.
+
+    Ready/blocked contain pending IDs; inconsistent contains done IDs with
+    unfinished direct prerequisites. Does not reopen tasks or enforce workflow.
+    Input uses the validated plan_steps format; returned lists are detached.
+    """
+    rows = _step_plan(value)['tasks']
+    done = {r['id'] for r in rows if r['status'] == 'done'}
+    result = {'ready': [], 'blocked': [], 'inconsistent': []}
+    for row in rows:
+        missing = [dep for dep in row['depends_on'] if dep not in done]
+        if row['status'] == 'done':
+            if missing:
+                result['inconsistent'].append({'id': row['id'], 'unfinished': missing})
+        elif missing:
+            result['blocked'].append({'id': row['id'], 'unfinished': missing})
+        else:
+            result['ready'].append(row['id'])
+    return result
+
+
+def _readiness_audit_selftest():
+    p = plan_steps('Audit', [{'id': 'a', 'title': 'A'},
+        {'id': 'b', 'title': 'B', 'depends_on': ['a']},
+        {'id': 'c', 'title': 'C', 'depends_on': ['b']}])
+    before = deepcopy(p)
+    assert readiness_audit(p) == {'ready': ['a'], 'blocked': [
+        {'id': 'b', 'unfinished': ['a']}, {'id': 'c', 'unfinished': ['b']}], 'inconsistent': []}
+    q = mark_step(p, 'b')
+    assert readiness_audit(q) == {'ready': ['a', 'c'], 'blocked': [],
+        'inconsistent': [{'id': 'b', 'unfinished': ['a']}]}
+    assert readiness_audit(mark_step(q, 'a'))['inconsistent'] == []
+    assert readiness_audit(plan_steps('Empty', [])) == {'ready': [], 'blocked': [], 'inconsistent': []}
+    report = readiness_audit(p)
+    report['blocked'][0]['unfinished'].clear()
+    assert p == before
+    for bad in (None, {}, {'goal': 'G', 'tasks': [], 'questions': 'bad'}):
+        try:
+            readiness_audit(bad)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('invalid plan accepted')
+
+
 def selftest():
     """Run the offline planner tests and fail if any assertion fails."""
     _schedule_analysis_selftest()
     _dependency_impact_selftest()
+    _readiness_audit_selftest()
 
     class PlannerTests(unittest.TestCase):
         def test_v22_tags(self):
