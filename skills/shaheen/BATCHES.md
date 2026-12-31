@@ -403,3 +403,55 @@ PASS in Actions on the final pushed commit. Unrelated failures are reported
 separately, not hidden or used to change another member's module. This entry
 specifies the gate, not an unobserved run; exact commit and observed Actions
 results belong in the final round report.
+
+
+## Next-level round — lossless byte chunks and change policy (2026-12-31)
+
+Scope: original opt-in LANGUAGE / PROFILES companions under skills/shaheen.
+Core LANGUAGE v27, PROFILES v3, TEAM.md, workflows and sibling modules unchanged.
+Novelty review: inspected current core function inventories/source, all existing
+Shaheen companions and BATCHES, member folder inventories, ellipsize and
+unwrap_text. Truncation drops text and unwrap changes whitespace; neither
+partitions exact input to byte budgets. Existing profile diff/merge, contract,
+implication, fallback and three-way tools do not authorize a settings delta
+against default-deny allow/deny subtree policies. No duplicate tool added.
+
+- [language_byte_chunks.py](language_byte_chunks.py): chunk(text, max_bytes=1024)
+  returns nonempty UTF-8 byte-bounded slices with codepoint start/end offsets,
+  byte counts and original text. Joining slices reconstructs exact input,
+  including Urdu/Hindi, emoji, combining marks, whitespace and NUL. Prefer
+  last whitespace inside a full window; split long words when needed. Reject
+  invalid limits, surrogates or any codepoint larger than limit. This is NOT
+  model-token counting or grapheme segmentation: clusters/CRLF may split.
+  Results contain original private text. CLI stdin: {"text":"a bcdef","max_bytes":4}.
+  Exit 0 success, 2 invalid request.
+- [profiles_change_policy.py](profiles_change_policy.py): audit(before, after,
+  allowed, denied=None) reviews settings-only changes in same-identity v1
+  decoded exports. Default deny; allowed paths grant subtrees; denied paths
+  override grants, including protected descendants of atomic replacements.
+  Existing objects recurse; added/deleted objects and arrays are atomic.
+  Allowed children never permit replacing a parent. Null differs from missing;
+  equality distinguishes bool/int/float. Diagnostics show operations and paths,
+  not values, names or memory; paths may themselves be private. No writes or
+  import authorization: memory/metadata are outside this settings-only audit.
+  Finite JSON, depth 32, 10000 values/export, max 128 paths/policy; duplicate
+  paths, malformed exports/identities and invalid types rejected. CLI stdin:
+  {"before":<export>,"after":<export>,"allowed":[["ui"]],"denied":[["ui","secret"]]}.
+  Exit 0 allowed, 1 blocked, 2 invalid request. Revalidate live data before save.
+
+Both expose selftest() and --test, use only stdlib and synthetic offline data.
+Tests cover exact reconstruction/offsets/byte budgets, Unicode and invalid
+limits, default-deny/grants/overrides, ancestor replacement protection,
+null/missing and strict equality, literal keys, privacy/nonmutation, cycles,
+nonfinite values and bounds. Run from repo root:
+
+    python3 skills/shaheen/language_byte_chunks.py --test
+    python3 skills/shaheen/profiles_change_policy.py --test
+    python3 skills/vazir/language/vazir_language.py --test
+    python3 skills/vazir/profiles/vazir_profiles.py --test
+
+Existing recursive Skill selftests CI discovers both additions. The round is
+complete only when both companions AND original LANGUAGE/PROFILES PASS on the
+final pushed commit in Actions. Unrelated failures are noted, not repaired in
+other members' files. This entry specifies tests, not unobserved PASS results;
+exact commit and verified Actions results are recorded in the final report.
