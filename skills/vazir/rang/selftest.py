@@ -1,4 +1,4 @@
-"""RANG v1 ki alag offline jaanch: python3 skills/vazir/rang/selftest.py --test.
+"""RANG v2 ki alag offline jaanch: python3 skills/vazir/rang/selftest.py --test.
 
 API regression ke saath asal CLI ko arzi working directory se jaanchta hai.
 Koi network, keys ya third-party package nahin; nakaami par exit 1 hota hai.
@@ -36,7 +36,23 @@ def selftest():
         for item in data["colors"]:
             assert rang.rgb_to_hex(item["rgb"]) == item["hex"]
             assert item["text"]["AA_normal"]
-        for payload in ('{}', '[]', 'null', '{', '{"base":"red"}',
+        result = run("--data", '{"base":"#00000000","end":"#ffffffff","steps":3}')
+        assert result.returncode == 0, result.stderr
+        data = json.loads(result.stdout)
+        assert data["scheme"] == "gradient"
+        assert [c["hex"] for c in data["colors"]] == [
+            "#00000000", "#80808080", "#ffffffff"]
+        assert data["colors"][1]["rgba"] == [128, 128, 128, 128]
+        assert data["colors"][0]["alpha"] == 0
+        assert data["colors"][0]["temperature"] == "neutral"
+        result = run("--data", '{"base":"#ff000080"}')
+        assert result.returncode == 0, result.stderr
+        data = json.loads(result.stdout)
+        assert [c["temperature"] for c in data["colors"]] == ["warm", "cool"]
+        assert all(c["hex"].endswith("80") for c in data["colors"])
+        for payload in ('{"base":"#000","end":"#fff","steps":true}',
+                        '{"base":"#000","end":"#ggg"}',
+                        '{"base":"#000","end":"#fff","steps":1}', '{}', '[]', 'null', '{', '{"base":"red"}',
                         '{"base":"#fff","extra":1}',
                         '{"base":[true,0,0]}', '{"base":[0,0,NaN]}',
                         '{"base":"#fff","scheme":"unknown"}'):
@@ -47,7 +63,7 @@ def selftest():
             assert run(*args).returncode == 2
         result = run("--test")
         assert result.returncode == 0, result.stderr
-    print("PASS RANG v1: API, conversion, palette, contrast aur CLI")
+    print("PASS RANG v2: API, gradient, alpha, warm/cool, purana behavior aur CLI")
     return True
 
 
