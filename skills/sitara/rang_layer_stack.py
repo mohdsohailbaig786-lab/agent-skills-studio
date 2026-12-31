@@ -8,11 +8,15 @@ sRGB, with no intermediate byte rounding; final bytes use round-half-up.
 This is ordered compositing, not gradient interpolation or artistic blend
 modes. No images, ICC management, contrast certification or linear light.
 RANG parsing is reused lazily. Stdlib only; no network or state writes.
+Optional opacities: one finite number 0..1 per layer, multiplying stored alpha
+without byte quantization. None means all 1; canvas is unaffected. Zero hides
+a layer but still validates its color. No group opacity or blend modes.
 Imports do no I/O. Invalid data raises ValueError; CLI exits 2.
 """
 import argparse
 import importlib.util
 import json
+import math
 from pathlib import Path
 import unittest
 
@@ -30,9 +34,15 @@ def _rang():
     return _RANG
 
 
-def compute(layers, canvas="#00000000"):
+def compute(layers, canvas="#00000000", opacities=None):
     if not isinstance(layers, list) or len(layers) > 64:
         raise ValueError("layers must be a list of 0..64 colors")
+    if opacities is None:
+        opacities = [1] * len(layers)
+    if (not isinstance(opacities, list) or len(opacities) != len(layers)
+            or any(type(n) not in (int, float) or not 0 <= n <= 1
+                   or not math.isfinite(n) for n in opacities)):
+        raise ValueError("opacities must match layers with finite numbers 0..1")
     rang = _rang()
     colors = [rang.hex_to_rgba(rang.normalize_color(c)) for c in layers]
     base = rang.hex_to_rgba(rang.normalize_color(canvas))
@@ -46,8 +56,8 @@ def compute(layers, canvas="#00000000"):
         return rgba, rang.rgba_to_hex(rgba)
 
     stages = []
-    for color in colors:
-        a = color[3] / 255
+    for color, opacity in zip(colors, opacities):
+        a = color[3] / 255 * opacity
         premul = [color[i] / 255 * a + premul[i] * (1 - a) for i in range(3)]
         alpha = a + alpha * (1 - a)
         stages.append(snapshot()[1])
@@ -83,6 +93,32 @@ def selftest():
             self.assertEqual(compute([], "#abc")["hex"], "#aabbccff")
             self.assertEqual(compute(["#ffffff01"] * 64)["rgba"][:3], [255, 255, 255])
 
+        def test_opacities(self):
+            layers = ["#f00", "#00f"]
+            opacity = [1, 0.5]
+            before = copy.deepcopy((layers, opacity))
+            self.assertEqual(compute(layers, opacities=opacity)["hex"], "#800080ff")
+            self.assertEqual((layers, opacity), before)
+            self.assertEqual(compute(layers), compute(layers, opacities=[1, 1]))
+            self.assertEqual(compute(layers, "#fff", [0, 0])["hex"], "#ffffffff")
+            self.assertEqual(compute(["#ff000080"], opacities=[0.5])["rgba"], [255, 0, 0, 64])
+            self.assertEqual(compute(["#ffffff01"] * 64, opacities=[0.5] * 64)["rgba"], [255, 255, 255, 30])
+            self.assertEqual(compute([], opacities=[]), compute([]))
+            self.assertEqual(compute(["#f00"], opacities=[0])["hex"], "#00000000")
+            for bad in ([], [1, 1], [True], ["0.5"], [None], [-0.1], [1.1],
+                        [float("nan")], [float("inf")], {}, "1", (1,)):
+                with self.assertRaises(ValueError):
+                    compute(["#fff"], opacities=bad)
+            with self.assertRaises(ValueError):
+                compute(["bad"], opacities=[0])
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(main(["--data", '{"layers":["#f00"],"opacities":[0.5]}']), 0)
+            self.assertEqual(json.loads(out.getvalue())["hex"], "#ff000080")
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as cm:
+                main(["--data", '{"layers":["#fff"],"opacities":[true]}'])
+            self.assertEqual(cm.exception.code, 2)
+
         def test_adhura(self):
             for bad in (None, "#fff", {}, ["#fff"] * 65, ["bad"], [[True, 0, 0]], [123]):
                 with self.assertRaises((ValueError, TypeError)):
@@ -102,7 +138,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--test", action="store_true")
-    group.add_argument("--data", help="JSON object with layers and optional canvas")
+    group.add_argument("--data", help="JSON object with layers, optional canvas and opacities")
     args = parser.parse_args(argv)
     if args.test:
         return 0 if selftest() else 1
