@@ -155,3 +155,87 @@ Validation: [Skill selftests run 52453701369](https://github.com/mohdsohailbaig7
 Duplicate review: compared BATCHES.md batches 1–7 and Toofan inventory, plus Signal Desk SKILLS.md/SKILLS-2.md and repository tree at 630783235053d6464c77212ba0df4827c944b057. Existing CSV formula-prefix audit is not XLSX cached-cell error inspection; HTML form inventory is not geometric PDF form-box validation. No matching document tools found in those inventories; no Signal Desk code copied.
 
 Scope: only skills/toofan changed; shared README, workflows, TEAM and other member folders untouched. Two small document subskills, not full upstream document suites. Optional docx/pptx not collected.
+
+
+## Post-v1.0.0 round — KHABAR / TALASH / WATCH companions (2026-12-31)
+
+Scope: only this folder changes. The core implementations in skills/vazir/khabar,
+skills/vazir/talash and skills/vazir/watch are deliberately NOT edited: they are
+outside this round's allowed paths. These are explicit offline post-processors,
+not new core versions, router registrations or automatic network integrations.
+TEAM.md, shared indexes, workflow and all other members' files stay untouched.
+
+### Duplicate review and useful differences
+
+Reviewed the three core Python implementations and their README guides on main,
+this folder's complete inventory/batches and the studio SKILLS.md gallery.
+KHABAR already parses RSS/Atom, caches, merges feeds, filters keywords and selects
+top headlines. TALASH already searches/fetches, ranks content, caches, highlights
+snippets and searches history. WATCH already polls, filters typed/timed history
+and exports CSV. None of those operations is reimplemented here.
+
+- [khabar_source_balance.py](khabar_source_balance.py): article-host concentration
+  across a saved KHABAR result. Reports unique exact-link counts by hostname,
+  dominant host share, duplicates and unknown links separately. Unlike
+  source_dedupe, the goal is concentration visibility, not cleaned URLs. Hostnames
+  do NOT establish editorial ownership, corroboration or truth; subdomains stay
+  separate. Missing/relative/credentialed/invalid links are unknown, excluded from
+  the share denominator. A zero denominator yields null, not a misleading zero.
+- [talash_rank_fusion.py](talash_rank_fusion.py): reciprocal-rank fusion (k=60) of
+  separately supplied ranked provider results. Keeps every provider/rank
+  contribution, uses at most one vote per exact URL per provider, stable URL
+  tie-breaking and rejects repeated provider labels and explicitly failed
+  results. Unlike TALASH content relevance ranking, this combines rankings, not
+  page text. It does not fetch, rerun queries, canonicalize URLs or verify facts.
+  Duplicate rows consume original ranks but never add votes. Exact URL variants
+  remain separate; caller must supply comparable searches and distinct providers.
+- [watch_recreation_audit.py](watch_recreation_audit.py): pairs same-root/path
+  delete-to-add events within an explicit inclusive time window (default 5s).
+  Useful for spotting rapid recreation/atomic-save churn without firing hooks.
+  Aware ISO timestamps normalize to UTC, out-of-order history sorts stably;
+  tied times retain input order. Each add consumes the latest pending delete.
+  Root isolation prevents unrelated watches being paired. Missing legacy
+  timestamps are counted as skipped; malformed/naive timestamps fail. No polling,
+  filesystem access, shell execution, move inference or mutation of WATCH state.
+
+### Commands and input contracts
+
+All three: stdlib only, side-effect-free import, JSON stdin/stdout, invalid input
+exits 2; synthetic deterministic selftest() via --test. Trusted-size saved input
+only; raw JSON and results can contain private URLs/paths: do not commit them.
+
+```sh
+python3 skills/toofan/khabar_source_balance.py --test
+python3 skills/toofan/talash_rank_fusion.py --test
+python3 skills/toofan/watch_recreation_audit.py --test
+python3 skills/toofan/khabar_source_balance.py < saved-khabar.json
+python3 skills/toofan/talash_rank_fusion.py < saved-searches.json
+python3 skills/toofan/watch_recreation_audit.py < saved-history-envelope.json
+```
+
+KHABAR: pass its read()/read_many() object directly, e.g.
+{"headlines":[{"link":"https://news.example/article"}]}.
+TALASH: list of provider-labelled saved search objects, e.g.
+[{"provider":"wikipedia","ok":true,"results":[{"url":"https://en.wikipedia.org/wiki/Water"}]}].
+The caller adds the provider label; it is not inferred. Include other provider
+objects in that same list to fuse rankings. No hidden network calls.
+WATCH: wrap Watcher.history() output as
+{"window_seconds":5,"history":[{"path":"/root","timestamp":"2026-12-31T12:00:00Z","events":[{"type":"delete","path":"/root/a"}]}]}.
+An add event for that same root/path within the window yields a recreation pair;
+a delete alone yields none. This is a history audit, not a live watcher.
+
+Tests cover KHABAR normal concentration, exact duplicates, unknown/malformed
+links, empty results and invalid shapes; TALASH score/provenance, provider-order
+invariance, duplicate-vote prevention, deterministic ties and invalid/failed
+providers; WATCH inclusive/zero windows, timezone offsets, out-of-order records,
+root isolation, consumed deletes, missing legacy timestamps and invalid inputs.
+
+### Verified post-push gate
+
+All three new --test entry points individually PASS in Skill selftests #769,
+run 52966421489, source commit 9e94b3597b194c264967010b57a41dc7ef632651.
+Workflow status Success, 57s. Existing KHABAR, TALASH and WATCH selftests also
+PASS in that run; no failing skill rows shown. Tests executed in GitHub Actions,
+not locally. Evidence: https://github.com/mohdsohailbaig786-lab/agent-skills-studio/actions/runs/52966421489
+This documentation-only follow-up must also be checked at its own push before
+claiming the round complete; it does not change the tested Python source.
