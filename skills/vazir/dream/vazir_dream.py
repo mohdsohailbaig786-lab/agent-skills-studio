@@ -1,4 +1,4 @@
-"""DREAM v6: raat ka offline khulasa; sirf apna log likhta hai.
+"""DREAM v7: raat ka offline khulasa; sirf apna log likhta hai.
 
 
 VAZIR_DREAM_MEMORY se Memory JSON snapshot ka rasta dein; default
@@ -409,6 +409,112 @@ def _weekdays_selftest():
         unittest.defaultTestLoader.loadTestsFromTestCase(WeekdayTests)).wasSuccessful()
 
 
+def tag_cooccurrence(start, end, min_days=1):
+    """Count explicit tag pairs on latest saved summaries in 1..366 UTC days.
+
+    CLI: --review-start DATE --review-end DATE --review-tag-pairs
+         [--pair-min-days N]. Pair threshold is a positive integer (not bool).
+    Reuses review_calendar validation, _dreams parsing and Kohinoor tag_rollup.
+    Each day counts once. No semantic association, causality, productivity,
+    task status or missing-day inference. Read-only; returns no summary text.
+    """
+    import importlib.util
+    from itertools import combinations
+
+    if type(min_days) is not int or min_days < 1:
+        raise ValueError("min_days must be a positive integer")
+    calendar = review_calendar(start, end)
+    eligible = {row["date"] for row in calendar["days"] if row["status"] == "saved"}
+    records = [{"id": row["date"], "tags": row["tags"]}
+               for row in _dreams() if row["date"] in eligible]
+    helper_path = Path(__file__).resolve().parents[2] / "kohinoor" / "tag_rollup.py"
+    spec = importlib.util.spec_from_file_location("_dream_tag_rollup", helper_path)
+    helper = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(helper)
+    rollup = helper.transform({"records": records})
+    tags = rollup["tags"]
+    pairs = []
+    for left, right in combinations(sorted(tags), 2):
+        dates = sorted(set(tags[left]["ids"]) & set(tags[right]["ids"]))
+        if len(dates) >= min_days:
+            pairs.append({"tags": [left, right], "dates": dates, "count": len(dates)})
+    return {"start": start, "end": end, "min_days": min_days,
+            "saved_days": calendar["saved_days"], "missing_days": calendar["missing_days"],
+            "untagged_days": len(rollup["untagged"]),
+            "tags": [{"tag": tag, "count": tags[tag]["count"]} for tag in sorted(tags)],
+            "pairs": pairs}
+
+
+def _pairs_selftest():
+    """Latest-day dedupe, normalization, leap dates, thresholds, CLI and no writes."""
+    import tempfile
+    import unittest
+    import subprocess
+    from unittest.mock import patch
+
+    class PairTests(unittest.TestCase):
+        def test_latest_pairs_and_no_writes(self):
+            with tempfile.TemporaryDirectory() as tmp:
+                log, memory = Path(tmp) / "dream.md", Path(tmp) / "memory.json"
+                def section(day, tags):
+                    return (f"## {day} | Raat ka khulasa\nYaadein: 0; kaam: 0.\n"
+                            + "Tags: " + json.dumps(tags) + "\nsummary\n\n")
+                log.write_text(section("2024-02-28", ["obsolete", "work"])
+                               + section("2024-02-28", [" WORK ", "Study", "work"])
+                               + section("2024-02-29", ["study", "work", "اردو"])
+                               + section("2024-03-01", [])
+                               + section("2024-03-02", ["outside", "range"]))
+                before = log.read_bytes()
+                with patch.dict(os.environ, {"VAZIR_DREAM_LOG": str(log),
+                                             "VAZIR_DREAM_MEMORY": str(memory)}):
+                    result = tag_cooccurrence("2024-02-28", "2024-03-01", 2)
+                    self.assertEqual(result["pairs"], [{"tags": ["study", "work"],
+                        "dates": ["2024-02-28", "2024-02-29"], "count": 2}])
+                    self.assertEqual(result["saved_days"], 3)
+                    self.assertEqual(result["untagged_days"], 1)
+                    self.assertEqual(result["tags"], [{"tag": "study", "count": 2},
+                        {"tag": "work", "count": 2}, {"tag": "اردو", "count": 1}])
+                    self.assertEqual(len(tag_cooccurrence("2024-02-28", "2024-03-01")["pairs"]), 3)
+                    self.assertEqual(tag_cooccurrence("2024-02-28", "2024-03-01", 3)["pairs"], [])
+                    cli = subprocess.run([sys.executable, __file__, "--review-start", "2024-02-28",
+                        "--review-end", "2024-03-01", "--review-tag-pairs", "--pair-min-days", "2"],
+                        capture_output=True, text=True)
+                    self.assertEqual(cli.returncode, 0, cli.stderr)
+                    self.assertEqual(json.loads(cli.stdout), result)
+                self.assertEqual(log.read_bytes(), before)
+                self.assertFalse(memory.exists())
+
+        def test_empty_validation_and_cli(self):
+            with tempfile.TemporaryDirectory() as tmp:
+                log = Path(tmp) / "absent.md"
+                with patch.dict(os.environ, {"VAZIR_DREAM_LOG": str(log)}):
+                    empty = tag_cooccurrence("2024-01-01", "2024-12-31")
+                    self.assertEqual(empty["missing_days"], 366)
+                    self.assertEqual(empty["tags"], [])
+                    self.assertEqual(empty["pairs"], [])
+                    for bad in (True, 0, -1, 1.5, "2", None):
+                        with self.assertRaises(ValueError):
+                            tag_cooccurrence("2024-01-01", "2024-01-02", bad)
+                    for start, end in (("bad", "2024-03-01"), ("2024-03-02", "2024-03-01"),
+                                       ("2024-01-01", "2025-01-01")):
+                        with self.assertRaises(ValueError):
+                            tag_cooccurrence(start, end)
+                    cmd = [sys.executable, __file__, "--review-start", "2024-01-01",
+                           "--review-end", "2024-01-02", "--review-tag-pairs"]
+                    for flags in (["--review-gaps"], ["--review-weekdays"],
+                                  ["--review-tag", "work"], ["--date", "2024-01-01"],
+                                  ["--pair-min-days", "0"]):
+                        cli = subprocess.run(cmd + flags, capture_output=True, text=True)
+                        self.assertNotEqual(cli.returncode, 0)
+                    cli = subprocess.run([sys.executable, __file__, "--pair-min-days", "2"],
+                                         capture_output=True, text=True)
+                    self.assertNotEqual(cli.returncode, 0)
+                    self.assertFalse(log.exists())
+
+    return unittest.TextTestRunner(verbosity=2).run(
+        unittest.defaultTestLoader.loadTestsFromTestCase(PairTests)).wasSuccessful()
+
+
 def main(argv=None):
     """CLI ya alag selftest chalaye; import par kuch na likhe."""
     parser = argparse.ArgumentParser(description=__doc__)
@@ -420,19 +526,30 @@ def main(argv=None):
     parser.add_argument("--review-tag")
     parser.add_argument("--review-gaps", action="store_true")
     parser.add_argument("--review-weekdays", action="store_true")
+    parser.add_argument("--review-tag-pairs", action="store_true")
+    parser.add_argument("--pair-min-days", type=int)
     args = parser.parse_args(argv)
     if args.test:
         import importlib.util
         spec = importlib.util.spec_from_file_location("dream_selftest", Path(__file__).with_name("selftest.py"))
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
-        return 0 if module.selftest() and _weekdays_selftest() else 1
-    if args.review_start or args.review_end or args.review_tag is not None or args.review_gaps or args.review_weekdays:
+        return 0 if module.selftest() and _weekdays_selftest() and _pairs_selftest() else 1
+    if args.pair_min_days is not None and not args.review_tag_pairs:
+        parser.error("pair-min-days requires review-tag-pairs")
+    if args.review_start or args.review_end or args.review_tag is not None or args.review_gaps or args.review_weekdays or args.review_tag_pairs:
         if not args.review_start or not args.review_end or args.date or args.improve:
             parser.error("review requires start/end and cannot save date/improve")
-        if args.review_gaps and args.review_weekdays:
-            parser.error("choose gaps or weekdays, not both")
+        if sum((args.review_gaps, args.review_weekdays, args.review_tag_pairs)) > 1:
+            parser.error("choose one review report")
+        if args.review_tag_pairs and args.review_tag is not None:
+            parser.error("tag pairs cannot use review-tag")
         try:
+            if args.review_tag_pairs:
+                result = tag_cooccurrence(args.review_start, args.review_end,
+                                          1 if args.pair_min_days is None else args.pair_min_days)
+                print(json.dumps(result, ensure_ascii=False))
+                return 0
             reader = review_weekdays if args.review_weekdays else (review_gaps if args.review_gaps else review_calendar)
             print(json.dumps(reader(args.review_start, args.review_end, args.review_tag), ensure_ascii=False))
         except (ValueError, OSError) as exc:
