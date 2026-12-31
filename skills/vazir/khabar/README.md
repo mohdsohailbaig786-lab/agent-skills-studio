@@ -1,4 +1,4 @@
-# KHABAR v1 — khabrein
+# KHABAR v2 — khabrein
 
 RSS 2.0, RSS/RDF aur Atom feeds se headline, link aur published waqt nikalo.
 Yeh feed reader hai, search engine nahin; Talash ko import ya duplicate nahin karta.
@@ -42,3 +42,39 @@ Existing Actions har Python file ko --test ke saath chalata hai; workflow nahin 
 Duplicate check: existing Vazir directories aur recursive repository paths mein
 KHABAR/RSS/Atom/feed naam ka module nahin tha; Talash ka fetch/research interface
 alag hai. Sirf is naye folder mein tabdeeli ki gayi.
+
+## v2: lafz, kai feeds aur top(n)
+
+Purana single-feed read aur CLI, cache-first rawayya, offline aur refresh fallback waise hi hain.
+read ki asal feed tartib nahin badalti. Keywords title par casefold substring OR milan hain;
+string ek lafz/phrase hai, list mein koi bhi lafz mil sakta hai. Khaali list ya khaali lafz sab dete hain.
+Filter hamesha limit se pehle lagta hai; cache mein asal XML hi rehta hai.
+
+Python API:
+
+- `Khabar().read(url, keywords=['science', 'space'], limit=5)`
+- `Khabar().read_many([url1, url2], keywords='science', limit=20)`
+- `Khabar().top(5, [url1, url2], offline=True)`
+- `filter_headlines(rows, keywords)` aur `top(rows, n)` seedhe rows par bhi kaam karte hain.
+
+read_many zyada se zyada 8 workers se feeds saath parhta hai. Har URL ka apna v1 cache hai.
+Duplicate URL ek baar; duplicate headline link se, aur be-link headline title/published se hat-ti hai.
+Pehle feed ki duplicate row rakhi jati hai. Merged nateeja nayi tareekh se purani taraf hota hai.
+RSS RFC dates aur Atom ISO dates UTC mein compare hote hain; timezone na ho to UTC maana jata hai.
+Na-maloom/ghalat tareekh aakhir mein, barabar waqt par input tartib rehti hai.
+Kisi feed ki nakami par bhi doosri khabrein milti hain lekin ok=false hota hai;
+feeds metadata har URL ka ok/source/warning deta hai. Warning mein nakam URL bhi hota hai.
+
+Top ki ginti 0 se 1000; limit 1 se 1000. Kam headlines hon to jitni dastiyab hon utni milti hain.
+Top pehle tamam parsed rows ko sort karta hai, har feed ko pehle 20 par nahin kaat-ta.
+
+CLI:
+
+```sh
+python skills/vazir/khabar/vazir_khabar.py https://example.org/rss https://example.org/atom --keyword science --keyword space --top 5
+python skills/vazir/khabar/vazir_khabar.py https://example.org/rss --keyword news --offline --limit 3
+python skills/vazir/khabar/selftest.py --test
+```
+
+Offline selftests mein filter_case, multi_feed_case, top_case aur legacy_case ke saath v1 RSS/Atom,
+cache restart, fallback, validation aur khaali feed ki jaanch bhi shamil hai.
