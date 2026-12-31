@@ -382,6 +382,44 @@ class KhazanaTests(unittest.TestCase):
         self.assertEqual(restored.read_bytes(), self.b.read_bytes())
 
 
+
+    def test_v5_source_coverage(self):
+        """Source redundancy differs from hash duplicates and never rewrites index."""
+        k.archive([self.a, self.b], self.out, self.index)
+        other = self.root / "copy.zip"
+        k.backup(self.out, other, self.index)
+        before = self.index.read_bytes()
+        self.b.unlink()
+        report = k.source_coverage(self.index)
+        self.assertEqual(report["under_replicated"], 0)
+        self.assertTrue(all(row["copies"] == 2 for row in report["files"]))
+        other.unlink()
+        report = k.source_coverage(self.index)
+        self.assertEqual(report["under_replicated"], 2)
+        self.assertTrue(all(row["shortfall"] == 1 for row in report["files"]))
+        self.assertTrue(all(row["missing_paths"] == [str(other)] for row in report["files"]))
+        self.assertFalse(report["content_verified"])
+        self.assertEqual(before, self.index.read_bytes())
+        self.out.write_bytes(b"not a zip")
+        self.assertTrue(all(row["copies"] == 1 for row in k.source_coverage(self.index)["files"]))
+        self.assertEqual(k.source_coverage(self.index, 1)["under_replicated"], 0)
+
+    def test_v5_coverage_validation_and_cli(self):
+        empty = self.root / "missing-index.json"
+        self.assertEqual(k.source_coverage(empty)["files"], [])
+        self.assertFalse(empty.exists())
+        for value in (True, False, 0, -1, 1.5, "2", None):
+            with self.assertRaises(ValueError):
+                k.source_coverage(empty, value)
+        result = subprocess.run([sys.executable, str(Path(k.__file__)), "--index", str(empty),
+                                 "coverage", "--min-copies", "3"], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["min_copies"], 3)
+        empty.write_text("broken", encoding="utf-8")
+        with self.assertRaises(ValueError):
+            k.source_coverage(empty)
+
+
 def selftest():
     """Tamam arzi imtehan chala kar PASS ka sach ya jhoot de."""
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(KhazanaTests)
