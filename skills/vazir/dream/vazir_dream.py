@@ -1,4 +1,5 @@
-"""DREAM v1: raat ka offline khulasa; sirf apna log likhta hai.
+"""DREAM v2: raat ka offline khulasa; sirf apna log likhta hai.
+
 
 VAZIR_DREAM_MEMORY se Memory JSON snapshot ka rasta dein; default
 ~/.vazir/memory.json hai. _saved ke UTC din se yaadein aur tasks milte hain.
@@ -15,6 +16,8 @@ import re
 import sys
 
 
+
+
 def _day(value):
     """Sakht ISO tareekh ko tasdeeq kare."""
     if not isinstance(value, str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value):
@@ -22,9 +25,13 @@ def _day(value):
     return date.fromisoformat(value).isoformat()
 
 
+
+
 def _today():
     """Memory ki tarah UTC ka aaj de."""
     return datetime.now(timezone.utc).date().isoformat()
+
+
 
 
 def _stamp(value):
@@ -32,6 +39,8 @@ def _stamp(value):
     if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
         raise ValueError("ghalat saved waqt")
     return value
+
+
 
 
 def _records(day):
@@ -68,6 +77,8 @@ def _records(day):
     return sorted(rows, key=lambda row: (-row[3], row[0], row[1]))
 
 
+
+
 def _text(value, limit=160):
     """Matn ko aik chhoti Markdown-safe line banaye."""
     text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, sort_keys=True)
@@ -75,6 +86,8 @@ def _text(value, limit=160):
     text = re.sub(r"[\x00-\x1f\x7f]", "", text)
     text = text.replace("<", "&lt;").replace(">", "&gt;").replace("[", "(").replace("]", ")")
     return text[:limit] + ("..." if len(text) > limit else "")
+
+
 
 
 def _save(section):
@@ -90,19 +103,69 @@ def _save(section):
     return section
 
 
+
+
+def _importance(row):
+    """Zahir priority ko darja de; barabar par purani waqt tarteeb rahe."""
+    value = row[2]
+    if not isinstance(value, dict):
+        return 0
+    priority = value.get("importance", value.get("priority", 0))
+    if type(priority) in (int, float) and math.isfinite(priority):
+        return priority
+    if isinstance(priority, str):
+        return {"critical": 4, "urgent": 4, "high": 3, "medium": 2, "low": 1}.get(priority.casefold(), 0)
+    return 0
+
+
+def _step_summary(value):
+    """Module ke zyada se zyada teen qadam ka chhota khulasa de."""
+    if not isinstance(value, dict) or not isinstance(value.get("steps"), list):
+        return _text(value)
+    steps = value["steps"]
+    parts = []
+    for step in steps[:3]:
+        if isinstance(step, dict):
+            label = step.get("summary", step.get("action", step.get("name", "qadam")))
+            status = step.get("status", "")
+            parts.append(_text(label, 60) + (" (" + _text(status, 20) + ")" if status else ""))
+        else:
+            parts.append(_text(step, 60))
+    module = _text(value.get("module", "module"), 30)
+    tail = f"; mazeed {len(steps) - 3} qadam" if len(steps) > 3 else ""
+    return _text(f"{module}: {len(steps)} qadam; " + "; ".join(parts) + tail)
+
+
+def recall_summary(tareekh):
+    """Agli dafa us din ka aakhri mehfooz khulasa parhe; kuch na likhe."""
+    day = _day(tareekh)
+    path = Path(os.environ.get("VAZIR_DREAM_LOG", str(Path(__file__).with_name("dream_log.md")))).expanduser()
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return ""
+    heading = f"## {day} | Raat ka khulasa"
+    for section in reversed(re.split(r"(?m)(?=^## )", text)):
+        if section.splitlines() and section.splitlines()[0] == heading:
+            return section.rstrip()
+    return ""
+
+
 def summarize_day(tareekh):
     """Us UTC din ki yaadon aur kaamon ka chhota khulasa log mein de."""
     day = _day(tareekh)
-    rows = _records(day)
+    rows = sorted(_records(day), key=lambda row: (-_importance(row), -row[3], row[0], row[1]))
     tasks = sum(row[0] == "tasks" for row in rows)
     lines = [f"## {day} | Raat ka khulasa", f"Yaadein: {len(rows) - tasks}; kaam: {tasks}."]
     for category, key, value, _ in rows[:5]:
-        lines.append(f"- {_text(category, 30)}/{_text(key, 50)}: {_text(value)}")
+        lines.append(f"- {_text(category, 30)}/{_text(key, 50)}: {_step_summary(value)}")
     if not rows:
         lines.append("Is din ki timestamp wali yaad ya kaam nahin mila.")
     elif len(rows) > 5:
         lines.append(f"- Mazeed {len(rows) - 5} records mukhtasar rakhne ke liye nahin dikhaye.")
     return _save("\n".join(lines))
+
+
 
 
 def improve_notes():
@@ -133,6 +196,8 @@ def improve_notes():
     return _save("\n".join([f"## {day} | Kal ke liye sabaq"] + notes))
 
 
+
+
 def main(argv=None):
     """CLI ya alag selftest chalaye; import par kuch na likhe."""
     parser = argparse.ArgumentParser(description=__doc__)
@@ -153,6 +218,8 @@ def main(argv=None):
     if args.improve:
         print(improve_notes())
     return 0
+
+
 
 
 if __name__ == "__main__":
