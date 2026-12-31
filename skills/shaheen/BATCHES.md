@@ -142,3 +142,40 @@ Novelty review: compared Batches 1–7, Open Source Collection, current Shaheen 
 Tests: each new module includes labeled normal, messy and incomplete checks plus invalid-type failure checks. Match Rating also rejects an empty string explicitly. Run python3 skills/shaheen/NAME.py --test. These are deterministic offline tests; skill-selftests.yml on push is the execution evidence (see final commit's Actions run), not an independent validation of older manual prompts.
 
 Limits: English-oriented phonetic heuristics are not identity evidence; strings are Unicode code points, not grapheme clusters. Levenshtein has quadratic time cost, so use short inputs. Case/spacing differences are retained by distance functions; no implicit cleaning. Humanize removes a literal trailing _id and can lose identifier capitalization. Dasherize is not a URL sanitizer. Match Rating requires alphabetic input after removing literal spaces; empty/non-alphabetic input raises ValueError.
+
+## Post-v1.0.0 LANGUAGE / PROFILES companions — 2026-12-31
+
+Scope: only skills/shaheen changed. Existing implementations live under
+skills/vazir/language and skills/vazir/profiles, outside this round's allowed
+write scope. These are opt-in companions, NOT replacement core versions or
+new Vazir routes; LANGUAGE v27 and PROFILES v3 remain unchanged.
+
+Novelty check: inspected repository overview, Shaheen inventory/BATCHES,
+LANGUAGE v27 source and guide, PROFILES v3 source and guide, and CI discovery.
+LANGUAGE already fills templates; the new preflight compares placeholder names
+AND repeated counts across source/localized text without rendering it.
+PROFILES already exports a whole profile; the new share view uses an explicit
+settings-key allowlist and excludes identity, memory, tags and extensions.
+These do not duplicate sentiment, normalization, full export, diff or merge.
+
+- [language_placeholder_audit.py](language_placeholder_audit.py): named-field
+  parity, missing/extra multiplicity, literal escaped braces, Unicode names,
+  case-sensitive matching; malformed or unsupported fields fail closed.
+  CLI: python3 skills/shaheen/language_placeholder_audit.py '{name}: {n}' '{n}: {name}'
+  Exit 0 = parity, 1 = mismatch, 2 = invalid usage/template. Not translation QA.
+- [profiles_share_view.py](profiles_share_view.py): share_view(profile, keys=())
+  accepts a decoded v1 profile export and returns a detached settings-only view
+  plus missing requested keys. Empty allowlist shares nothing. Selected nested
+  values are included IN FULL; inspect them for secrets. Not anonymization,
+  authentication, encryption, or an importable backup. No storage/user changes.
+  CLI: python3 skills/shaheen/profiles_share_view.py --keys language < profile.json
+  Python: share_view(json.loads(profiles.export_json('demo')), ['language'])
+
+Each contains selftest() and supports --test. Tests cover multilingual/empty
+inputs, invalid types/syntax/schema, repeated fields, escaped braces, missing
+keys, finite JSON, excluded fields, and deep-copy independence. All offline,
+stdlib-only, synthetic inputs; no private data or network. Existing CI discovers
+every Python file recursively; no workflow changes required. Completion evidence
+is the exact pushed commit's Actions summary, not this document or an old green
+run. The round gate requires these two new modules and the original LANGUAGE /
+PROFILES selftests to PASS; unrelated failures must be reported separately.
