@@ -72,3 +72,27 @@ V3 selftests mein tags validation/case, keyword/tag search, mukhtalif din
 recurring detection aur byte-barabar purana behavior shamil hain. Tamam
 v1/v2 tests bhi salamat hain. Naye APIs Python se istemal hote hain; purani CLI
 bagair tabdeeli chalti hai.
+
+
+## v4: review calendar (read-only)
+
+API: review_calendar(start, end, tag=None).
+CLI: python skills/vazir/dream/vazir_dream.py --review-start 2024-02-28 --review-end 2024-03-01 --review-tag work
+
+Inclusive ISO UTC dates, kam az kam 1 aur zyada se zyada 366 din. Latest saved
+summary per day reuse hoti hai; tags existing casefold/exact normalization se
+milte hain. Har din ka status saved, missing (koi saved summary nahin), ya
+filtered (summary hai magar required tags nahin) hai. Counts alag hain;
+filtered/missing summary field empty hota hai. Bina tag tamam saved days aate hain.
+Missing log par sab din missing aur koi nayi file nahin banti.
+
+Yeh search ya recurring ka duplicate nahin: bounded calendar mein ghair-hazir
+din bhi explicit hain. Missing summary ka matlab failed task ya no activity
+nahin. Sirf saved, pehle se truncated summaries ka view hai; raw memory,
+tasks ya module logs scan nahin hote. Memory aur dream log kabhi nahin badalte.
+CLI review ko --date/--improve ke saath mix karna error hai; dono range ends
+zaroori hain. Purani saving CLI aur v1-v3 APIs salamat hain.
+
+Naye selftests leap day, inclusive bounds, latest same-day summary, missing vs
+filtered, normalized tags, invalid dates/ranges/tags, no-write aur CLI jaanchte hain.
+Dono Python entry points --test se tamam purane aur naye tests chalate hain.
