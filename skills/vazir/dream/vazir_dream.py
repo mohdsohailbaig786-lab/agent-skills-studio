@@ -1,4 +1,4 @@
-"""DREAM v5: raat ka offline khulasa; sirf apna log likhta hai.
+"""DREAM v6: raat ka offline khulasa; sirf apna log likhta hai.
 
 
 VAZIR_DREAM_MEMORY se Memory JSON snapshot ka rasta dein; default
@@ -336,6 +336,79 @@ def improve_notes():
 
 
 
+def review_weekdays(start, end, tag=None):
+    """Seven ISO-weekday coverage buckets over the existing bounded calendar.
+
+    Read-only saved-summary coverage, not productivity or task completion.
+    Filtered dates are counted separately and excluded from coverage denominator.
+    CLI: --review-start DATE --review-end DATE --review-weekdays [--review-tag TAG].
+    """
+    calendar = review_calendar(start, end, tag)
+    names = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+    rows = [{"weekday": i + 1, "name": name, "total_days": 0,
+             "saved_days": 0, "missing_days": 0, "filtered_days": 0}
+            for i, name in enumerate(names)]
+    for day in calendar["days"]:
+        row = rows[date.fromisoformat(day["date"]).weekday()]
+        row["total_days"] += 1
+        row[day["status"] + "_days"] += 1
+    for row in rows:
+        eligible = row["saved_days"] + row["missing_days"]
+        row["eligible_days"] = eligible
+        row["coverage"] = row["saved_days"] / eligible if eligible else None
+    return {"start": start, "end": end, "tags": calendar["tags"], "weekdays": rows,
+            "saved_days": calendar["saved_days"], "missing_days": calendar["missing_days"],
+            "filtered_days": calendar["filtered_days"], "read_only": True}
+
+
+def _weekdays_selftest():
+    """Test real log parsing, latest tags, leap day, CLI and no log writes."""
+    import tempfile
+    import unittest
+    from unittest.mock import patch
+    import subprocess
+
+    class WeekdayTests(unittest.TestCase):
+        def test_weekdays(self):
+            with tempfile.TemporaryDirectory() as tmp:
+                log = Path(tmp) / "dream.md"
+                with patch.dict(os.environ, {"VAZIR_DREAM_LOG": str(log)}):
+                    empty = review_weekdays("2024-02-28", "2024-03-01")
+                    self.assertEqual(empty["missing_days"], 3)
+                    self.assertEqual(len(empty["weekdays"]), 7)
+                    self.assertIsNone(empty["weekdays"][0]["coverage"])
+                    self.assertEqual(empty["weekdays"][3]["missing_days"], 1)
+                    self.assertFalse(log.exists())
+                    log.write_text('## 2024-02-29 | Raat ka khulasa\n\nTags: ["old"]\nold\n\n'
+                                   '## 2024-02-29 | Raat ka khulasa\n\nTags: ["work"]\nnew\n')
+                    before = log.read_bytes()
+                    result = review_weekdays("2024-02-28", "2024-03-01", "work")
+                    self.assertEqual(result["saved_days"], 1)
+                    self.assertEqual(result["weekdays"][3]["coverage"], 1.0)
+                    excluded = review_weekdays("2024-02-28", "2024-03-01", "old")
+                    self.assertEqual(excluded["filtered_days"], 1)
+                    self.assertIsNone(excluded["weekdays"][3]["coverage"])
+                    self.assertEqual(excluded["missing_days"], 2)
+                    full = review_weekdays("2024-01-01", "2024-12-31")
+                    self.assertEqual(sum(r["total_days"] for r in full["weekdays"]), 366)
+                    for start, end in (("bad", "2024-03-01"), ("2024-03-02", "2024-03-01"),
+                                       ("2024-01-01", "2025-01-01")):
+                        with self.assertRaises(ValueError):
+                            review_weekdays(start, end)
+                    cli = subprocess.run([sys.executable, __file__, "--review-start", "2024-02-28",
+                                          "--review-end", "2024-03-01", "--review-weekdays"],
+                                         capture_output=True, text=True)
+                    self.assertEqual(cli.returncode, 0, cli.stderr)
+                    self.assertEqual(json.loads(cli.stdout)["saved_days"], 1)
+                    invalid = subprocess.run([sys.executable, __file__, "--review-weekdays"],
+                                             capture_output=True, text=True)
+                    self.assertNotEqual(invalid.returncode, 0)
+                    self.assertEqual(log.read_bytes(), before)
+
+    return unittest.TextTestRunner(verbosity=2).run(
+        unittest.defaultTestLoader.loadTestsFromTestCase(WeekdayTests)).wasSuccessful()
+
+
 def main(argv=None):
     """CLI ya alag selftest chalaye; import par kuch na likhe."""
     parser = argparse.ArgumentParser(description=__doc__)
@@ -346,18 +419,21 @@ def main(argv=None):
     parser.add_argument("--review-end")
     parser.add_argument("--review-tag")
     parser.add_argument("--review-gaps", action="store_true")
+    parser.add_argument("--review-weekdays", action="store_true")
     args = parser.parse_args(argv)
     if args.test:
         import importlib.util
         spec = importlib.util.spec_from_file_location("dream_selftest", Path(__file__).with_name("selftest.py"))
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
-        return 0 if module.selftest() else 1
-    if args.review_start or args.review_end or args.review_tag is not None or args.review_gaps:
+        return 0 if module.selftest() and _weekdays_selftest() else 1
+    if args.review_start or args.review_end or args.review_tag is not None or args.review_gaps or args.review_weekdays:
         if not args.review_start or not args.review_end or args.date or args.improve:
             parser.error("review requires start/end and cannot save date/improve")
+        if args.review_gaps and args.review_weekdays:
+            parser.error("choose gaps or weekdays, not both")
         try:
-            reader = review_gaps if args.review_gaps else review_calendar
+            reader = review_weekdays if args.review_weekdays else (review_gaps if args.review_gaps else review_calendar)
             print(json.dumps(reader(args.review_start, args.review_end, args.review_tag), ensure_ascii=False))
         except (ValueError, OSError) as exc:
             print("DREAM: " + str(exc), file=sys.stderr)
