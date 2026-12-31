@@ -96,3 +96,30 @@ zaroori hain. Purani saving CLI aur v1-v3 APIs salamat hain.
 Naye selftests leap day, inclusive bounds, latest same-day summary, missing vs
 filtered, normalized tags, invalid dates/ranges/tags, no-write aur CLI jaanchte hain.
 Dono Python entry points --test se tamam purane aur naye tests chalate hain.
+
+## v5: unsaved-date gap review (read-only)
+
+`review_gaps(start, end, tag=None)` reports contiguous UTC date ranges with no
+saved summary. It reuses `review_calendar` (inclusive 1..366-day range, latest
+summary per day, normalized tags) and the existing Kohinoor `sequence_gaps`
+helper; no second date-gap algorithm was added.
+
+```sh
+python skills/vazir/dream/vazir_dream.py --review-start 2024-02-27 --review-end 2024-03-03 --review-tag work --review-gaps
+```
+
+JSON contains chronological `gaps` with inclusive `start`, `end` and `days`,
+`longest_gap` (zero if none), plus `saved_days`, `filtered_days`, `missing_days`
+and normalized `tags`. A saved but tag-filtered day breaks a missing range;
+it is not mislabeled as unsaved. Missing summaries do not establish inactivity,
+failed tasks or incomplete work. Source data is the saved summary log only.
+
+The CLI requires both range ends and rejects mixing review with saving
+`--date`/`--improve`. Missing logs yield a full-range gap but are not created.
+No log/memory writes, network calls or task execution occur. This API depends
+on the repository helper at `skills/kohinoor/sequence_gaps.py`; keep that helper
+when copying DREAM. Existing APIs and ordinary calendar output stay unchanged.
+
+Both `--test` entry points cover leap days, boundary and multi-day gaps,
+filtered-day separation, all-saved and absent logs, 366-day bound, invalid
+ranges, CLI JSON and no-write behavior.
