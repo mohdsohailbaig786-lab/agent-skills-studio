@@ -515,6 +515,98 @@ def _pairs_selftest():
         unittest.defaultTestLoader.loadTestsFromTestCase(PairTests)).wasSuccessful()
 
 
+
+def review_compare(start, end, tag=None):
+    """Compare a bounded calendar with its immediately preceding equal window.
+
+    CLI: --review-start DATE --review-end DATE --review-compare [--review-tag TAG].
+    Saved/missing/filtered deltas describe log coverage, never productivity.
+    No summary text, writes or task execution. Both windows use review_calendar.
+    """
+    from datetime import timedelta
+    current = review_calendar(start, end, tag)
+    first = date.fromisoformat(current["start"])
+    length = len(current["days"])
+    try:
+        previous_start = (first - timedelta(days=length)).isoformat()
+        previous_end = (first - timedelta(days=1)).isoformat()
+    except OverflowError as exc:
+        raise ValueError("previous window is before year 1") from exc
+    previous = review_calendar(previous_start, previous_end, tag)
+    def counts(calendar):
+        return {key: calendar[key] for key in
+                ("start", "end", "saved_days", "missing_days", "filtered_days")}
+    return {"days_per_window": length, "tags": current["tags"],
+            "current": counts(current), "previous": counts(previous),
+            "delta": {key: current[key] - previous[key] for key in
+                      ("saved_days", "missing_days", "filtered_days")},
+            "read_only": True, "measure": "saved-summary-coverage-only"}
+
+
+def _compare_selftest():
+    """Leap boundaries, normalized filtering, latest entries, CLI and no writes."""
+    import tempfile
+    import unittest
+    import subprocess
+    from unittest.mock import patch
+
+    class CompareTests(unittest.TestCase):
+        def test_windows_and_cli(self):
+            with tempfile.TemporaryDirectory() as tmp:
+                log, memory = Path(tmp) / "dream.md", Path(tmp) / "memory.json"
+                def section(day, tags):
+                    return (f"## {day} | Raat ka khulasa\nYaadein: 0; kaam: 0.\n"
+                            + "Tags: " + json.dumps(tags) + "\nprivate text\n\n")
+                log.write_text(section("2024-02-26", ["work"])
+                               + section("2024-02-28", ["old"])
+                               + section("2024-02-28", ["WORK"])
+                               + section("2024-02-29", ["other"]))
+                before = log.read_bytes()
+                with patch.dict(os.environ, {"VAZIR_DREAM_LOG": str(log),
+                                             "VAZIR_DREAM_MEMORY": str(memory)}):
+                    result = review_compare("2024-02-28", "2024-03-01", " Work ")
+                    self.assertEqual(result["previous"]["start"], "2024-02-25")
+                    self.assertEqual(result["previous"]["end"], "2024-02-27")
+                    self.assertEqual(result["days_per_window"], 3)
+                    self.assertEqual(result["tags"], ["work"])
+                    self.assertEqual(result["delta"], {"saved_days": 0,
+                        "missing_days": -1, "filtered_days": 1})
+                    self.assertNotIn("private text", json.dumps(result))
+                    self.assertEqual(review_compare("2024-02-28", "2024-03-01")["delta"]["saved_days"], 1)
+                    cli = subprocess.run([sys.executable, __file__, "--review-start", "2024-02-28",
+                        "--review-end", "2024-03-01", "--review-compare", "--review-tag", "work"],
+                        capture_output=True, text=True)
+                    self.assertEqual(cli.returncode, 0, cli.stderr)
+                    self.assertEqual(json.loads(cli.stdout), result)
+                self.assertEqual(log.read_bytes(), before)
+                self.assertFalse(memory.exists())
+
+        def test_empty_bounds_and_conflicts(self):
+            with tempfile.TemporaryDirectory() as tmp:
+                log = Path(tmp) / "absent.md"
+                with patch.dict(os.environ, {"VAZIR_DREAM_LOG": str(log)}):
+                    result = review_compare("2024-01-01", "2024-12-31")
+                    self.assertEqual(result["days_per_window"], 366)
+                    self.assertEqual(result["delta"], dict(saved_days=0, missing_days=0, filtered_days=0))
+                    one = review_compare("2024-01-01", "2024-01-01")
+                    self.assertEqual(one["previous"]["end"], "2023-12-31")
+                    for start, end in (("bad", "2024-01-01"), ("2024-01-02", "2024-01-01"),
+                                       ("2024-01-01", "2025-01-01"), ("0001-01-01", "0001-01-01")):
+                        with self.assertRaises(ValueError):
+                            review_compare(start, end)
+                    cmd = [sys.executable, __file__, "--review-compare"]
+                    for flags in ([], ["--review-start", "2024-01-01"],
+                                  ["--review-start", "2024-01-01", "--review-end", "2024-01-01", "--review-gaps"],
+                                  ["--review-start", "2024-01-01", "--review-end", "2024-01-01", "--review-weekdays"],
+                                  ["--review-start", "2024-01-01", "--review-end", "2024-01-01", "--review-tag-pairs"],
+                                  ["--review-start", "2024-01-01", "--review-end", "2024-01-01", "--date", "2024-01-01"]):
+                        cli = subprocess.run(cmd + flags, capture_output=True, text=True)
+                        self.assertNotEqual(cli.returncode, 0)
+                    self.assertFalse(log.exists())
+
+    return unittest.TextTestRunner(verbosity=2).run(
+        unittest.defaultTestLoader.loadTestsFromTestCase(CompareTests)).wasSuccessful()
+
 def main(argv=None):
     """CLI ya alag selftest chalaye; import par kuch na likhe."""
     parser = argparse.ArgumentParser(description=__doc__)
@@ -526,6 +618,7 @@ def main(argv=None):
     parser.add_argument("--review-tag")
     parser.add_argument("--review-gaps", action="store_true")
     parser.add_argument("--review-weekdays", action="store_true")
+    parser.add_argument("--review-compare", action="store_true")
     parser.add_argument("--review-tag-pairs", action="store_true")
     parser.add_argument("--pair-min-days", type=int)
     args = parser.parse_args(argv)
@@ -534,13 +627,13 @@ def main(argv=None):
         spec = importlib.util.spec_from_file_location("dream_selftest", Path(__file__).with_name("selftest.py"))
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
-        return 0 if module.selftest() and _weekdays_selftest() and _pairs_selftest() else 1
+        return 0 if module.selftest() and _weekdays_selftest() and _pairs_selftest() and _compare_selftest() else 1
     if args.pair_min_days is not None and not args.review_tag_pairs:
         parser.error("pair-min-days requires review-tag-pairs")
-    if args.review_start or args.review_end or args.review_tag is not None or args.review_gaps or args.review_weekdays or args.review_tag_pairs:
+    if args.review_start or args.review_end or args.review_tag is not None or args.review_gaps or args.review_weekdays or args.review_tag_pairs or args.review_compare:
         if not args.review_start or not args.review_end or args.date or args.improve:
             parser.error("review requires start/end and cannot save date/improve")
-        if sum((args.review_gaps, args.review_weekdays, args.review_tag_pairs)) > 1:
+        if sum((args.review_gaps, args.review_weekdays, args.review_tag_pairs, args.review_compare)) > 1:
             parser.error("choose one review report")
         if args.review_tag_pairs and args.review_tag is not None:
             parser.error("tag pairs cannot use review-tag")
@@ -550,7 +643,7 @@ def main(argv=None):
                                           1 if args.pair_min_days is None else args.pair_min_days)
                 print(json.dumps(result, ensure_ascii=False))
                 return 0
-            reader = review_weekdays if args.review_weekdays else (review_gaps if args.review_gaps else review_calendar)
+            reader = review_compare if args.review_compare else (review_weekdays if args.review_weekdays else (review_gaps if args.review_gaps else review_calendar))
             print(json.dumps(reader(args.review_start, args.review_end, args.review_tag), ensure_ascii=False))
         except (ValueError, OSError) as exc:
             print("DREAM: " + str(exc), file=sys.stderr)
