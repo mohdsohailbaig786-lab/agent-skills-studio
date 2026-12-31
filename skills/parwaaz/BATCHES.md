@@ -176,3 +176,26 @@ https://github.com/mohdsohailbaig786-lab/agent-skills-studio/actions/runs/529752
 Pehle SPEED push ke run #780 mein SPEED PASS tha lekin DREAM ke do tests FAIL
 the; un files ko nahin chheda. Baad ke combined #783 mein workflow Success hai.
 Yeh gate evidence code push ka hai; is documentation commit ka run alag hoga.
+
+
+## Next-level round — dependency impact, move-tree audit, repeated runs (2026-12-31)
+
+Scope: only the three authorized module source files and this append-only Parwaaz log. TEAM.md, workflows, router and other members' files unchanged. Existing module APIs, selftests, READMEs and skills/INDEX.md were reviewed before choosing these additions: prior CPM scheduling, material reports, legal-move/SAN and single-run comparison remain intact. The reviewed inventory had no matching module-level downstream-impact, bounded perft or failure-aware repeated-run API.
+
+- **PLANNER**: `dependency_impact(plan_steps(...), task_ids)` reports selected roots, downstream IDs with shortest edge distances, and affected estimated work. Root tasks are excluded from affected totals; independent tasks and other ancestors stay out. Done tasks remain included deliberately for retest scope. It does not reopen tasks, execute work or predict delay. Unknown/duplicate IDs and invalid plans fail with ValueError; empty selection is valid.
+- **SHATRANJ**: `Chess().perft(depth=1)` returns exact-depth legal path counts and a deterministic sorted root-move divide for depths 0..2. Initial counts are 1, 20 and 400. Promotions, castling and en passant use existing legality rules. Depth zero counts the empty path even at mate; positive-depth terminal nodes count zero. This bounded diagnostic is not an engine score or draw adjudicator.
+- **SPEED**: `aggregate_runs([benchmark_rows, ...])` returns per-module PASS sample count, median/min/max PASS seconds, observed status counts and missing-run count. Failed/time-out/error samples never become fast measurements. No PASS samples yields None timings. Empty inputs are valid, duplicate rows and bad times/statuses rejected. Descriptive only: comparable machines are required; it does not execute benchmarks or claim statistical significance.
+
+All APIs are stdlib-only, offline, read-only reports and leave input state intact. Each addition has normal, edge, invalid-input and immutability regression checks wired into its existing main-module selftest:
+
+```sh
+python3 skills/vazir/planner/vazir_planner.py --test
+python3 skills/vazir/shatranj/vazir_shatranj.py --test
+python3 skills/vazir/speed/vazir_speed.py --test
+```
+
+Code commits: SPEED dc93d0855b7340e9a89305b9a1cee8a21c6c793c; PLANNER 669f21894213467e69f6e06b85531cf3cd05c9c6; SHATRANJ e7dc4d3272d5425d56c27cf45411140310a7998a.
+
+Verified code gate: Skill selftests **#807**, commit **e7dc4d3**, **Success**. Its summary explicitly lists the three main modules and the separate SHATRANJ and SPEED selftest files **PASS**; no failed Python skill rows were observed.
+https://github.com/mohdsohailbaig786-lab/agent-skills-studio/actions/runs/52983907444
+This note records the code-push gate; its own documentation-only workflow will be checked separately before handoff. The repository files were read back and matched the intended complete source (apart from final newline).
