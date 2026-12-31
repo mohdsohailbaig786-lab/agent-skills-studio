@@ -1,4 +1,4 @@
-"""KHAZANA v5: files ke ZIP aur un ka mustaqil JSON index sambhale.
+"""KHAZANA v6: files ke ZIP aur un ka mustaqil JSON index sambhale.
 
 Misal: python vazir_khazana.py --index /tmp/index.json archive /tmp/a.zip a.txt
 List: python vazir_khazana.py --index /tmp/index.json list
@@ -341,6 +341,32 @@ def source_coverage(index_path="khazana_index.json", min_copies=2):
             "content_verified": False}
 
 
+def removal_impact(archive_path, index_path="khazana_index.json", min_copies=2):
+    """Simulate losing one indexed path; never delete or verify any bytes.
+
+    Exact source identity and distinct path counts follow source_coverage.
+    A missing target already contributes zero copies. Not deletion permission.
+    """
+    target = str(_path(archive_path))
+    coverage = source_coverage(index_path, min_copies)
+    affected = []
+    for item in coverage["files"]:
+        if target not in item["available_paths"] + item["missing_paths"]:
+            continue
+        remaining = [path for path in item["available_paths"] if path != target]
+        before, after = item["copies"], len(remaining)
+        affected.append({"source": item["source"], "copies_before": before,
+                         "copies_after": after, "remaining_paths": remaining,
+                         "shortfall_before": item["shortfall"],
+                         "shortfall_after": max(0, min_copies - after),
+                         "newly_uncovered": before > 0 and after == 0})
+    if not affected:
+        raise ValueError("archive is not indexed")
+    return {"archive": target, "min_copies": min_copies, "files": affected,
+            "newly_uncovered": sum(item["newly_uncovered"] for item in affected),
+            "content_verified": False, "simulation_only": True}
+
+
 def selftest():
     """Alag selftest file ke offline imtehan chala kar natija de."""
     spec = importlib.util.spec_from_file_location(
@@ -379,6 +405,9 @@ def main(argv=None):
     commands.add_parser("stats")
     coverage = commands.add_parser("coverage")
     coverage.add_argument("--min-copies", type=int, default=2)
+    impact = commands.add_parser("impact")
+    impact.add_argument("archive")
+    impact.add_argument("--min-copies", type=int, default=2)
     args = parser.parse_args(argv)
     if args.test:
         return 0 if selftest() else 1
@@ -389,6 +418,8 @@ def main(argv=None):
             result = backup(args.archive, args.destination, args.index)
         elif args.command in ("rebuild", "index-rebuild"):
             result = rebuild(args.index)
+        elif args.command == "impact":
+            result = removal_impact(args.archive, args.index, args.min_copies)
         elif args.command == "coverage":
             result = source_coverage(args.index, args.min_copies)
         elif args.command == "stats":
