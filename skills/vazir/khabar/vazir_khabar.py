@@ -1,4 +1,7 @@
-"""KHABAR v1: RSS aur Atom ki khabrein, talash nahin; sirf stdlib."""
+"""KHABAR v2: RSS aur Atom ki khabrein, talash nahin; sirf stdlib."""
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 import argparse
 import hashlib
 import json
@@ -47,6 +50,46 @@ def parse_feed(data):
     return rows
 
 
+def _count(n, minimum=1):
+    """Ginti ki hadd aur qisam jaancho."""
+    if isinstance(n, bool) or not isinstance(n, int) or not minimum <= n <= 1000:
+        raise ValueError('ginti %s se 1000 tak ho' % minimum)
+
+
+def filter_headlines(rows, keywords=None):
+    """Unwan mein kisi bhi lafz ka be-laag casefold milan karo."""
+    if keywords is None:
+        return list(rows)
+    if isinstance(keywords, str):
+        keywords = [keywords]
+    words = list(keywords)
+    if any(not isinstance(word, str) for word in words):
+        raise ValueError('keywords sirf matn hon')
+    words = [word.strip().casefold() for word in words if word.strip()]
+    return [row for row in rows if not words or any(word in row['title'].casefold() for word in words)]
+
+
+def _published(row):
+    """RSS aur ISO waqt ko UTC mein lao; na-maloom waqt aakhir mein rakho."""
+    raw = row.get('published', '')
+    try:
+        try:
+            value = parsedate_to_datetime(raw)
+        except (ValueError, TypeError, IndexError):
+            value = datetime.fromisoformat(raw.replace('Z', '+00:00'))
+        if value.tzinfo is None:
+            value = value.replace(tzinfo=timezone.utc)
+        return value.astimezone(timezone.utc)
+    except (ValueError, TypeError, OverflowError, AttributeError):
+        return datetime.min.replace(tzinfo=timezone.utc)
+
+
+def top(rows, n):
+    """Sirf n sab se nayi surkhiyan do; barabar waqt ki tartib na badlo."""
+    _count(n, 0)
+    return sorted(rows, key=_published, reverse=True)[:n]
+
+
 class Khabar:
     """Disk cache ko pehle padho; taza feed sirf wazeh refresh par lao."""
     def __init__(self, cache_dir=None, timeout=10):
@@ -56,13 +99,52 @@ class Khabar:
         self.cache_dir = Path(cache_dir) if cache_dir is not None else Path.home() / '.cache' / 'vazir' / 'khabar'
         self.timeout = timeout
 
-    def read(self, url, refresh=False, offline=False, limit=20):
+    def read(self, url, refresh=False, offline=False, limit=20, keywords=None):
+        """Purana nateeja rakho; diye gaye lafzon ka chhan-na limit se pehle karo."""
+        _count(limit)
+        words = [keywords] if isinstance(keywords, str) else (list(keywords) if keywords is not None else None)
+        filter_headlines([], words)
+        value = self._read(url, refresh, offline)
+        value['headlines'] = filter_headlines(value['headlines'], words)[:limit]
+        return value
+
+    def read_many(self, urls, refresh=False, offline=False, limit=20, keywords=None):
+        """Kai feeds saath parho, duplicate hatao aur nayi surkhiyan pehle do."""
+        _count(limit)
+        if isinstance(urls, str):
+            urls = [urls]
+        urls = list(dict.fromkeys(urls))
+        if not urls:
+            raise ValueError('kam az kam ek feed URL darkar hai')
+        words = [keywords] if isinstance(keywords, str) else (list(keywords) if keywords is not None else None)
+        filter_headlines([], words)
+        with ThreadPoolExecutor(max_workers=min(8, len(urls))) as pool:
+            feeds = list(pool.map(lambda url: self._read(url, refresh, offline), urls))
+        rows, seen = [], set()
+        for feed in feeds:
+            for row in feed['headlines']:
+                key = row['link'] or (row['title'], row['published'])
+                if key not in seen:
+                    seen.add(key)
+                    rows.append(row)
+        issues = [feed['url'] + ': ' + feed['warning'] for feed in feeds if feed['warning']]
+        return {'ok': all(feed['ok'] for feed in feeds), 'urls': urls,
+                'headlines': top(filter_headlines(rows, words), limit),
+                'source': 'merged', 'warning': '; '.join(issues) or None,
+                'feeds': [{key: feed[key] for key in ('ok', 'url', 'source', 'warning')} for feed in feeds]}
+
+    def top(self, n, urls, refresh=False, offline=False, keywords=None):
+        """Feeds mein se n sab se nayi khabrein do; purana read na badlo."""
+        _count(n, 0)
+        value = self.read_many(urls, refresh, offline, max(n, 1), keywords)
+        value['headlines'] = value['headlines'][:n]
+        return value
+
+    def _read(self, url, refresh=False, offline=False):
         """Surkhiyan do; network nakam ho to purana cache aur warning do."""
         parts = parse.urlsplit(url)
         if parts.scheme not in ('http', 'https') or not parts.hostname or parts.username or parts.password:
             raise ValueError('sirf HTTP(S) feed URL baghair credentials do')
-        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 1000:
-            raise ValueError('limit 1 se 1000 tak ho')
         path = self.cache_dir / (hashlib.sha256(url.encode()).hexdigest() + '.xml')
         cached = None
         warning = None
@@ -73,7 +155,7 @@ class Khabar:
         except (OSError, ValueError, ET.ParseError) as exc:
             warning = 'cache: ' + str(exc)
         def result(rows, source, ok=True, issue=None):
-            return {'ok': ok, 'url': url, 'headlines': rows[:limit], 'source': source, 'warning': issue}
+            return {'ok': ok, 'url': url, 'headlines': rows, 'source': source, 'warning': issue}
         if cached is not None and (offline or not refresh):
             return result(cached, 'cache')
         if offline:
@@ -104,7 +186,9 @@ class Khabar:
 def main(argv=None):
     """Command line se khabrein lao ya offline selftests chalao."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('url', nargs='?')
+    parser.add_argument('url', nargs='*')
+    parser.add_argument('--keyword', action='append', dest='keywords')
+    parser.add_argument('--top', type=int, dest='top_n')
     parser.add_argument('--cache-dir')
     parser.add_argument('--refresh', action='store_true')
     parser.add_argument('--offline', action='store_true')
@@ -117,7 +201,13 @@ def main(argv=None):
     if not args.url:
         parser.error('feed URL darkar hai')
     try:
-        value = Khabar(args.cache_dir).read(args.url, args.refresh, args.offline, args.limit)
+        reader = Khabar(args.cache_dir)
+        if args.top_n is not None:
+            value = reader.top(args.top_n, args.url, args.refresh, args.offline, args.keywords)
+        elif len(args.url) == 1:
+            value = reader.read(args.url[0], args.refresh, args.offline, args.limit, args.keywords)
+        else:
+            value = reader.read_many(args.url, args.refresh, args.offline, args.limit, args.keywords)
     except ValueError as exc:
         parser.error(str(exc))
     print(json.dumps(value, ensure_ascii=False))
