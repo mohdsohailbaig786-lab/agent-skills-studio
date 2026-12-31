@@ -50,7 +50,7 @@ def _save(path, data):
 def _facts(text):
     """Wazeh labels aur adadi tareekhon se facts nikalo, andaza nahin."""
     label = r'(?:naam|name|jagah|place|city|shehar|location)'
-    pattern = re.compile(r'\b(?P<label>' + label + r')\s*(?:(?:is|hai)\s+|[:=]\s*)(?P<value>[^\n,;.!?]+)', re.I)
+    pattern = re.compile(r'\b(?P<label>' + label + r')\s*(?:(?:is|hai)\s+|[:=]\s*)(?P<value>[^\n,;.!?]+?)(?=\s+(?:aur|and)\s+' + label + r'\b|[\n,;.!?]|$)', re.I)
     for match in pattern.finditer(text):
         value = re.split(r'\s+(?:aur|and)\s+(?=' + label + r'\b)', match['value'], flags=re.I)[0].strip()
         value = re.sub(r'\s+(?:hai|hain)$', '', value, flags=re.I).strip()
