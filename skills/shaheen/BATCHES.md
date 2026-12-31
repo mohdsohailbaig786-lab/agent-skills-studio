@@ -342,3 +342,64 @@ Existing recursive Skill selftests discovery runs both additions. Completion
 requires both additions plus core LANGUAGE/PROFILES PASS on this round's final
 pushed commit in Actions. Unrelated failures are reported separately; this
 entry is not a claim of an unobserved green run. Exact commit/run: final report.
+
+
+## Next-level round — rich-text parity and setting implications (2026-12-31)
+
+Scope: two original opt-in companions in skills/shaheen. Core LANGUAGE v27 /
+PROFILES v3, public routing, TEAM.md, workflows and other members stay unchanged.
+
+Novelty review: checked the recursive repository inventory, current LANGUAGE
+functions, PROFILES source, Shaheen README and earlier batches/companions.
+Read placeholder parity, settings contracts, fallback and three-way merge;
+also checked Toofan HTML form/heading/lang/metadata utilities and Kohinoor's
+field_rename before choosing features. Existing HTML tools inventory one input;
+they do not compare localization markup structure and invariant attributes.
+Existing contracts validate each path's type, not implications between values.
+No existing placeholder/numeric/mnemonic/bidi checker or profile diff/merge,
+fallback/share/type contract is reimplemented by these additions.
+
+- [language_markup_parity.py](language_markup_parity.py): audit(source, localized)
+  compares ordered rich-text element skeletons, attribute presence and invariant
+  values. Translated text/tails and title/alt/aria-label values may change;
+  invariant href/id/etc may not. Findings carry child-index paths and kinds,
+  not input text or attribute values. Strict XML-style fragment subset, not
+  tolerant HTML: fixed tag allowlist, close every tag, escape ampersands,
+  use <br/>. Declarations/comments/processing instructions rejected; bounded
+  size/depth. Not a sanitizer, renderer, URL-safety or translation-quality
+  checker. Equal-shaped sibling text relocation is outside its scope.
+- [profiles_implications.py](profiles_implications.py): audit(profile, rules)
+  evaluates explicit cross-setting WHEN-equals => REQUIRE-equals rules in a v1
+  export, with literal path arrays and recursive type-sensitive JSON equality.
+  Missing/blocked triggers are undetermined (not a silent PASS); nonmatching
+  present triggers are inactive. Active missing/blocked/nonmatching requirements
+  violate. Null/false/zero/empty remain present; bool/int and int/float differ.
+  Reports only rule indices, statuses and resolution states, never names,
+  paths, values, memory or tags. No mutation, writes, repair, profile switching
+  or rule inference. Finite acyclic JSON and rule/path/depth bounds validated.
+  Business rules are caller-supplied; no-rules is vacuously ok, not security QA.
+
+Both expose selftest() and --test; offline standard library only, synthetic
+fixtures. LANGUAGE tests cover multilingual text, ordered nesting/siblings,
+attributes, entity decoding, value-free diagnostics, malformed/unsupported
+markup and size/depth bounds. PROFILES tests cover the implication truth table,
+missing/blocked paths, literal Unicode/slash/dot/empty keys, strict nested types,
+nonmutation, diagnostic privacy, cycles/nonfinite/invalid JSON and limits.
+
+    python3 skills/shaheen/language_markup_parity.py --test
+    python3 skills/shaheen/profiles_implications.py --test
+    python3 skills/vazir/language/vazir_language.py --test
+    python3 skills/vazir/profiles/vazir_profiles.py --test
+
+CLI: one JSON request on stdin; stdout is JSON. Both exit 0 on passing audit,
+1 on findings/violated/undetermined rules, 2 on invalid requests. Examples:
+
+    printf '%s' '{"source":"<b>Hello</b>","localized":"<b>سلام</b>"}' | python3 skills/shaheen/language_markup_parity.py
+    printf '%s' '{"profile":{"version":1,"name":"demo","memory":{},"settings":{"mode":"voice","voice":{"enabled":true}}},"rules":[{"when":{"path":["mode"],"equals":"voice"},"require":{"path":["voice","enabled"],"equals":true}}]}' | python3 skills/shaheen/profiles_implications.py
+
+The existing recursive Skill selftests workflow discovers both additions.
+Completion requires both additions AND original LANGUAGE / PROFILES selftests
+PASS in Actions on the final pushed commit. Unrelated failures are reported
+separately, not hidden or used to change another member's module. This entry
+specifies the gate, not an unobserved run; exact commit and observed Actions
+results belong in the final round report.
