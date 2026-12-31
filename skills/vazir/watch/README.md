@@ -92,3 +92,19 @@ python skills/vazir/watch/vazir_watch.py --state /tmp/watch.json export --type a
 v3 selftests type/glob intersection, inclusive time bounds, timezone offsets,
 legacy history, CSV quoting/Unicode/newlines, CLI aur wrappers cover karte hain.
 Tamam 11 v2 regression tests bhi barqarar hain.
+
+## Release ki tayyari: WATCH v3
+
+WATCH v3 mein waqt ke saath history, event/type aur glob ki mushtarka chhanai, aur har file-event ki CSV row hai. KHABAR v2 feed headlines parhta hai aur TALASH search v3 web talash karta hai; WATCH sirf local files ki polling karta hai.
+
+Repo root se yeh tartib chalao; `/path/to/folder` ko apne folder se badlo aur pehle check se pehle us mein file tabdeel karo:
+
+```sh
+python3 skills/vazir/watch/vazir_watch.py --state /tmp/watch-release.json watch /path/to/folder --pattern "*.py"
+python3 skills/vazir/watch/vazir_watch.py --state /tmp/watch-release.json check
+python3 skills/vazir/watch/vazir_watch.py --state /tmp/watch-release.json history --type change --pattern "*.py" --limit 5
+python3 skills/vazir/watch/vazir_watch.py --state /tmp/watch-release.json export --type change > events.csv
+python3 skills/vazir/watch/selftest.py --test
+```
+
+History aur export naya scan nahin karte: pehle `check` zaroori hai. `--limit` changed-root records gin-ta hai; CSV file rows ki ginti us se zyada ho sakti hai. JSON state aur CSV exports Git mein na dalo. Push ke baad **Skill selftests** ka poora suite PASS hona release ka gate hai; sirf WATCH ka test kaafi nahin.
