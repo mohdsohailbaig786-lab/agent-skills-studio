@@ -338,6 +338,30 @@ class Chess:
                                 moves.append(s+' '+d+(' '+promo if promo else ''))
         return moves
 
+    def perft(self, depth=1):
+        """Count legal move paths at exactly depth 0, 1 or 2 (bounded audit).
+
+        Return depth, nodes and a sorted root-move divide. Depth zero is one
+        empty path, including terminal positions; at positive depths terminal
+        positions yield zero. Counts include all four promotions and special
+        moves through existing legality rules. No repetition/draw adjudication,
+        scoring or search heuristic. Board, clocks and histories stay intact.
+        The shallow bound keeps this stdlib move-generator diagnostic modest.
+        """
+        if type(depth) is not int or not 0 <= depth <= 2:
+            raise ValueError('depth must be an integer from 0 to 2')
+        if depth == 0:
+            return {'depth': 0, 'nodes': 1, 'divide': {}}
+        divide = {}
+        for text in sorted(self.legal_moves()):
+            if depth == 1:
+                divide[text] = 1
+            else:
+                trial = copy.deepcopy(self)
+                trial.move(text)
+                divide[text] = len(trial.legal_moves())
+        return {'depth': depth, 'nodes': sum(divide.values()), 'divide': divide}
+
     def san(self, text):
         """Qanooni coordinate move ka SAN do; asal halat ko na chhero."""
         if not isinstance(text, str):
@@ -443,6 +467,38 @@ def _material_report_selftest():
     print('SHATRANJ material_report selftest PASS')
 
 
+def _perft_selftest():
+    g = Chess()
+    before = copy.deepcopy(g.__dict__)
+    assert g.perft(0) == {'depth': 0, 'nodes': 1, 'divide': {}}
+    assert g.perft(1)['nodes'] == 20
+    report = g.perft(2)
+    assert report['nodes'] == 400 and len(report['divide']) == 20
+    assert set(report['divide'].values()) == {20}
+    assert g.__dict__ == before
+    report['divide'].clear()
+    assert g.__dict__ == before
+    for move in ('f2 f3', 'e7 e5', 'g2 g4', 'd8 h4'):
+        g.move(move)
+    before = copy.deepcopy(g.__dict__)
+    assert g.perft(1)['nodes'] == g.perft(2)['nodes'] == 0
+    assert g.perft(0)['nodes'] == 1 and g.__dict__ == before
+    g = Chess.from_fen('7k/P7/8/8/8/8/8/7K w - - 0 1')
+    assert all('a7 a8 ' + piece in g.perft(1)['divide'] for piece in 'qrbn')
+    g = Chess.from_fen('7k/8/8/3pP3/8/8/8/K7 w - d6 0 1')
+    assert 'e5 d6' in g.perft(1)['divide']
+    g = Chess.from_fen('4k3/8/8/8/8/8/8/R3K2R w KQ - 0 1')
+    assert {'e1 g1', 'e1 c1'} <= g.perft(1)['divide'].keys()
+    for bad in (True, -1, 3, 1.0, None):
+        try:
+            g.perft(bad)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('invalid perft depth accepted')
+    print('SHATRANJ perft selftest PASS')
+
+
 def selftest():
     """Bunyadi offline jaanch chalao; tafseeli jaanch selftest.py mein hai."""
     g = Chess()
@@ -456,6 +512,7 @@ def selftest():
         g.move(m)
     assert g.status() == 'checkmate'
     _material_report_selftest()
+    _perft_selftest()
     print('SHATRANJ basic selftest PASS')
 
 
