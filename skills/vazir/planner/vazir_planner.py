@@ -1070,7 +1070,72 @@ def _readiness_audit_selftest():
             raise AssertionError('invalid plan accepted')
 
 
+
+def prerequisite_closure(value, task_ids):
+    """Return all transitive prerequisites once, in validated plan order.
+
+    Selected roots are excluded even when one is another root's prerequisite.
+    Done prerequisites remain visible; pending_work_minutes counts only pending
+    ancestors. No status change, execution, retest scope or duration prediction.
+    """
+    rows = _step_plan(value)['tasks']
+    if not isinstance(task_ids, (list, tuple)) or any(
+            not isinstance(k, str) or not k.strip() or k != k.strip() for k in task_ids):
+        raise ValueError('task_ids must contain trimmed nonempty IDs')
+    roots = set(task_ids)
+    known = {r['id']: r for r in rows}
+    if len(roots) != len(task_ids) or not roots <= known.keys():
+        raise ValueError('unknown or duplicate task ID')
+    needed, todo = set(), list(task_ids)
+    while todo:
+        for dep in known[todo.pop()]['depends_on']:
+            if dep not in needed:
+                needed.add(dep)
+                todo.append(dep)
+    ancestors = [r for r in rows if r['id'] in needed - roots]
+    return {'roots': [r['id'] for r in rows if r['id'] in roots],
+            'prerequisites': [r['id'] for r in ancestors],
+            'pending': [r['id'] for r in ancestors if r['status'] == 'pending'],
+            'pending_work_minutes': sum(r['estimated_minutes'] for r in ancestors
+                                        if r['status'] == 'pending')}
+
+
+def _prerequisite_closure_selftest():
+    p = plan_steps('Prepare', [
+        {'id': 'a', 'title': 'A', 'estimated_minutes': 2},
+        {'id': 'b', 'title': 'B', 'depends_on': ['a'], 'estimated_minutes': 3},
+        {'id': 'c', 'title': 'C', 'depends_on': ['a'], 'estimated_minutes': 4},
+        {'id': 'd', 'title': 'D', 'depends_on': ['b', 'c']},
+        {'id': 'x', 'title': 'Independent'}])
+    p = mark_step(p, 'a')
+    before = deepcopy(p)
+    r = prerequisite_closure(p, ['d'])
+    assert r == {'roots': ['d'], 'prerequisites': ['a', 'b', 'c'],
+                 'pending': ['b', 'c'], 'pending_work_minutes': 7}
+    assert prerequisite_closure(p, ['d', 'b'])['prerequisites'] == ['a', 'c']
+    assert prerequisite_closure(p, ['a'])['prerequisites'] == []
+    assert prerequisite_closure(p, [])['pending_work_minutes'] == 0
+    assert prerequisite_closure(plan_steps('Clarify'), [])['roots'] == []
+    r['pending'].append('changed')
+    assert p == before
+    for bad in (None, 'd', ['unknown'], ['a', 'a'], [True], [' a']):
+        try:
+            prerequisite_closure(p, bad)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('invalid selection accepted')
+    try:
+        prerequisite_closure({}, [])
+    except ValueError:
+        pass
+    else:
+        raise AssertionError('invalid plan accepted')
+    print('PLANNER prerequisite_closure selftest PASS')
+
+
 def selftest():
+    _prerequisite_closure_selftest()
     """Run the offline planner tests and fail if any assertion fails."""
     _schedule_analysis_selftest()
     _dependency_impact_selftest()
