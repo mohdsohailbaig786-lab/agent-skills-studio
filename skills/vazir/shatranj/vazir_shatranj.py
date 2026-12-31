@@ -338,6 +338,25 @@ class Chess:
                                 moves.append(s+' '+d+(' '+promo if promo else ''))
         return moves
 
+    def threat_report(self, side=None):
+        """List attacked pieces of side (default turn), with geometric defense.
+
+        Pinned attackers/defenders count, as in attacked(). This is not legal
+        capture analysis, a hanging-piece verdict, or a best-move evaluation.
+        Includes kings; square order is algebraic. State stays untouched.
+        """
+        side = self.turn if side is None else side
+        if not isinstance(side, str) or side not in ('w', 'b'):
+            raise ValueError('side must be w or b')
+        pieces = []
+        for r in range(8):
+            for c in range(8):
+                piece = self.board[r][c]
+                if color(piece) == side and self.attacked((r, c), other(side)):
+                    pieces.append({'square': name(r, c), 'piece': piece,
+                                   'defended': self.attacked((r, c), side)})
+        return {'side': side, 'pieces': sorted(pieces, key=lambda p: p['square'])}
+
     def mobility_report(self):
         """Current-turn legal move inventory by source square and piece type.
 
@@ -540,7 +559,37 @@ def _mobility_report_selftest():
         assert g.__dict__ == before
 
 
+
+def _threat_report_selftest():
+    g = Chess()
+    before = copy.deepcopy(g.__dict__)
+    assert g.threat_report() == {'side': 'w', 'pieces': []}
+    assert g.threat_report('b') == {'side': 'b', 'pieces': []}
+    assert g.__dict__ == before
+    g = Chess.from_fen('4k3/8/8/8/8/2n5/8/R3K3 w - - 0 1')
+    before = copy.deepcopy(g.__dict__)
+    assert g.threat_report()['pieces'] == [{'square': 'a1', 'piece': 'R', 'defended': False}]
+    defended = Chess.from_fen('4k3/8/8/8/8/2n5/8/RR2K3 w - - 0 1')
+    assert defended.threat_report()['pieces'] == [{'square': 'a1', 'piece': 'R', 'defended': True}]
+    pawn = Chess.from_fen('4k3/8/8/8/8/2p5/1R6/4K3 w - - 0 1')
+    assert pawn.threat_report()['pieces'][0]['square'] == 'b2'
+    checked = Chess.from_fen('4r1k1/8/8/8/8/8/8/4K3 w - - 0 1')
+    assert checked.threat_report()['pieces'] == [{'square': 'e1', 'piece': 'K', 'defended': False}]
+    r = g.threat_report()
+    r['pieces'][0]['piece'] = 'changed'
+    assert g.__dict__ == before
+    for bad in ('white', '', True, 1, []):
+        try:
+            g.threat_report(bad)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('invalid side accepted')
+    print('SHATRANJ threat_report selftest PASS')
+
+
 def selftest():
+    _threat_report_selftest()
     _mobility_report_selftest()
     """Bunyadi offline jaanch chalao; tafseeli jaanch selftest.py mein hai."""
     g = Chess()
