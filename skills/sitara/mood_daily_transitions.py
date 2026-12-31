@@ -16,9 +16,34 @@ import json
 import unittest
 
 _MOODS = ("khush", "busy", "thaka")
+Usage: python3 skills/sitara/mood_daily_transitions.py --data '{"entries":[{"at":"2026-12-30T18:00:00","mood":"busy"},{"at":"2026-12-31T18:00:00","mood":"khush"}]}'
+Tests: python3 skills/sitara/mood_daily_transitions.py --test
+Explicit decoded MOOD exports only; never reads MOOD_FILE. 0..10000 entries.
+All timestamps must be naive or all timezone-aware. Aware timestamps and
+calendar dates normalize to UTC; naive timestamps retain their wall dates.
+Unsorted input accepted; latest timestamp per day wins, equal timestamps
+use the last input entry. Tags ignored. Default max_gap_days=1 excludes
+missing-day gaps; allowed 1..366. Reports counts, row probabilities, skipped
+gaps and daily representatives, not time spent or predictions/diagnoses.
+Opt-in include_runs=true reports consecutive same-mood daily representatives
+and longest_run_days per mood. Missing days always break runs, independently
+of max_gap_days. These are observed daily labels, not continuous mood duration.
+No network, dependencies, writes or import-time I/O. Personal data stays local.
+"""
+import argparse
+from datetime import datetime, timezone
+import json
+import unittest
 
 
-def compute(entries, max_gap_days=1):
+_MOODS = ("khush", "busy", "thaka")
+
+
+
+
+def compute(entries, max_gap_days=1, include_runs=False):
+    if type(include_runs) is not bool:
+        raise ValueError("include_runs must be boolean")
     if not isinstance(entries, list) or len(entries) > 10000:
         raise ValueError("0..10000 exported entries required")
     if type(max_gap_days) is not int or not 1 <= max_gap_days <= 366:
@@ -56,10 +81,27 @@ def compute(entries, max_gap_days=1):
             counts[daily[a][1]][daily[b][1]] += 1
     probabilities = {a: {b: counts[a][b] / sum(counts[a].values())
                          if sum(counts[a].values()) else None for b in _MOODS} for a in _MOODS}
-    return {"calendar": "UTC" if aware_mode else "naive-wall", "days_recorded": len(days),
+    result = {"calendar": "UTC" if aware_mode else "naive-wall", "days_recorded": len(days),
             "daily": [{"day": d.isoformat(), "mood": daily[d][1], "entry_index": daily[d][2]} for d in days],
             "counts": counts, "probabilities": probabilities, "skipped_gaps": skipped,
             "transition_count": sum(sum(row.values()) for row in counts.values())}
+    if include_runs:
+        runs = []
+        previous = None
+        for day in days:
+            mood = daily[day][1]
+            # Missing calendar days always break runs, even if transition gaps are allowed.
+            if previous is not None and (day - previous).days == 1 and runs[-1]["mood"] == mood:
+                runs[-1]["end"] = day.isoformat()
+                runs[-1]["days"] += 1
+            else:
+                runs.append({"mood": mood, "start": day.isoformat(), "end": day.isoformat(), "days": 1})
+            previous = day
+        result["runs"] = runs
+        result["longest_run_days"] = {m: max((r["days"] for r in runs if r["mood"] == m), default=0) for m in _MOODS}
+    return result
+
+
 
 
 def selftest():
@@ -89,6 +131,25 @@ def selftest():
             self.assertEqual(json.dumps(entries), before)
             self.assertEqual(compute([])["transition_count"], 0)
             self.assertEqual(compute([entries[0]])["transition_count"], 0)
+        def test_runs(self):
+            entries = [event("2026-12-31T10:00", "busy"), event("2026-12-28T10:00", "khush"),
+                       event("2026-12-29T10:00", "khush"), event("2026-12-31T09:00", "khush")]
+            before = json.dumps(entries)
+            r = compute(entries, include_runs=True)
+            self.assertEqual(r["runs"], [{"mood":"khush", "start":"2026-12-28", "end":"2026-12-29", "days":2},
+                                          {"mood":"busy", "start":"2026-12-31", "end":"2026-12-31", "days":1}])
+            self.assertEqual(r["longest_run_days"], {"khush":2,"busy":1,"thaka":0})
+            self.assertNotIn("runs", compute(entries))
+            self.assertEqual(compute([], include_runs=True)["runs"], [])
+            self.assertEqual(compute([], include_runs=True)["longest_run_days"]["busy"], 0)
+            same = [event("2026-12-28T10:00", "busy"), event("2026-12-30T10:00", "busy")]
+            self.assertEqual(len(compute(same, 366, True)["runs"]), 2)
+            aware = [event("2026-12-30T01:00+02:00", "khush"),event("2026-12-30T23:00Z", "khush")]
+            self.assertEqual(compute(aware, include_runs=True)["longest_run_days"]["khush"], 2)
+            self.assertEqual(json.dumps(entries), before)
+            for bad in (0, 1, None, "true", []):
+                with self.assertRaises(ValueError):
+                    compute([], include_runs=bad)
         def test_adhura(self):
             for entries, gap in [(None, 1), ([{}], 1), ([event("2026-12-31", "busy")], 1),
                                  ([event("not T date", "busy")], 1), ([event("2026-12-31T01:00", "sad")], 1),
@@ -100,6 +161,8 @@ def selftest():
     result = unittest.TextTestRunner().run(unittest.defaultTestLoader.loadTestsFromTestCase(Tests))
     if not result.wasSuccessful():
         raise AssertionError("MOOD daily transitions selftest failed")
+
+
 
 
 def main():
@@ -118,6 +181,8 @@ def main():
         return 0
     except (ValueError, TypeError) as exc:
         parser.exit(2, str(exc) + "\n")
+
+
 
 
 if __name__ == "__main__":
