@@ -288,3 +288,57 @@ PASS in Actions on the final pushed commit; unrelated failures are reported,
 not hidden or used as a reason to alter other members' code. This entry is a
 test specification, not a claim that an unobserved CI run passed. The final
 report records exact commit and Actions results.
+
+
+## Next-level round — numeric parity and fallback provenance (2026-12-31)
+
+Scope: two opt-in companions under skills/shaheen. Core LANGUAGE v27 and
+PROFILES v3, public routes, TEAM.md and workflows remain unchanged.
+Novelty review: read current LANGUAGE function inventory, PROFILES source and
+selftests, existing Shaheen BATCHES and companions, and all six member folder
+inventories. Existing placeholder parity counts named fields, not numeric
+literals. PROFILES diff/merge and three-way reconciliation combine exports;
+none resolves a single settings path through an ordered fallback chain with
+source provenance, null stopping and blocked-ancestor diagnostics. Generic
+field rename, projection and alias resolution are not reimplemented.
+
+- language_number_parity.py: audit_numbers(source, localized) compares exact
+  decimal-literal multisets, including repetition, without floating-point
+  rounding. Unicode decimal digits, Arabic decimal dot and Unicode minus
+  normalize; order/trailing fractional zeroes do not matter. Reports only
+  canonical missing/extra literals/counts, not prose. Grouping/decimal commas
+  between digits and scientific notation fail closed. Not a locale parser:
+  dates, IDs and fractions are components; units, percentage roles, words and
+  semantic alignment are not checked. PASS does not approve a translation.
+- profiles_fallback.py: resolve_setting(profiles, path) reads highest-priority
+  first v1 exports. Missing paths fall through; explicit null/false/zero/empty
+  values resolve and stop fallback. A non-object ancestor blocks rather than
+  silently reviving defaults. Returns source, path and value-free trace; only
+  the selected value is copied. Selected values and names/paths may be private.
+  Does not return memory/tags/extensions, write files, switch active users,
+  deep-merge profiles or resolve concurrent changes. Unique normalized names,
+  finite acyclic JSON, maximum depth 32, chain 64, path 32 are validated.
+
+Both expose selftest() and --test; stdlib only, deterministic synthetic inputs,
+no network. Numeric tests cover Urdu/Devanagari digits, signed zero, precision,
+repetition, unsupported syntax and wrong types. Fallback tests cover precedence,
+null/false/empty, blocked ancestors, missing paths, literal slash/empty keys,
+deep-copy independence, no unselected-value disclosure, malformed schemas,
+duplicate identities, nonfinite values, unsupported types, cycles and limits.
+
+    python3 skills/shaheen/language_number_parity.py --test
+    python3 skills/shaheen/profiles_fallback.py --test
+    python3 skills/vazir/language/vazir_language.py --test
+    python3 skills/vazir/profiles/vazir_profiles.py --test
+
+CLI JSON on stdin (API/exit codes also in each module docstring):
+
+    printf '%s' '{"source":"2 files","localized":"۲ files"}' | python3 skills/shaheen/language_number_parity.py
+    printf '%s' '{"profiles":[],"path":["language"]}' | python3 skills/shaheen/profiles_fallback.py
+
+Numeric exits: 0 parity, 1 mismatch, 2 invalid input. Fallback exits:
+0 resolved, 1 missing/blocked, 2 invalid input. These are advisory opt-in tools.
+Existing recursive Skill selftests discovery runs both additions. Completion
+requires both additions plus core LANGUAGE/PROFILES PASS on this round's final
+pushed commit in Actions. Unrelated failures are reported separately; this
+entry is not a claim of an unobserved green run. Exact commit/run: final report.
