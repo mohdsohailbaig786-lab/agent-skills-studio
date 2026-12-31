@@ -1,4 +1,4 @@
-"""Vazir MOOD v2: offline andaaz aur JSON mein mustaqil yaad.
+"""Vazir MOOD v3: offline andaaz aur JSON mein mustaqil yaad.
 
 MOOD_FILE se rasta badlein; warna ~/.vazir/mood.json istemal hota hai.
 Import par disk nahin badalti. Ek waqt mein aik writer rakhein.
@@ -8,6 +8,7 @@ style() sirf mashwara deta hai: khud jawab nahin likhta ya sleep nahin karta.
 from datetime import date, datetime, timedelta
 
 import argparse
+import copy
 import json
 import os
 from pathlib import Path
@@ -39,12 +40,13 @@ def _validate(mood):
     return mood
 
 
-def set_mood(mood):
+def set_mood(mood, tags=None):
     """Mood atomically JSON mein save karo aur wahi naam wapas do.
 
     Disk ki kharabi caller tak pohanchti hai; purani file pehle nahin mitti.
     """
     mood = _validate(mood)
+    clean_tags = _tags(tags) if tags is not None else None
     with _LOCK:
         try:
             data = _read_state()
@@ -52,6 +54,8 @@ def set_mood(mood):
             data = {"version": 1, "mood": mood, "timeline": []}
         data["mood"] = mood
         data["timeline"].append({"at": datetime.now().isoformat(), "mood": mood})
+        if clean_tags is not None:
+            data["timeline"][-1]["tags"] = clean_tags
         path = _path()
         path.parent.mkdir(parents=True, exist_ok=True)
         temporary = None
@@ -108,6 +112,8 @@ def _read_state():
         if stamp.tzinfo is not None:
             raise ValueError("Timeline machine ke local waqt mein honi chahiye")
         _validate(event.get("mood"))
+        if "tags" in event:
+            _tags(event["tags"])
     return {**data, "timeline": events}
 
 
@@ -120,7 +126,7 @@ def timeline(day=None):
     chosen = _today(day)
     with _LOCK:
         events = _read_state()["timeline"]
-        return [dict(e) for e in sorted(events, key=lambda e: datetime.fromisoformat(e["at"]))
+        return [copy.deepcopy(e) for e in sorted(events, key=lambda e: datetime.fromisoformat(e["at"]))
                 if datetime.fromisoformat(e["at"]).date() == chosen]
 
 
@@ -150,6 +156,66 @@ def weekly_summary(day=None):
             "total": len(events), "counts": counts,
             "days_recorded": len({datetime.fromisoformat(e["at"]).date() for e in events}),
             "dominant_mood": max(counts, key=counts.get) if events else None}
+
+
+def _tags(tags):
+    """Tags ki list saaf karo; khali ya ghair matni tag qabool nahin."""
+    if not isinstance(tags, (list, tuple)):
+        raise TypeError("Tags list ya tuple honi chahiye")
+    result = []
+    for tag in tags:
+        if not isinstance(tag, str):
+            raise TypeError("Har tag string hona chahiye")
+        tag = tag.strip()
+        if not tag or any(c in tag for c in "\r\n\t"):
+            raise ValueError("Tag khali ya kai satron ka nahin ho sakta")
+        if tag not in result:
+            result.append(tag)
+    return result
+
+
+def stats(day=None):
+    """Diye din tak tamam entries ke adad aur logging streak do.
+
+    Average sirf aik wazeh paimana hai: thaka=1, busy=2, khush=3.
+    Barabar ginti mein khush, busy, thaka ki tartib faisla karti hai.
+    Streak diye din par khatam musalsal record wale din hain; mood nahin.
+    Khali log ka average aur most_common_mood None, streak zero hai.
+    """
+    end = _today(day)
+    with _LOCK:
+        events = [e for e in _read_state()["timeline"]
+                  if datetime.fromisoformat(e["at"]).date() <= end]
+    scores = {"thaka": 1, "busy": 2, "khush": 3}
+    counts = {m: sum(e["mood"] == m for e in events) for m in _STYLES}
+    days = {datetime.fromisoformat(e["at"]).date() for e in events}
+    streak = 0
+    cursor = end
+    while cursor in days:
+        streak += 1
+        if cursor == date.min:
+            break
+        cursor -= timedelta(days=1)
+    return {"total": len(events), "counts": counts,
+            "average": sum(scores[e["mood"]] for e in events) / len(events) if events else None,
+            "most_common_mood": max(counts, key=counts.get) if events else None,
+            "streak": streak}
+
+
+def export_text(day=None):
+    """Tamam log ka matni export do; day ho to sirf wahi din do.
+
+    Har satr JSON hai taa ke tags ke commas aur Unicode mehfooz rahen.
+    Koi file nahin likhti; CLI --export ko redirect karke save kar sakte hain.
+    Purani entries ke liye tags khali list dikhte hain.
+    """
+    chosen = _today(day) if day is not None else None
+    with _LOCK:
+        events = _read_state()["timeline"]
+        rows = [{"at": e["at"], "mood": e["mood"], "tags": list(e.get("tags", []))}
+                for e in sorted(events, key=lambda e: datetime.fromisoformat(e["at"]))
+                if chosen is None or datetime.fromisoformat(e["at"]).date() == chosen]
+    return "".join(json.dumps(e, ensure_ascii=False) + "\n" for e in rows)
 
 
 def style():
@@ -287,6 +353,69 @@ def selftest():
                     with self.assertRaises(ValueError):
                         timeline("not-a-date")
 
+        def test_stats(self):
+            """Average, barabari, din ki sarhad aur streak ka waqfa jaancho."""
+            with tempfile.TemporaryDirectory() as folder:
+                path = Path(folder) / "mood.json"
+                with patch.dict(os.environ, {"MOOD_FILE": str(path)}):
+                    self.assertEqual(stats("2026-12-31"), {"total": 0,
+                                     "counts": {"khush": 0, "busy": 0, "thaka": 0},
+                                     "average": None, "most_common_mood": None, "streak": 0})
+                    self.assertFalse(path.exists())
+                    events = [{"at": d + "T12:00:00", "mood": m} for d, m in
+                              (("2026-12-27", "thaka"), ("2026-12-29", "khush"),
+                               ("2026-12-30", "busy"), ("2026-12-31", "khush"),
+                               ("2026-12-31", "busy"), ("2027-01-01", "thaka"))]
+                    path.write_text(json.dumps({"version": 1, "mood": "busy", "timeline": events}))
+                    before = path.read_bytes()
+                    result = stats("2026-12-31")
+                    self.assertEqual(result["average"], 11 / 5)
+                    self.assertEqual(result["most_common_mood"], "khush")
+                    self.assertEqual(result["streak"], 3)
+                    self.assertEqual(stats("2027-01-02")["streak"], 0)
+                    self.assertEqual(path.read_bytes(), before)
+
+        def test_tags(self):
+            """Tags ki safai, nayi copy aur ghalat input ki hifazat jaancho."""
+            with tempfile.TemporaryDirectory() as folder:
+                path = Path(folder) / "mood.json"
+                with patch.dict(os.environ, {"MOOD_FILE": str(path)}):
+                    tags = [" kaam ", "kaam", "chai"]
+                    set_mood("busy", tags=tags)
+                    tags.clear()
+                    self.assertEqual(timeline()[0]["tags"], ["kaam", "chai"])
+                    rows = timeline()
+                    rows[0]["tags"].clear()
+                    self.assertEqual(timeline()[0]["tags"], ["kaam", "chai"])
+                    before = path.read_bytes()
+                    for bad in ("kaam", [1], [" "], ["a\nb"], {}):
+                        with self.assertRaises((ValueError, TypeError)):
+                            set_mood("khush", tags=bad)
+                        self.assertEqual(path.read_bytes(), before)
+                    set_mood("thaka")
+                    self.assertNotIn("tags", timeline()[-1])
+                    self.assertEqual(current_mood(), "thaka")
+
+        def test_export(self):
+            """Purane aur naye tags ke matni export aur CLI ko jaancho."""
+            with tempfile.TemporaryDirectory() as folder:
+                path = Path(folder) / "mood.json"
+                with patch.dict(os.environ, {"MOOD_FILE": str(path)}):
+                    self.assertEqual(export_text(), "")
+                    set_mood("khush")
+                    set_mood("busy", tags=["chai, kaam", "sukoon"])
+                    before = path.read_bytes()
+                    output = export_text()
+                    rows = [json.loads(line) for line in output.splitlines()]
+                    self.assertEqual([r["mood"] for r in rows], ["khush", "busy"])
+                    self.assertEqual(rows[0]["tags"], [])
+                    self.assertEqual(rows[1]["tags"], ["chai, kaam", "sukoon"])
+                    self.assertEqual(export_text("2000-01-01"), "")
+                    child = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--export"],
+                                           capture_output=True, text=True, check=True, timeout=10)
+                    self.assertEqual(child.stdout, output)
+                    self.assertEqual(path.read_bytes(), before)
+
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(MoodTests)
     return unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful()
 
@@ -298,11 +427,25 @@ def main():
     group.add_argument("--test", action="store_true")
     group.add_argument("--current", action="store_true")
     group.add_argument("--set", choices=tuple(_STYLES))
+    group.add_argument("--stats", action="store_true")
+    group.add_argument("--export", action="store_true", dest="export_log")
+    parser.add_argument("--tags", nargs="*", default=None)
+    parser.add_argument("--day", help="Stats ya export ke liye ISO tareekh")
     args = parser.parse_args()
+    if args.tags is not None and args.set is None:
+        parser.error("--tags ke saath --set zaroori hai")
+    if args.day is not None and not (args.stats or args.export_log):
+        parser.error("--day sirf --stats ya --export ke saath hai")
     if args.test:
         return 0 if selftest() else 1
     if args.set is not None:
-        set_mood(args.set)
+        set_mood(args.set, tags=args.tags)
+    if args.stats:
+        print(json.dumps(stats(args.day), ensure_ascii=False))
+        return 0
+    if args.export_log:
+        print(export_text(args.day), end="")
+        return 0
     print(json.dumps(current_mood() if args.current else style(), ensure_ascii=False))
     return 0
 
