@@ -302,3 +302,51 @@ Run both the module and selftest.py in each module folder with `--test`.
 The existing workflow discovers all four files; completion requires their
 post-push Actions rows to say PASS, independent of unrelated module failures.
 Actions results are reported with the final task result, not presumed here.
+
+## KHAZANA v7 / DREAM v6 — correlated loss and weekday coverage (2026-12-31)
+
+Only the two module implementation files and this batch note are changed.
+TEAM.md, workflows, other members' modules and prior tests remain untouched.
+
+- KHAZANA: directory_outage(directory, index_path, min_copies=2), CLI
+  --index INDEX outage DIRECTORY --min-copies 2. Reuses source_coverage to
+  simulate simultaneous loss of all present indexed archive paths underneath
+  a directory, including nested folders. Component-aware membership prevents
+  /backup from matching /backup-other. Reports lost archives, per-source
+  before/after copies, remaining paths, shortfalls and newly uncovered sources.
+  Missing paths already contribute zero. Unknown/empty roots return no loss.
+  Does not scan directories, read source bytes, delete anything or modify the
+  index. content_verified=false; simulation_only=true. Directory grouping is
+  not proof of a shared device, verified content or deletion permission.
+- DREAM: review_weekdays(start, end, tag=None), CLI --review-start DATE
+  --review-end DATE --review-weekdays [--review-tag TAG]. Reuses review_calendar
+  and its inclusive 1..366-day UTC bound and latest-entry-per-date policy.
+  Emits seven ISO weekday buckets with total/saved/missing/filtered counts.
+  coverage=saved/(saved+missing); filtered dates are excluded, zero denominator
+  is JSON null. No summary text is returned and the log is never written.
+  This measures saved-summary coverage, NOT productivity or task completion.
+  Weekday and gap CLI reports are mutually exclusive.
+
+Duplicate review: inspected module code, selftests, Kohinoor folder inventory
+/BATCHES and repository recursive path inventory. v6 impact concerns ONE
+archive; v7 outage concerns an entire directory. DREAM calendar and gap runs
+already exist; weekday aggregation did not. No replacement ZIP/hash/calendar
+engine or duplicate standalone helper was introduced. Novelty is relative to
+this inspected repository, not a claim of worldwide invention.
+
+Both module --test entry points run their prior external regression suites,
+then new inline unittest cases with temporary fixtures and CLI subprocesses.
+KHAZANA covers nested/sibling boundaries, last-copy loss, already missing
+archives, legacy metadata, invalid thresholds, absent/corrupt indexes and
+byte-preserving read-only behavior. DREAM covers leap-day placement, seven
+buckets, absent log, latest duplicate-day tags, filtered denominators, full
+366-day range, invalid ranges, CLI success/failure and byte-preserved log.
+The existing selftest.py entry points retain all previous tests unchanged.
+
+    python skills/vazir/khazana/vazir_khazana.py --test
+    python skills/vazir/dream/vazir_dream.py --test
+
+Post-push release gate: require all four KHAZANA/DREAM Python rows PASS on
+the final documentation commit. Unrelated module failures must be reported,
+not repaired outside scope. Exact commits and Actions evidence accompany
+the final report; no future result is presumed here.
