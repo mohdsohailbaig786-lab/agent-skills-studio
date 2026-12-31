@@ -1,4 +1,4 @@
-"""DHUN v3: chhoti polyphonic dhun ko offline PCM16 WAV mein banayein.
+"""DHUN v4: chhoti polyphonic dhun ko offline PCM16 WAV mein banayein.
 
 Misal: python vazir_dhun.py "sa re ga ma pa dha ni sa5" nayi.wav --tempo 120
 A-G (C4 pehle se), octave 3..6, sa/re/ga/ma/pa/dha/ni aur '-' waqfa.
@@ -8,6 +8,11 @@ Saada note ya chord aik beat; sa=C, re=D, ga=E, ma=F, pa=G, dha=A, ni=B.
 Yeh fixed C-major mapping hai, raag ya asli saaz/speech engine nahin.
 Lambai :whole/:half/:quarter/:eighth se 4/2/1/0.5 beats dein.
 Sections API: melody_wav("A x2", path, sections={"A": "C:half D"}).
+v4: fade_in/fade_out second mein, fade_scope="song" ya "note".
+CLI: --fade-in 0.1 --fade-out 0.2 --fade-scope note.
+export_sections(sections, directory, tempo=120) har naam ko NAME.wav banata hai.
+CLI --export-sections DIRECTORY poori dhun ke saath sections bhi likhta hai.
+Zero fades par v3 ke PCM bytes aur return metadata bilkul wohi hain.
 Stereo API: stereo=True, left=1.0, right=0.5; dono volume 0..1.
 CLI: --section "A=C:half D" --stereo --left 1 --right 0.5.
 1..64 khule notes, tempo 30..300 BPM, kul 120 second tak. 22050 Hz mono,
@@ -160,14 +165,22 @@ def plan(notes, tempo=120, sections=None):
     return result
 
 
-def melody_wav(notes, output, tempo=120, *, sections=None, stereo=False, left=1.0, right=1.0):
+def melody_wav(notes, output, tempo=120, *, sections=None, stereo=False, left=1.0, right=1.0,
+               fade_in=0.0, fade_out=0.0, fade_scope="song"):
     """Sine dhun nayi WAV mein likhein; purani file kabhi na mitayein."""
     if type(stereo) is not bool:
         raise ValueError('stereo bool chahiye')
     for volume in (left, right):
         if type(volume) not in (int, float) or not math.isfinite(volume) or not 0 <= volume <= 1:
             raise ValueError('left aur right volume 0..1 finite chahiye')
+    for duration in (fade_in, fade_out):
+        if type(duration) not in (int, float) or not math.isfinite(duration) or not 0 <= duration <= 120:
+            raise ValueError('fade 0..120 finite second chahiye')
+    if fade_scope not in ('note', 'song'):
+        raise ValueError('fade_scope note ya song chahiye')
     events = plan(notes, tempo, sections)
+    total = sum(n for _, n in events)
+    offset = 0
     with open(output, 'xb') as stream:
         with wave.open(stream, 'wb') as wav:
             wav.setnchannels(2 if stereo else 1)
@@ -178,6 +191,12 @@ def melody_wav(notes, output, tempo=120, *, sections=None, stereo=False, left=1.
                 samples = bytearray()
                 for i in range(count):
                     gain = min(1.0, i / fade, (count - 1 - i) / fade)
+                    position = i if fade_scope == 'note' else offset + i
+                    length = count if fade_scope == 'note' else total
+                    if fade_in:
+                        gain *= min(1.0, position / max(1, round(fade_in * RATE)))
+                    if fade_out:
+                        gain *= min(1.0, (length - 1 - position) / max(1, round(fade_out * RATE)))
                     if isinstance(hz, tuple):
                         signal = sum(v * math.sin(2 * math.pi * f * i / RATE)
                                      for f, v in hz) / len(hz)
@@ -190,7 +209,49 @@ def melody_wav(notes, output, tempo=120, *, sections=None, stereo=False, left=1.
                     else:
                         samples.extend(struct.pack('<h', value))
                 wav.writeframesraw(samples)
+                offset += count
     return {'frames': sum(n for _, n in events), 'sample_rate': RATE, 'notes': len(events)}
+
+
+def export_sections(sections, directory, tempo=120, **options):
+    """Har naam wala section alag NAME.wav mein likhein; overwrite nahin hota.
+
+    Har section aik martaba export hota hai, tartib ke repeats ke baghair.
+    Directory pehle se honi chahiye; sab input aur takrao pehle jaanchein.
+    I/O kharabi par pehle bani files reh sakti hain; tempo aur fades wohi hain.
+    """
+    from pathlib import Path
+    import inspect
+    if not isinstance(sections, dict) or not sections:
+        raise ValueError('sections ki 1..64 entries chahiye')
+    if 'sections' in options:
+        raise ValueError('nested sections nahin chahiye')
+    root = Path(directory)
+    if not root.is_dir():
+        raise ValueError('export directory pehle banayein')
+    expand_sections(next(iter(sections)), sections)
+    targets = [(name, root / (name + '.wav')) for name in sections]
+    if len({str(path).casefold() for _, path in targets}) != len(targets):
+        raise ValueError('section filenames mukhtalif chahiye')
+    for name, target in targets:
+        inspect.signature(melody_wav).bind(sections[name], target, tempo, **options)
+        plan(sections[name], tempo)
+        if target.exists():
+            raise FileExistsError(str(target))
+    # Be-file validation bhi renderer ki tarah karein.
+    for key, value in options.items():
+        if key == 'stereo':
+            if type(value) is not bool:
+                raise ValueError('stereo bool chahiye')
+        elif key == 'fade_scope':
+            if value not in ('note', 'song'):
+                raise ValueError('fade_scope note ya song chahiye')
+        else:
+            maximum = 120 if key in ('fade_in', 'fade_out') else 1
+            if type(value) not in (int, float) or not math.isfinite(value) or not 0 <= value <= maximum:
+                raise ValueError('export option ki had ghalat hai')
+    return {name: melody_wav(sections[name], target, tempo, **options)
+            for name, target in targets}
 
 
 def selftest():
@@ -206,6 +267,10 @@ def main():
     parser.add_argument('notes', nargs='?')
     parser.add_argument('output', nargs='?')
     parser.add_argument('--tempo', type=float, default=120)
+    parser.add_argument('--fade-in', type=float, default=0.0)
+    parser.add_argument('--fade-out', type=float, default=0.0)
+    parser.add_argument('--fade-scope', choices=('note', 'song'), default='song')
+    parser.add_argument('--export-sections', metavar='DIRECTORY')
     parser.add_argument('--test', action='store_true')
     parser.add_argument('--section', action='append', default=[])
     parser.add_argument('--stereo', action='store_true')
@@ -214,7 +279,7 @@ def main():
     args = parser.parse_args()
     if args.test:
         selftest()
-        print('PASS: DHUN v3 selftests')
+        print('PASS: DHUN v4 selftests')
     elif args.notes is None or args.output is None:
         parser.error('notes aur nayi WAV ka path chahiye')
     else:
@@ -227,7 +292,13 @@ def main():
                 sections[name] = body
             print(melody_wav(args.notes, args.output, args.tempo,
                              sections=sections if args.section else None,
-                             stereo=args.stereo, left=args.left, right=args.right))
+                             stereo=args.stereo, left=args.left, right=args.right,
+                             fade_in=args.fade_in, fade_out=args.fade_out, fade_scope=args.fade_scope))
+            if args.export_sections:
+                print(export_sections(sections, args.export_sections, args.tempo,
+                                      stereo=args.stereo, left=args.left, right=args.right,
+                                      fade_in=args.fade_in, fade_out=args.fade_out,
+                                      fade_scope=args.fade_scope))
         except (ValueError, TypeError, OSError, wave.Error) as exc:
             parser.exit(2, 'ghalati: ' + str(exc) + '\n')
 
